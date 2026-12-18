@@ -12,10 +12,13 @@ import {
   type ChannelSelectMenuInteraction,
   type ChatInputCommandInteraction,
   type Guild,
+  type GuildBasedChannel,
+  type NonThreadGuildBasedChannel,
   type MessageActionRowComponentBuilder,
   type TextChannel,
 } from 'discord.js';
 import { COLORS } from '../config/constants.js';
+import type { BotDatabase } from '../db/database.js';
 import type { BotContext } from '../types/bot.js';
 import { logger } from '../utils/logger.js';
 
@@ -29,6 +32,12 @@ export interface BotChannelFeature {
 
 /** Registro de funciones configurables vía `bot_channels`. */
 export const BOT_CHANNEL_FEATURES: readonly BotChannelFeature[] = [
+  {
+    key: 'welcome',
+    defaultName: '👋 • bienvenida',
+    isReadOnly: true,
+    description: 'Bienvenida pública de nuevos miembros',
+  },
   {
     key: 'rank_alerts',
     defaultName: '📈 • alertas-rango',
@@ -63,6 +72,132 @@ export const BOT_CHANNEL_FEATURES: readonly BotChannelFeature[] = [
 
 export function getBotChannelFeature(featureKey: string): BotChannelFeature | null {
   return BOT_CHANNEL_FEATURES.find((feature) => feature.key === featureKey) ?? null;
+}
+
+// ── Canal de bienvenida (feature_key `welcome`) ─────────────────────────────
+
+/** Feature key del canal de bienvenida en `bot_channels`. */
+export const WELCOME_FEATURE_KEY = 'welcome';
+/** Nombre del canal que se crea si no existe ninguno. */
+const WELCOME_CHANNEL_NAME = '👋 • bienvenida';
+/** Nombre de un canal preexistente que se adopta como canal de bienvenida. */
+const WELCOME_ADOPT_CHANNEL_NAME = 'bienvenida';
+/** Categoría donde se crea el canal (opcional: sin ella si no existe). */
+const WELCOME_CATEGORY_NAME = 'CENTRO DE BIENVENIDA';
+
+/**
+ * Canal de bienvenida idempotente (`bot_channels` -> `welcome`), pensado para
+ * ejecutarse al iniciar el bot y antes de cada bienvenida:
+ *
+ * 1. Si `welcome` ya tiene entrada y el canal sigue existiendo en Discord, se
+ *    reutiliza tal cual (nunca se tocan los canales fijos: rank_alerts /
+ *    events_hub / voice_category).
+ * 2. Si no, se busca un canal de texto preexistente llamado `bienvenida` y se
+ *    registra en `bot_channels`.
+ * 3. Si tampoco existe, se crea `👋 • bienvenida` dentro de la categoría
+ *    `CENTRO DE BIENVENIDA` (o sin categoría si no existe) — en solo lectura
+ *    para `@everyone` (ve el canal pero no escribe) y con ViewChannel +
+ *    SendMessages + EmbedLinks para el bot — y se guarda su id.
+ *
+ * Nunca lanza: ante cualquier fallo (BD, permisos, gateway) loguea WARN y
+ * devuelve null para que el llamador decida el fallback.
+ */
+export async function ensureWelcomeChannel(
+  guild: Guild,
+  database: BotDatabase,
+): Promise<TextChannel | null> {
+  try {
+    // 1) Entrada viva en bot_channels.
+    const configured = await database.getBotChannel(WELCOME_FEATURE_KEY).catch(() => null);
+    if (configured) {
+      const cached = guild.channels.cache.get(configured.channelId);
+      let channel =
+        cached && cached.type === ChannelType.GuildText
+          ? cached
+          : await guild.channels
+              .fetch(configured.channelId)
+              .then((fetched) =>
+                fetched && fetched.type === ChannelType.GuildText ? fetched : null,
+              )
+              .catch(() => null);
+      if (channel) return channel;
+      logger.warn(
+        'La entrada `welcome` de bot_channels apunta a un canal inexistente; se buscará o creará otro',
+        { guildId: guild.id, channelId: configured.channelId },
+      );
+    }
+
+    // Lista completa de canales (una sola pasada REST si la caché está vacía).
+    let allChannels: GuildBasedChannel[] = [...guild.channels.cache.values()];
+    if (allChannels.length === 0) {
+      const fetched = await guild.channels.fetch().catch(() => null);
+      if (fetched) {
+        allChannels = [...fetched.values()].filter(
+          (channel): channel is NonThreadGuildBasedChannel => channel !== null,
+        );
+      }
+    }
+    const norm = (value: string): string => value.trim().toLowerCase();
+
+    // 2) Canal de texto preexistente llamado `bienvenida`: se adopta.
+    const adoptable = allChannels.find(
+      (channel): channel is TextChannel =>
+        channel.type === ChannelType.GuildText &&
+        norm(channel.name) === norm(WELCOME_ADOPT_CHANNEL_NAME),
+    );
+    if (adoptable) {
+      await database.setBotChannel(WELCOME_FEATURE_KEY, guild.id, adoptable.id, true);
+      logger.info('Canal `bienvenida` preexistente registrado como canal de bienvenida', {
+        guildId: guild.id,
+        channelId: adoptable.id,
+      });
+      return adoptable;
+    }
+
+    // 3) Creación: categoría `CENTRO DE BIENVENIDA` si existe, si no sin ella.
+    const category = allChannels.find(
+      (channel): channel is CategoryChannel =>
+        channel.type === ChannelType.GuildCategory &&
+        norm(channel.name) === norm(WELCOME_CATEGORY_NAME),
+    );
+
+    const overwrites = [
+      {
+        id: guild.roles.everyone.id,
+        allow: [PermissionFlagsBits.ViewChannel],
+        deny: [PermissionFlagsBits.SendMessages],
+      },
+    ];
+    const me = guild.members.me;
+    if (me) {
+      overwrites.push({
+        id: me.id,
+        allow: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.EmbedLinks,
+        ],
+        deny: [],
+      });
+    }
+
+    const created = await guild.channels.create({
+      name: WELCOME_CHANNEL_NAME,
+      type: ChannelType.GuildText,
+      parent: category?.id ?? null,
+      permissionOverwrites: overwrites,
+    });
+    await database.setBotChannel(WELCOME_FEATURE_KEY, guild.id, created.id, true);
+    logger.info('Canal de bienvenida creado y registrado en bot_channels', {
+      guildId: guild.id,
+      channelId: created.id,
+      categoryId: category?.id ?? null,
+    });
+    return created;
+  } catch (error) {
+    logger.warn('No se pudo asegurar el canal de bienvenida', { guildId: guild.id, error });
+    return null;
+  }
 }
 
 export interface ChannelSetupPrompt {

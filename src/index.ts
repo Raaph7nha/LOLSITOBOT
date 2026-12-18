@@ -1,5 +1,11 @@
 import { createServer, type Server } from 'node:http';
-import { Client, Events, GatewayIntentBits, Partials } from 'discord.js';
+import {
+  Client,
+  Events,
+  GatewayIntentBits,
+  Partials,
+  type GuildBasedChannel,
+} from 'discord.js';
 import { commandCollection } from './commands/index.js';
 import { handleClashButton } from './commands/clash-aviso.js';
 import {
@@ -10,10 +16,12 @@ import {
 import { handlePanelRoleButton } from './commands/panel-roles.js';
 import { handleInviteAll, handleSelectInvite } from './commands/sin-vincular.js';
 import { loadConfig } from './config/env.js';
+import type { BotDatabase } from './db/database.js';
 import { buildWelcomeEmbed } from './embeds/welcomeEmbed.js';
 import {
   handleChannelSetupButton,
   handleChannelSetupSelect,
+  ensureWelcomeChannel,
 } from './services/channelSetupService.js';
 import { createAppServices } from './services/index.js';
 import { syncUserRolesAsync } from './services/roleSyncService.js';
@@ -99,6 +107,37 @@ async function syncGuildMembersOnReady(client: Client): Promise<void> {
   }
 }
 
+/**
+ * Asegura el canal de bienvenida (`bot_channels` -> `welcome`) en cada guild
+ * al conectar: reutiliza la entrada viva, adopta un canal `bienvenida`
+ * preexistente o crea `👋 • bienvenida` bajo la categoría `CENTRO DE
+ * BIENVENIDA`. Nunca toca los canales fijos (rank_alerts / events_hub /
+ * voice_category) y nunca lanza: los fallos quedan en WARN.
+ */
+async function ensureWelcomeChannelsOnReady(
+  client: Client,
+  database: BotDatabase,
+): Promise<void> {
+  for (const guild of client.guilds.cache.values()) {
+    try {
+      const channel = await ensureWelcomeChannel(guild, database);
+      if (channel) {
+        logger.info('Canal de bienvenida disponible', {
+          guildId: guild.id,
+          channelId: channel.id,
+        });
+      }
+    } catch (error) {
+      // `ensureWelcomeChannel` no lanza, pero se conserva la guarda: el
+      // arranque del bot nunca debe depender de este paso.
+      logger.warn('No se pudo asegurar el canal de bienvenida al conectar', {
+        guildId: guild.id,
+        error,
+      });
+    }
+  }
+}
+
 async function main(): Promise<void> {
   const config = loadConfig();
   setLogLevel(config.logLevel);
@@ -157,6 +196,9 @@ async function main(): Promise<void> {
     } catch (error) {
       logger.error('No se pudieron registrar los Slash Commands al iniciar', { error });
     }
+
+    // Canal de bienvenida idempotente (bot_channels -> `welcome`) tras conectar.
+    void ensureWelcomeChannelsOnReady(readyClient, services.database);
 
     // Sincronización única de miembros tras conectar (fire-and-forget con su
     // propio try/catch: un fallo aquí jamás debe romper el arranque).
@@ -263,11 +305,25 @@ async function main(): Promise<void> {
   });
 
   client.on(Events.GuildMemberAdd, async (member) => {
-    // 1) Bienvenida en el canal configurado.
+    // Solo miembros humanos: sin bienvenida pública ni DM para bots.
+    if (member.user.bot) return;
+
+    // 1) Bienvenida pública en el canal `welcome` (bot_channels). Si la
+    //    garantía del canal falla, se reintenta con el canal de fallback por
+    //    env (WELCOME_CHANNEL_ID ?? DISCORD_CHANNEL_ID) para no perderla.
     try {
-      const channel = await client.channels.fetch(config.welcomeChannelId);
+      let channel: GuildBasedChannel | null = await ensureWelcomeChannel(
+        member.guild,
+        context.database,
+      );
+      if (!channel) {
+        channel = await member.guild.channels
+          .fetch(config.welcomeChannelId)
+          .catch(() => null);
+      }
       if (!channel || !channel.isSendable()) {
-        logger.warn('Canal de bienvenida inválido; no se envió la bienvenida', {
+        logger.warn('No hay canal de bienvenida válido; no se envió la bienvenida pública', {
+          guildId: member.guild.id,
           channelId: config.welcomeChannelId,
         });
       } else {
@@ -281,8 +337,9 @@ async function main(): Promise<void> {
       logger.error('Falló el mensaje de bienvenida', { error });
     }
 
-    // 2) Recordatorio por DM si aún no está vinculado (y no es un bot).
-    if (member.user.bot) return;
+    // 2) DM invitando a vincular su Riot ID (formato `Nombre#TAG`).
+    //    `sendLinkReminderDM` captura silenciosamente los DMs cerrados
+    //    (error 50007) y cualquier otro fallo sin lanzar.
     try {
       const existing = await context.database.getLinkedUserByDiscordId(member.id);
       if (!existing) {
