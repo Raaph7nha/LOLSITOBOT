@@ -323,6 +323,15 @@ export class BotDatabase {
     return rows[0] ? this.mapMatchReport(rows[0]) : null;
   }
 
+  /** True si ya existe algún reporte para este gameId (dedup del detector global de stacks). */
+  async existsMatchReportForGame(matchId: string): Promise<boolean> {
+    const rows = await this.selectRows<{ any_report: boolean }>(
+      'SELECT COUNT(*) > 0 AS any_report FROM match_reports WHERE match_id = $1',
+      [matchId],
+    );
+    return rows[0]?.any_report === true;
+  }
+
   /** Devuelve true si insertó el registro; false si ya existía. */
   async insertMatchReport(report: NewMatchReport): Promise<boolean> {
     const result = await this.pool.query(

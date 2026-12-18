@@ -1,14 +1,25 @@
-import { EmbedBuilder } from 'discord.js';
+import { EmbedBuilder, type SendableChannels } from 'discord.js';
 import { COLORS, ROLE_KEYS, ROLE_LABELS } from '../config/constants.js';
+import type { ScoutedEnemy } from '../services/scoutingService.js';
 import type { TeamLobby } from '../services/teamLobbyService.js';
 import type { BotContext } from '../types/bot.js';
 import type { LinkedUser } from '../types/app.js';
-import type { ActiveGame, RankSnapshot } from '../types/riot.js';
+import type { ActiveGame, ActiveGameParticipant, RankSnapshot } from '../types/riot.js';
+import { queueLabel } from '../utils/format.js';
 import { logger } from '../utils/logger.js';
 import { formatRankLabel, rankOrdinal } from '../utils/rank.js';
 
 /** Intervalo por defecto de revisión de lobbies (45–60 s según el spec). */
 export const DEFAULT_TEAM_POLL_INTERVAL_MS = 50_000;
+
+/** TTL de la caché (api_cache) de las consultas a Spectator-V5 del detector global. */
+const STACK_SPECTATOR_CACHE_SECONDS = 60;
+
+/** Línea de un enemigo scouteado: campeón — Riot ID + rango (+ ⚠️ si es peligro). */
+function formatEnemyLine(enemy: ScoutedEnemy): string {
+  const mark = enemy.danger ? '⚠️ ' : '';
+  return `${mark}**${enemy.championName}** — \`${enemy.riotId}\`\n${enemy.rankLabel}`;
+}
 
 /**
  * Worker que revisa los lobbies activos de `/buscar-team`. Cuando detecta que el
@@ -18,6 +29,9 @@ export const DEFAULT_TEAM_POLL_INTERVAL_MS = 50_000;
 export class TeamMatchWorker {
   private timer: NodeJS.Timeout | null = null;
   private running = false;
+
+  /** gameIds ya anunciados (por lobby o por detector global) para no repetir alertas. */
+  private readonly announcedStackGameIds = new Set<string>();
 
   constructor(private readonly options: { context: BotContext; intervalMs: number }) {}
 
@@ -40,6 +54,7 @@ export class TeamMatchWorker {
     if (this.running) return;
     this.running = true;
     try {
+      // Primero los lobbies de /buscar-team (sus gameId quedan en el set de anunciados).
       const lobbies = this.options.context.teamLobbies.list();
       for (const lobby of lobbies) {
         if (lobby.notifiedMatchId) continue;
@@ -51,6 +66,12 @@ export class TeamMatchWorker {
             error,
           });
         }
+      }
+      // Después el detector global de stacks (no requiere lobby).
+      try {
+        await this.checkGlobalStacks();
+      } catch (error) {
+        logger.error('Falló el detector global de stacks', { error });
       }
     } finally {
       this.running = false;
@@ -92,6 +113,7 @@ export class TeamMatchWorker {
 
     const game = found; // alias const para usarlo sin problemas de narrowing en closures
     lobby.notifiedMatchId = String(game.gameId);
+    this.announcedStackGameIds.add(lobby.notifiedMatchId);
 
     const lobbyParticipants = game.participants.filter((p) => lobbyPuuids.has(p.puuid));
     const allyTeamId = lobbyParticipants[0]?.teamId ?? -1;
@@ -133,10 +155,7 @@ export class TeamMatchWorker {
     });
 
     // Campo «Equipo Enemigo»: campeón — Riot ID + rango + alerta de peligro.
-    const enemyLines = scoutedEnemies.map((enemy) => {
-      const mark = enemy.danger ? '⚠️ ' : '';
-      return `${mark}**${enemy.championName}** — \`${enemy.riotId}\`\n${enemy.rankLabel}`;
-    });
+    const enemyLines = scoutedEnemies.map(formatEnemyLine);
 
     const embed = new EmbedBuilder()
       .setColor(COLORS.purple)
@@ -162,6 +181,149 @@ export class TeamMatchWorker {
         textChannelId: lobby.textChannelId,
         matchId: lobby.notifiedMatchId,
       });
+    }
+  }
+
+  // ── Detector global de stacks (no requiere /buscar-team) ───────────────────
+
+  /**
+   * Consulta Spectator-V5 de todos los vinculados, agrupa por gameId y anuncia
+   * (con scouting) las partidas en las que coinciden ≥ 2 miembros vinculados.
+   */
+  private async checkGlobalStacks(): Promise<void> {
+    const context = this.options.context;
+    const linkedUsers = await context.database.listLinkedUsers();
+    if (linkedUsers.length < 2) return;
+
+    const userByPuuid = new Map<string, LinkedUser>();
+    for (const user of linkedUsers) userByPuuid.set(user.puuid, user);
+
+    // Partida activa de cada vinculado (caché en api_cache), agrupada por gameId.
+    const gamesById = new Map<string, ActiveGame>();
+    for (const user of linkedUsers) {
+      try {
+        const game = await this.getActiveGameCached(user.puuid);
+        if (game && !gamesById.has(String(game.gameId))) {
+          gamesById.set(String(game.gameId), game);
+        }
+      } catch (error) {
+        logger.warn('No se pudo consultar la partida activa de un vinculado', {
+          discordId: user.discordId,
+          error,
+        });
+      }
+    }
+
+    for (const [gameId, game] of gamesById) {
+      if (this.announcedStackGameIds.has(gameId)) continue;
+      const linkedParticipants = game.participants.filter((p) => userByPuuid.has(p.puuid));
+      if (linkedParticipants.length < 2) continue;
+
+      try {
+        // Safety net: si el gameId ya figura en match_reports, no anunciar.
+        if (await context.database.existsMatchReportForGame(gameId)) continue;
+        await this.announceGlobalStack(game, linkedParticipants, userByPuuid);
+        this.announcedStackGameIds.add(gameId);
+      } catch (error) {
+        logger.error('Falló el anuncio de un stack global', { gameId, error });
+      }
+    }
+  }
+
+  /** Spectator-V5 con caché en api_cache; la envolvente también cachea el «no en partida». */
+  private async getActiveGameCached(puuid: string): Promise<ActiveGame | null> {
+    const context = this.options.context;
+    const cached = await context.cache.getOrSet<{ game: ActiveGame | null }>(
+      `spectator:active:${puuid}`,
+      STACK_SPECTATOR_CACHE_SECONDS,
+      async () => ({ game: await context.riot.getActiveGame(puuid) }),
+    );
+    return cached.game;
+  }
+
+  private async announceGlobalStack(
+    game: ActiveGame,
+    linkedParticipants: ActiveGameParticipant[],
+    userByPuuid: Map<string, LinkedUser>,
+  ): Promise<void> {
+    const context = this.options.context;
+
+    const allyTeamId = linkedParticipants[0]?.teamId ?? -1;
+    const enemies = game.participants.filter((p) => p.teamId !== allyTeamId);
+
+    // Rangos de los aliados vinculados (promedio para alertas de peligro + display).
+    const rankResults = await Promise.all(
+      linkedParticipants.map((p) => context.riot.getRankSet(p.puuid).catch(() => null)),
+    );
+    const rankByPuuid = new Map<string, RankSnapshot>();
+    linkedParticipants.forEach((p, index) => {
+      const rs = rankResults[index];
+      if (rs) rankByPuuid.set(p.puuid, rs.solo.tier ? rs.solo : rs.flex);
+    });
+    const ordinals = [...rankByPuuid.values()]
+      .map((r) => rankOrdinal(r))
+      .filter((o): o is number => o !== null);
+    const avgOrdinal =
+      ordinals.length > 0 ? ordinals.reduce((a, b) => a + b, 0) / ordinals.length : null;
+
+    const scoutedEnemies = await context.scouting.scoutEnemies(enemies, avgOrdinal);
+    const catalog = await context.ddragon.getChampionCatalog();
+
+    const allyLines = linkedParticipants.map((p) => {
+      const user = userByPuuid.get(p.puuid);
+      const champion = catalog.byKey.get(p.championId);
+      const rank = rankByPuuid.get(p.puuid);
+      const mention = user ? `<@${user.discordId}>` : 'Invocador';
+      return `${mention} · ${champion?.name ?? '—'} · ${rank ? formatRankLabel(rank) : '—'}`;
+    });
+    const enemyLines = scoutedEnemies.map(formatEnemyLine);
+
+    const embed = new EmbedBuilder()
+      .setColor(COLORS.purple)
+      .setTitle(`⚔️ Scouting en Vivo — ${queueLabel(game.gameQueueConfigId, game.gameMode)}`)
+      .addFields(
+        { name: '🟦 Aliados vinculados', value: allyLines.join('\n') || '—', inline: false },
+        {
+          name: '🟥 Equipo Enemigo (Análisis)',
+          value: enemyLines.join('\n\n') || '—',
+          inline: false,
+        },
+      )
+      .setFooter({ text: 'Datos en tiempo real vía Riot API · ¡Suerte en la Grieta!' })
+      .setTimestamp(new Date());
+
+    const mentionIds = linkedParticipants
+      .map((p) => userByPuuid.get(p.puuid)?.discordId)
+      .filter((id): id is string => id !== undefined);
+    const content = `🔍 **¡Stack detectado!** Estás en partida con otros miembros del servidor: ${mentionIds
+      .map((id) => `<@${id}>`)
+      .join(' ')}`;
+
+    const channel = await this.getAlertChannel();
+    if (channel) {
+      await channel.send({ content, embeds: [embed], allowedMentions: { users: mentionIds } });
+      logger.info('Anuncio de stack global enviado', {
+        gameId: game.gameId,
+        linkedCount: mentionIds.length,
+      });
+    }
+  }
+
+  /** Canal de alertas: DISCORD_CHANNEL_ID (canal principal del bot). */
+  private async getAlertChannel(): Promise<SendableChannels | null> {
+    const context = this.options.context;
+    try {
+      const channel = await context.client.channels.fetch(context.config.discordChannelId);
+      if (!channel || !channel.isSendable()) {
+        logger.error('Canal de alertas no disponible para stacks', {
+          channelId: context.config.discordChannelId,
+        });
+        return null;
+      }
+      return channel;
+    } catch (error) {
+      logger.error('No se pudo acceder al canal de alertas', { error });
+      return null;
     }
   }
 }
