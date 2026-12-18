@@ -105,12 +105,12 @@ async function main(): Promise<void> {
       }
       return;
     }
-    if (interaction.isStringSelectMenu()) {
-      if (interaction.customId === 'sinvin_select') {
+    if (interaction.isUserSelectMenu()) {
+      if (interaction.customId === 'sin_vincular_select') {
         try {
           await handleSelectInvite(interaction, context);
         } catch (error) {
-          logger.error('Falló la interacción de menú', {
+          logger.error('Falló la interacción del menú de usuarios', {
             customId: interaction.customId,
             error,
           });
