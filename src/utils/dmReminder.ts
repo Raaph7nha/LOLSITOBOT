@@ -59,8 +59,31 @@ export function buildPersonalInviteText(displayName: string): string {
 }
 
 /**
+ * Extrae los segundos de espera de un error de rate limit de Discord
+ * (REST 429 con `retryAfter`, o errores de gateway tipo GatewayRateLimitError).
+ * Devuelve null si el error no parece un rate limit.
+ */
+export function extractRateLimitWaitSeconds(error: unknown): number | null {
+  if (error === null || typeof error !== 'object') return null;
+  const err = error as {
+    name?: string;
+    code?: number;
+    status?: number;
+    retryAfter?: number;
+  };
+  if (typeof err.retryAfter === 'number' && Number.isFinite(err.retryAfter) && err.retryAfter > 0) {
+    return Math.max(1, Math.ceil(err.retryAfter));
+  }
+  if (err.code === 429 || err.status === 429) return 1;
+  if (typeof err.name === 'string' && err.name.includes('RateLimit')) return 1;
+  return null;
+}
+
+/**
  * Envía la invitación personalizada por DM. Devuelve true si se envió; false si
- * el usuario lo tiene cerrado (error 50007) o falla por cualquier motivo. Nunca lanza.
+ * el usuario lo tiene cerrado (error 50007) o falla por cualquier otro motivo.
+ * Los rate limits de Discord (429/retryAfter) se propagan para que el llamador
+ * pueda pausar los envíos y reintentar más tarde.
  */
 export async function sendPersonalInviteDM(member: GuildMember): Promise<boolean> {
   try {
@@ -68,6 +91,7 @@ export async function sendPersonalInviteDM(member: GuildMember): Promise<boolean
     await dm.send(buildPersonalInviteText(member.displayName));
     return true;
   } catch (error) {
+    if (extractRateLimitWaitSeconds(error) !== null) throw error;
     const code = (error as { code?: number } | null)?.code;
     logger.warn('No se pudo enviar la invitación por DM', {
       userId: member.id,

@@ -18,13 +18,19 @@ import {
 } from 'discord.js';
 import { COLORS } from '../config/constants.js';
 import type { BotContext, SlashCommand } from '../types/bot.js';
-import { sendPersonalInviteDM } from '../utils/dmReminder.js';
+import {
+  extractRateLimitWaitSeconds,
+  sendPersonalInviteDM,
+} from '../utils/dmReminder.js';
+import { logger } from '../utils/logger.js';
 import { escapeMarkdown } from '../utils/text.js';
 
 /** Límite seguro por embed (el de Discord es 4096 caracteres). */
 const MAX_DESCRIPTION_CHARS = 3_500;
 /** Máximo de miembros seleccionables a la vez en el menú desplegable de usuarios. */
 const MAX_SELECT_VALUES = 10;
+/** Pausa entre envíos masivos de DM para no saturar los límites de Discord. */
+const DM_BULK_PAUSE_MS = 1000;
 
 type MemberCollection = Collection<string, GuildMember>;
 
@@ -158,61 +164,125 @@ async function inviteUnlinked(
   }
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-  const { unlinked } = await fetchUnlinked(guild, context);
-  let targets: GuildMember[] = [];
-  const skipped: string[] = [];
+  try {
+    const linkedDiscordIds = new Set(
+      (await context.database.listLinkedUsers()).map((linked) => linked.discordId),
+    );
 
-  if (selectedIds) {
-    // Filtra los IDs elegidos contra los que SIGUEN sin vincular (puede que alguien
-    // se haya vinculado entre que se abrió el menú y se hizo la selección).
-    for (const id of selectedIds) {
-      const member = unlinked.get(id);
-      if (member) targets.push(member);
-      else skipped.push(`<@${id}>`);
+    let targets: GuildMember[] = [];
+    const skipped: string[] = [];
+
+    if (selectedIds) {
+      // Resuelve cada ID EN SECUENCIA (nunca en paralelo): primero la caché local
+      // y, solo si el miembro no está cacheado, un fetch puntual de ese userId.
+      for (const id of selectedIds) {
+        const member = await resolveMember(guild, id);
+        if (!member || member.user.bot || linkedDiscordIds.has(member.id)) {
+          skipped.push(`<@${id}>`);
+          continue;
+        }
+        targets.push(member);
+      }
+    } else {
+      const { unlinked } = await fetchUnlinked(guild, context);
+      targets = [...unlinked.values()];
     }
-  } else {
-    targets = [...unlinked.values()];
-  }
 
-  if (targets.length === 0) {
-    await interaction.editReply({
-      content:
-        skipped.length > 0
-          ? `No hay miembros a los que invitar (omitidos: ${skipped.join(', ')} — ya vinculados o bots).`
-          : 'No hay miembros a los que invitar.',
+    if (targets.length === 0) {
+      await interaction.editReply({
+        content:
+          skipped.length > 0
+            ? `No hay miembros a los que invitar (omitidos: ${skipped.join(', ')} — ya vinculados o bots).`
+            : 'No hay miembros a los que invitar.',
+      });
+      return;
+    }
+
+    const { sent, closed, rateLimitWaitSeconds, notAttempted } =
+      await sendInvitesSequentially(targets);
+
+    const report = new EmbedBuilder()
+      .setColor(sent.length > 0 ? COLORS.win : COLORS.tilt)
+      .setTitle('📨 Invitaciones por DM')
+      .setDescription(
+        [
+          sent.length > 0
+            ? `✅ **Enviadas (${sent.length}):**\n${sent.map((n) => `• ${escapeMarkdown(n)}`).join('\n')}`
+            : '',
+          closed.length > 0
+            ? `⚠️ **DMs cerrados (${closed.length}):**\n${closed.map((n) => `• ${escapeMarkdown(n)}`).join('\n')}`
+            : '',
+          skipped.length > 0
+            ? `ℹ️ **Omitidos (${skipped.length}):** ya vinculados o bots → ${skipped.join(', ')}`
+            : '',
+          rateLimitWaitSeconds !== null
+            ? `🛑 **Discord limitó la tanda:** ${notAttempted} ${notAttempted === 1 ? 'invitación quedó' : 'invitaciones quedaron'} pendiente(s). Espera ~${rateLimitWaitSeconds}s y vuelve a intentarlo.`
+            : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+      )
+      .setTimestamp(new Date());
+
+    await interaction.editReply({ embeds: [report] });
+  } catch (error) {
+    logger.error('Falló el envío masivo de invitaciones', {
+      customId: interaction.customId,
+      error,
     });
-    return;
+    const waitSeconds = extractRateLimitWaitSeconds(error);
+    await interaction
+      .editReply({
+        content:
+          waitSeconds !== null
+            ? `🛑 Discord limitó las peticiones (rate limit). Espera ~${waitSeconds}s y vuelve a intentarlo.`
+            : '❌ Ocurrió un error al enviar las invitaciones. Revisa los logs del bot.',
+      })
+      .catch(() => undefined);
   }
+}
 
+interface BulkInviteResult {
+  sent: string[];
+  closed: string[];
+  /** Segundos de espera si Discord limitó la tanda; null si no hubo rate limit. */
+  rateLimitWaitSeconds: number | null;
+  /** Miembros a los que no se llegó a enviar por el rate limit. */
+  notAttempted: number;
+}
+
+/**
+ * Envía las invitaciones EN SECUENCIA con una pausa de {@link DM_BULK_PAUSE_MS}
+ * entre usuarios para no disparar los rate limits de Discord. Si Discord limita
+ * la tanda (429/retryAfter o error de gateway), detiene los envíos restantes y
+ * devuelve los segundos de espera sugeridos.
+ */
+async function sendInvitesSequentially(
+  members: readonly GuildMember[],
+): Promise<BulkInviteResult> {
   const sent: string[] = [];
   const closed: string[] = [];
-  for (const member of targets) {
-    const ok = await sendPersonalInviteDM(member);
-    if (ok) sent.push(member.displayName);
-    else closed.push(member.displayName);
+  let rateLimitWaitSeconds: number | null = null;
+  let notAttempted = 0;
+
+  for (const [i, member] of members.entries()) {
+    try {
+      const ok = await sendPersonalInviteDM(member);
+      if (ok) sent.push(member.displayName);
+      else closed.push(member.displayName);
+    } catch (error) {
+      const waitSeconds = extractRateLimitWaitSeconds(error);
+      if (waitSeconds !== null) {
+        rateLimitWaitSeconds = waitSeconds;
+        notAttempted = members.length - i;
+        break;
+      }
+      closed.push(member.displayName);
+    }
+    if (i < members.length - 1) await sleep(DM_BULK_PAUSE_MS);
   }
 
-  const report = new EmbedBuilder()
-    .setColor(sent.length > 0 ? COLORS.win : COLORS.tilt)
-    .setTitle('📨 Invitaciones por DM')
-    .setDescription(
-      [
-        sent.length > 0
-          ? `✅ **Enviadas (${sent.length}):**\n${sent.map((n) => `• ${escapeMarkdown(n)}`).join('\n')}`
-          : '',
-        closed.length > 0
-          ? `⚠️ **DMs cerrados (${closed.length}):**\n${closed.map((n) => `• ${escapeMarkdown(n)}`).join('\n')}`
-          : '',
-        skipped.length > 0
-          ? `ℹ️ **Omitidos (${skipped.length}):** ya vinculados o bots → ${skipped.join(', ')}`
-          : '',
-      ]
-        .filter(Boolean)
-        .join('\n\n'),
-    )
-    .setTimestamp(new Date());
-
-  await interaction.editReply({ embeds: [report] });
+  return { sent, closed, rateLimitWaitSeconds, notAttempted };
 }
 
 /** Invitación inmediata a un usuario concreto (opción `usuario` del comando). */
@@ -222,10 +292,11 @@ async function inviteSingleUser(
   context: BotContext,
   user: User,
 ): Promise<void> {
-  let member: GuildMember;
-  try {
-    member = await guild.members.fetch(user.id);
-  } catch {
+  // Caché primero; fetch puntual (un solo userId) solo si no está cacheado.
+  const member =
+    guild.members.cache.get(user.id) ??
+    (await guild.members.fetch(user.id).catch(() => null));
+  if (!member) {
     await interaction.editReply({ content: '⚠️ Ese usuario no está en el servidor.' });
     return;
   }
@@ -256,16 +327,50 @@ async function inviteSingleUser(
   }
 }
 
+/**
+ * Fuente principal: la caché local de miembros. El fetch masivo sin filtros
+ * (`guild.members.fetch()`) solicita la lista completa por el gateway y puede
+ * disparar rate limits (opcode 8) en servidores grandes; solo se hace una
+ * consulta completa cuando la caché está prácticamente vacía.
+ */
 async function fetchUnlinked(
   guild: Guild,
   context: BotContext,
 ): Promise<{ humans: MemberCollection; unlinked: MemberCollection }> {
-  const members = await guild.members.fetch();
+  let members: MemberCollection = guild.members.cache;
+  if (members.size <= 1) {
+    try {
+      members = await guild.members.fetch();
+    } catch (error) {
+      logger.warn('No se pudo cargar la lista completa de miembros; se usará la caché', {
+        guildId: guild.id,
+        error,
+      });
+    }
+  }
   const humans = members.filter((member) => !member.user.bot);
   const linkedUsers = await context.database.listLinkedUsers();
   const linkedDiscordIds = new Set(linkedUsers.map((user) => user.discordId));
   const unlinked = humans.filter((member) => !linkedDiscordIds.has(member.id));
   return { humans, unlinked };
+}
+
+/**
+ * Resuelve un miembro desde la caché local; si no está, hace un fetch puntual de
+ * ese único userId (nunca un fetch masivo). Devuelve null si no existe o falla.
+ */
+async function resolveMember(guild: Guild, userId: string): Promise<GuildMember | null> {
+  const cached = guild.members.cache.get(userId);
+  if (cached) return cached;
+  try {
+    return await guild.members.fetch(userId);
+  } catch {
+    return null;
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /** agrupa líneas en trozos que caben en maxChars dentro de la descripción de un embed */
