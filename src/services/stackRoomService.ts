@@ -715,8 +715,13 @@ async function refreshStackAnnouncement(context: BotContext, room: StackRoom): P
   }
 }
 
-/** Lee la sala y actualiza su anuncio (cambio de conteo de miembros). */
-async function refreshStackAnnouncementById(
+/**
+ * Lee la sala y actualiza su anuncio (cambio de conteo de miembros). También
+ * lo invoca el flujo de aprobación de `stackService` para sincronizar el conteo
+ * en #chat-ligoleyen tras aceptar a un solicitante (no-op si la sala no está
+ * registrada en `stack_rooms`).
+ */
+export async function refreshStackAnnouncementById(
   context: BotContext,
   channelId: string,
 ): Promise<void> {
@@ -818,7 +823,7 @@ function buildStackAnnouncementEmbed(
         `🔍 Busca gente: **${room.lookingForPlayers ? 'Sí' : 'No'}**`,
         '',
         recruiting
-          ? '¿Te quieres unir? Pulsa **🙋 Pedir unirme**; el líder aprobará con ✅/❌.'
+          ? '¿Te quieres unir? Pulsa **🙋 Pedir unirme**; el líder aprobará con ✅/❌ y entrarás al instante al canal de voz.'
           : 'La sala no acepta nuevas solicitudes en este momento.',
       ].join('\n'),
     )

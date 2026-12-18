@@ -57,7 +57,7 @@ export async function execute(
     .setTitle(`👥 Stacks activos (${stacks.length})`)
     .setDescription(stacks.map(formatStackLines).join('\n\n'))
     .setFooter({
-      text: '🙋 Pide cupo con un botón · el líder del stack debe aprobar',
+      text: '🙋 Pide cupo con un botón · al aprobar, entras al instante al canal de voz',
     })
     .setTimestamp(new Date());
 

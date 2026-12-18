@@ -14,7 +14,9 @@ import { COLORS, FIXED_LOL_CHANNEL_IDS } from '../config/constants.js';
 import type { LinkedUser, StackRoom } from '../types/app.js';
 import type { BotContext } from '../types/bot.js';
 import type { ActiveGame } from '../types/riot.js';
-import { queueLabel, truncate } from '../utils/format.js';
+import { getDiscordErrorCode } from './discordEventService.js';
+import { refreshStackAnnouncementById } from './stackRoomService.js';
+import { queueLabel } from '../utils/format.js';
 import { logger } from '../utils/logger.js';
 import { escapeMarkdown } from '../utils/text.js';
 import type { ActiveGameStackSnapshot } from '../workers/teamMatchWorker.js';
@@ -42,6 +44,9 @@ const STACK_VOICE_CATEGORY_ID = FIXED_LOL_CHANNEL_IDS.voiceCategory;
 const SOLO_DUO_QUEUE_ID = 420;
 const MAX_SLOTS_SOLO_DUO = 2;
 const MAX_SLOTS_DEFAULT = 5;
+
+/** Tope del userLimit al elevarlo tras aprobar una solicitud (máx. de Discord). */
+const MAX_USER_LIMIT_BUMP = 99;
 
 /** Cooldown entre solicitudes de un mismo usuario al mismo stack. */
 const REQUEST_COOLDOWN_MS = 60_000;
@@ -105,8 +110,6 @@ interface PendingJoinRequest {
   memberIds: string[];
   /** Canal donde se ejecutó /stacks (fallback si el líder cierra DMs). */
   sourceChannelId: string;
-  /** Locked rooms do not raise userLimit upon acceptance (configured capacity). */
-  locked: boolean;
   createdAt: number;
 }
 
@@ -561,13 +564,12 @@ async function handleJoinRequest(
     leaderId: stack.leaderId,
     memberIds: stack.members.map((member) => member.discordId),
     sourceChannelId: interaction.channelId,
-    locked: stack.locked,
     createdAt: nowMs,
   });
   requestCooldowns.set(key, nowMs);
 
   await interaction.reply({
-    content: `📨 Solicitud enviada al líder del stack **${stack.name}**. Te avisaremos por DM cuando la revise.`,
+    content: `📨 Solicitud enviada al líder del stack **${stack.name}**. Si la acepta, entrarás al instante al canal de voz.`,
     flags: MessageFlags.Ephemeral,
   });
 
@@ -597,7 +599,7 @@ async function notifyLeaderOfRequest(
       [
         `<@${request.requesterId}> quiere unirse al stack **${escapeMarkdown(request.stackName)}**.`,
         '',
-        '¿Lo dejas entrar?',
+        '¿Lo dejas entrar? Si aceptas, entrará **al instante** al canal de voz y recibirá un link directo.',
       ].join('\n'),
     )
     .setFooter({ text: 'Solo el líder o los miembros del stack pueden responder' })
@@ -697,13 +699,24 @@ async function handleJoinDecision(
   stackId: string,
   decision: 'accept' | 'reject',
 ): Promise<void> {
-  const guild = interaction.guild;
   const key = requestKey(requesterId, stackId);
   const request = pendingRequests.get(key) ?? null;
 
-  // Stack vivo (si la interacción llega desde el servidor): valida al líder y
-  // a los miembros ACTUALES. En DM (el líder responde por privado) no hay
-  // guild: se usa el snapshot de la solicitud.
+  // Canal de voz por el snapshot de la solicitud: `client.channels.fetch`
+  // resuelve el canal (y su guild) aunque el líder responda desde un DM, para
+  // que la aprobación habilite el acceso al instante.
+  let voiceChannel: VoiceChannel | null = null;
+  if (request?.voiceChannelId) {
+    const fetched = await context.client.channels
+      .fetch(request.voiceChannelId)
+      .catch(() => null);
+    if (fetched && fetched.type === ChannelType.GuildVoice) voiceChannel = fetched;
+  }
+
+  // Guild de la interacción o, en DM, la del canal de voz resuelto.
+  const guild = interaction.guild ?? voiceChannel?.guild ?? null;
+
+  // Stack vivo (si hay guild): valida al líder y a los miembros ACTUALES.
   const stacks = guild ? await listActiveStacks(context, guild) : [];
   const liveStack = stacks.find((candidate) => candidate.id === stackId) ?? null;
 
@@ -725,10 +738,12 @@ async function handleJoinDecision(
 
   pendingRequests.delete(key);
 
-  const voiceChannelId = liveStack?.voiceChannelId ?? request?.voiceChannelId ?? null;
-  let voiceChannel: VoiceChannel | null = null;
-  if (voiceChannelId && guild) {
-    const fetched = await guild.channels.fetch(voiceChannelId).catch(() => null);
+  // Respaldo: si la solicitud expiró (TTL) pero el stack sigue vivo, usar su
+  // canal de voz actual.
+  if (!voiceChannel && liveStack?.voiceChannelId && guild) {
+    const fetched = await guild.channels
+      .fetch(liveStack.voiceChannelId)
+      .catch(() => null);
     if (fetched && fetched.type === ChannelType.GuildVoice) voiceChannel = fetched;
   }
 
@@ -746,7 +761,7 @@ async function handleJoinDecision(
       ],
       components: [],
     });
-    await notifyRequesterDecision(context, requesterId, 'reject', voiceChannel, stackNameText);
+    await notifyRequesterDecision(context, requesterId, 'reject', stackNameText);
     logger.info('Solicitud de stack rechazada', {
       stackId,
       requesterId,
@@ -755,18 +770,16 @@ async function handleJoinDecision(
     return;
   }
 
-  // Aceptar: otorga Connect al solicitante. En salas privadas (🔒) se respeta
-  // la capacidad configurada (NO se sube userLimit); los lobbies de
-  // /buscar-team mantienen el comportamiento anterior (+1 hasta 5 si está lleno).
+  // Aceptar — habilitación inmediata: ViewChannel + Connect al solicitante y,
+  // si el canal tiene userLimit > 0 alcanzado, se sube +1 (hasta 99) para que
+  // entre al instante.
   if (voiceChannel) {
     try {
-      const respectsConfiguredLimit = liveStack?.locked ?? request?.locked ?? false;
       if (
-        !respectsConfiguredLimit &&
         voiceChannel.userLimit > 0 &&
         voiceChannel.members.size >= voiceChannel.userLimit
       ) {
-        const nextLimit = Math.min(voiceChannel.userLimit + 1, MAX_SLOTS_DEFAULT);
+        const nextLimit = Math.min(voiceChannel.userLimit + 1, MAX_USER_LIMIT_BUMP);
         await voiceChannel.setUserLimit(nextLimit);
         logger.info('userLimit del canal de voz elevado tras aceptar', {
           voiceChannelId: voiceChannel.id,
@@ -774,39 +787,68 @@ async function handleJoinDecision(
         });
       }
       await voiceChannel.permissionOverwrites.edit(requesterId, {
+        ViewChannel: true,
         Connect: true,
       });
     } catch (error) {
-      logger.warn('No se pudo ajustar el canal de voz al aceptar una solicitud', {
+      logger.warn('No se pudo habilitar el acceso al canal de voz al aceptar', {
         voiceChannelId: voiceChannel.id,
         error,
       });
     }
   }
 
+  // Invite directo de un solo uso (fallback: URL pública del canal).
+  const inviteUrl = voiceChannel ? await createStackInvite(voiceChannel) : null;
+
+  // Tarjeta de solicitud → marcada como aprobada.
   await interaction.update({
     embeds: [
       decisionEmbed(
         COLORS.win,
         `✅ <@${userId}> aceptó a <@${requesterId}>${
           voiceChannel
-            ? ` — que entre directo: <#${voiceChannel.id}>`
-            : ' para la próxima partida'
+            ? ` — ya puede entrar ahora mismo: <#${voiceChannel.id}> 🎧`
+            : '.'
         }.`,
       ),
     ],
     components: [],
   });
-  await notifyRequesterDecision(context, requesterId, 'accept', voiceChannel, stackNameText);
 
-  // Si aceptó un miembro (no el líder), avisarle por DM para la próxima partida.
+  // Link de invitación por DM al solicitante; si tiene los DMs cerrados, se
+  // publica en el canal mencionándolo.
+  if (inviteUrl && voiceChannel) {
+    await deliverInviteLink(
+      context,
+      requesterId,
+      stackNameText,
+      voiceChannel,
+      inviteUrl,
+      [
+        request?.textChannelId ?? null,
+        request?.sourceChannelId ?? null,
+        interaction.guild ? interaction.channelId : null,
+      ],
+    );
+  } else {
+    await notifyRequesterDecision(context, requesterId, 'accept', stackNameText);
+  }
+
+  // Sincroniza el conteo de la sala (anuncio de #chat-ligoleyen de las salas
+  // privadas; no-op si el stack no es una sala registrada).
+  if (voiceChannel) {
+    void refreshStackAnnouncementById(context, voiceChannel.id);
+  }
+
+  // Si aceptó un miembro (no el líder), avisarle por DM.
   if (leaderId !== null && userId !== leaderId) {
     try {
       const leader = await context.client.users.fetch(leaderId);
       await leader.send(
         `✅ <@${requesterId}> fue aceptado en tu stack${
           stackNameText ? ` «${stackNameText}»` : ''
-        } para la próxima partida.`,
+        }${voiceChannel ? ` — ya puede entrar: <#${voiceChannel.id}>` : ''}.`,
       );
     } catch (error) {
       logger.warn('No se pudo avisar al líder de la aceptación', { leaderId, error });
@@ -820,20 +862,110 @@ async function handleJoinDecision(
   });
 }
 
+/**
+ * Invite directo de un solo uso al canal de voz del stack (10 min de validez).
+ * Fallback: URL pública del canal (p. ej. 50013 Missing Permissions al crear
+ * invites). Nunca lanza.
+ */
+async function createStackInvite(voiceChannel: VoiceChannel): Promise<string> {
+  try {
+    const invite = await voiceChannel.createInvite({
+      maxUses: 1,
+      maxAge: 600,
+      unique: true,
+      reason: 'Solicitud de stack aprobada en LIGOLEYEN',
+    });
+    return invite.url;
+  } catch (error) {
+    const code = getDiscordErrorCode(error);
+    logger.warn(
+      'No se pudo crear el invite del canal de voz; se usará la URL del canal',
+      { voiceChannelId: voiceChannel.id, code, error },
+    );
+    return `https://discord.com/channels/${voiceChannel.guild.id}/${voiceChannel.id}`;
+  }
+}
+
+/**
+ * Entrega el link de invitación al solicitante: primero por DM; si falla
+ * (p. ej. 50007 con DMs cerrados), lo publica en el canal mencionándolo
+ * (canal del lobby → canal de /stacks → canal donde se pulsó el botón).
+ */
+async function deliverInviteLink(
+  context: BotContext,
+  requesterId: string,
+  stackName: string | null,
+  voiceChannel: VoiceChannel,
+  inviteUrl: string,
+  candidateChannelIds: readonly (string | null)[],
+): Promise<void> {
+  const stackText = stackName ? ` «${stackName}»` : '';
+
+  // 1) DM al solicitante.
+  try {
+    const user = await context.client.users.fetch(requesterId);
+    await user.send(
+      [
+        '✅ ¡Te aceptaron en el stack!',
+        '',
+        `🎧 Entra ahora mismo: ${inviteUrl}`,
+        `Sala de voz: <#${voiceChannel.id}>`,
+      ].join('\n'),
+    );
+    logger.info('Link de invitación enviado por DM al solicitante', { requesterId });
+    return;
+  } catch (error) {
+    const code = getDiscordErrorCode(error);
+    logger.warn(
+      code === 50007
+        ? 'DMs del solicitante cerrados (50007); se publica el link en el canal'
+        : 'No se pudo enviar el DM del link de invitación; se usará el canal',
+      { requesterId, code, error },
+    );
+  }
+
+  // 2) Fallback: publicar el link en un canal mencionando al solicitante.
+  const guild = voiceChannel.guild;
+  for (const channelId of candidateChannelIds) {
+    if (!channelId) continue;
+    try {
+      const channel = await guild.channels.fetch(channelId).catch(() => null);
+      if (channel && channel.isSendable()) {
+        await channel.send({
+          content: `✅ <@${requesterId}> — ¡te aceptaron en el stack${stackText}! Entra ahora mismo: ${inviteUrl}`,
+          allowedMentions: { users: [requesterId] },
+        });
+        logger.info('Link de invitación publicado en el canal (fallback DM)', {
+          requesterId,
+          channelId,
+        });
+        return;
+      }
+    } catch (error) {
+      logger.warn('No se pudo publicar el link de invitación en el canal', {
+        requesterId,
+        channelId,
+        error,
+      });
+    }
+  }
+
+  logger.warn('No se pudo entregar el link de invitación al solicitante', {
+    requesterId,
+  });
+}
+
 /** Avisa al solicitante por DM (nunca falla: DMs cerrados quedan en WARN). */
 async function notifyRequesterDecision(
   context: BotContext,
   requesterId: string,
   decision: 'accept' | 'reject',
-  voiceChannel: VoiceChannel | null,
   stackName: string | null,
 ): Promise<void> {
   const stackText = stackName ? ` «${stackName}»` : '';
   const text =
     decision === 'accept'
-      ? voiceChannel
-        ? [`✅ ¡Te aceptaron en el stack!`, `Entra directo: <#${voiceChannel.id}>`].join('\n')
-        : `✅ ¡Te aceptaron en el stack${stackText}! Os uniréis en la próxima partida. 🎮`
+      ? `✅ ¡Te aceptaron en el stack${stackText}! 🎮`
       : `❌ Tu solicitud para unirte al stack${stackText} fue rechazada. No pasa nada: mira otros grupos con \`/stacks\`.`;
 
   try {
