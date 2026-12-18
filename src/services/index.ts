@@ -11,6 +11,7 @@ import { OpggMcpClient } from './opgg/opggMcpClient.js';
 import { ProfileService } from './profileService.js';
 import { RiotClient } from './riot/riotClient.js';
 import { RiotService } from './riot/riotService.js';
+import { ScoutingService } from './scoutingService.js';
 
 export interface AppServices {
   config: AppConfig;
@@ -24,6 +25,7 @@ export interface AppServices {
   leaderboards: LeaderboardService;
   builds: BuildService;
   activeGames: ActiveGameService;
+  scouting: ScoutingService;
 }
 
 /** Construye una única vez las dependencias compartidas por comandos y workers. */
@@ -53,5 +55,6 @@ export function createAppServices(config: AppConfig): AppServices {
     leaderboards: new LeaderboardService(database, riot),
     builds: new BuildService(cache, ddragon, opgg, config.lolLocale),
     activeGames: new ActiveGameService(database, riot),
+    scouting: new ScoutingService(riot, ddragon, cache),
   };
 }

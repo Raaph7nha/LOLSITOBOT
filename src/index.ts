@@ -4,6 +4,7 @@ import { commandCollection } from './commands/index.js';
 import { loadConfig } from './config/env.js';
 import { buildWelcomeEmbed } from './embeds/welcomeEmbed.js';
 import { createAppServices } from './services/index.js';
+import { TeamLobbyService } from './services/teamLobbyService.js';
 import { registerGuildCommands } from './scripts/registerGuildCommands.js';
 import type { BotContext } from './types/bot.js';
 import { DM_FORMAT_HINT, sendLinkReminderDM } from './utils/dmReminder.js';
@@ -12,6 +13,10 @@ import { toUserMessage } from './utils/errors.js';
 import { logger, setLogLevel } from './utils/logger.js';
 import { ensureVerifiedRole } from './utils/roles.js';
 import { MatchWorker } from './workers/matchWorker.js';
+import {
+  DEFAULT_TEAM_POLL_INTERVAL_MS,
+  TeamMatchWorker,
+} from './workers/teamMatchWorker.js';
 
 /** Detecta un Riot ID (Nombre#TAG) dentro del texto de un DM. */
 const DM_RIOT_ID_REGEX = /^([^#\n]{3,16})#([a-zA-Z0-9]{2,5})$/;
@@ -61,12 +66,14 @@ async function main(): Promise<void> {
     intents: [
       GatewayIntentBits.Guilds,
       GatewayIntentBits.GuildMembers,
+      GatewayIntentBits.GuildVoiceStates,
       GatewayIntentBits.DirectMessages,
       GatewayIntentBits.MessageContent,
     ],
     partials: [Partials.Channel],
   });
-  const context: BotContext = { ...services, client };
+  const teamLobbies = new TeamLobbyService(client);
+  const context: BotContext = { ...services, client, teamLobbies };
 
   client.once(Events.ClientReady, async (readyClient) => {
     logger.info('Bot conectado a Discord', {
@@ -85,6 +92,16 @@ async function main(): Promise<void> {
   });
 
   client.on(Events.InteractionCreate, async (interaction) => {
+    if (interaction.isButton()) {
+      if (interaction.customId.startsWith('team_')) {
+        try {
+          await teamLobbies.handleButton(interaction);
+        } catch (error) {
+          logger.error('Falló el botón del team', { customId: interaction.customId, error });
+        }
+      }
+      return;
+    }
     if (!interaction.isChatInputCommand()) return;
     const command = commandCollection.get(interaction.commandName);
     if (!command) {
@@ -170,6 +187,15 @@ async function main(): Promise<void> {
     }
   });
 
+  // Limpieza del canal de voz temporal de /buscar-team cuando queda con 0 humanos.
+  client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
+    try {
+      await teamLobbies.handleVoiceStateUpdate(oldState, newState);
+    } catch (error) {
+      logger.error('Falló el manejo de voiceStateUpdate', { error });
+    }
+  });
+
   await client.login(config.discordToken);
 
   const worker = new MatchWorker({
@@ -181,9 +207,17 @@ async function main(): Promise<void> {
   });
   worker.start();
 
+  // Worker de scouting: revisa los lobbies de /buscar-team cada ~50 s.
+  const teamWorker = new TeamMatchWorker({
+    context,
+    intervalMs: DEFAULT_TEAM_POLL_INTERVAL_MS,
+  });
+  teamWorker.start();
+
   const shutdown = (signal: string): void => {
     logger.info(`Recibida señal ${signal}; cerrando el bot`);
     worker.stop();
+    teamWorker.stop();
     server.close();
     void (async () => {
       await services.database.close().catch(() => undefined);

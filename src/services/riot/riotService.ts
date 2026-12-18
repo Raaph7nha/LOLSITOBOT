@@ -68,6 +68,16 @@ export class RiotService {
     );
   }
 
+  /** Account-V1 por PUUID (lo usa el scouting para el Riot ID de un invocador). */
+  async getAccountByPuuid(puuid: string): Promise<RiotAccount> {
+    const key = `riot:account-puuid:${this.region}:${puuid}`;
+    return this.cache.getOrSet(key, CACHE_TTL.accountSeconds, () =>
+      this.client.requestRegional<RiotAccount>(
+        `/riot/account/v1/accounts/by-puuid/${encodeURIComponent(puuid)}`,
+      ),
+    );
+  }
+
   async getSummonerByPuuid(puuid: string, options: FreshOptions = {}): Promise<SummonerInfo> {
     const key = `riot:summoner:${this.platform}:${puuid}`;
     return this.cache.getOrSet(
