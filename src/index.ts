@@ -1,6 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import { Client, Events, GatewayIntentBits, Partials } from 'discord.js';
 import { commandCollection } from './commands/index.js';
+import { handleInviteAll, handleSelectInvite } from './commands/sin-vincular.js';
 import { loadConfig } from './config/env.js';
 import { buildWelcomeEmbed } from './embeds/welcomeEmbed.js';
 import { createAppServices } from './services/index.js';
@@ -18,8 +19,8 @@ import {
   TeamMatchWorker,
 } from './workers/teamMatchWorker.js';
 
-/** Detecta un Riot ID (Nombre#TAG) dentro del texto de un DM. */
-const DM_RIOT_ID_REGEX = /^([^#\n]{3,16})#([a-zA-Z0-9]{2,5})$/;
+/** Detecta un Riot ID (Nombre#TAG) dentro del texto de un DM; el TAG admite espacios. */
+const DM_RIOT_ID_REGEX = /^([^#\n]{3,16})#([A-Za-z0-9 ]{2,5})$/;
 
 /**
  * Servidor HTTP ligero de healthcheck/keep-alive para Render.
@@ -93,11 +94,26 @@ async function main(): Promise<void> {
 
   client.on(Events.InteractionCreate, async (interaction) => {
     if (interaction.isButton()) {
-      if (interaction.customId.startsWith('team_')) {
-        try {
+      try {
+        if (interaction.customId.startsWith('team_')) {
           await teamLobbies.handleButton(interaction);
+        } else if (interaction.customId === 'sinvin_invite_all') {
+          await handleInviteAll(interaction, context);
+        }
+      } catch (error) {
+        logger.error('Falló la interacción de botón', { customId: interaction.customId, error });
+      }
+      return;
+    }
+    if (interaction.isStringSelectMenu()) {
+      if (interaction.customId === 'sinvin_select') {
+        try {
+          await handleSelectInvite(interaction, context);
         } catch (error) {
-          logger.error('Falló el botón del team', { customId: interaction.customId, error });
+          logger.error('Falló la interacción de menú', {
+            customId: interaction.customId,
+            error,
+          });
         }
       }
       return;

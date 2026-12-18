@@ -27,8 +27,8 @@ export function parseRiotId(raw: string): RiotIdParts {
   }
 
   const gameName = value.slice(0, separator).trim();
-  const tagLine = value.slice(separator + 1).trim();
-  // El TAG admite espacios internos (p. ej. "x ZOE"); se recorta antes de validar.
+  // El TAG admite espacios internos (p. ej. "x ZOE"); colapsa dobles y recorta.
+  const tagLine = value.slice(separator + 1).trim().replace(/ {2,}/g, ' ');
   if (gameName.length === 0 || gameName.length > 16 || !/^[A-Za-z0-9 ]{3,5}$/.test(tagLine)) {
     throw new InvalidRiotIdError();
   }
@@ -43,4 +43,10 @@ export function hashSeed(value: string): number {
     hash = Math.imul(hash, 16777619);
   }
   return hash >>> 0;
+}
+
+/** Elige un elemento al azar de una lista (frases sarcásticas variadas). */
+export function pickRandom<T>(items: readonly T[]): T {
+  if (items.length === 0) throw new Error('pickRandom: la lista está vacía');
+  return items[Math.floor(Math.random() * items.length)] as T;
 }

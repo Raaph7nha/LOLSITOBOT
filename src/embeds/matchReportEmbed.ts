@@ -4,12 +4,14 @@ import type { DdragonService } from '../services/ddragonService.js';
 import type { MatchReportPayload, StreakInfo } from '../types/app.js';
 import {
   calculateCsPerMinute,
+  calculateKda,
+  formatDecimal,
   formatDuration,
   formatNumber,
   formatPercent,
   queueLabel,
 } from '../utils/format.js';
-import { getFlameMessage, getStreakAlert } from '../utils/flame.js';
+import { getFlameMessage, getScapegoatLine, getStreakAlert } from '../utils/flame.js';
 import { escapeMarkdown, hashSeed } from '../utils/text.js';
 
 /** Embed principal con el resumen estadístico y el comentario sarcástico del flameador. */
@@ -96,5 +98,108 @@ export function buildStreakEmbed(
     .setTitle(isLoss ? '🔥 Modo tilt activado' : '🔥 Racha en llamas')
     .setDescription(alert.text)
     .setFooter({ text: `Racha actual de ${payload.riotId}` })
+    .setTimestamp(new Date());
+}
+
+interface GroupPlayer {
+  payload: MatchReportPayload;
+  championName: string;
+  kda: number;
+  damageShare: number;
+  csPerMin: number;
+  score: number;
+}
+
+/**
+ * Embed Grupal para partidas en las que participaron 2+ usuarios vinculados:
+ * un field por jugador + premios (MVP y «Ancla del grupo») al final.
+ */
+export async function buildGroupMatchReportEmbed(
+  payloads: MatchReportPayload[],
+  ddragon: DdragonService,
+): Promise<EmbedBuilder> {
+  const [version, catalog] = await Promise.all([
+    ddragon.getVersion(),
+    ddragon.getChampionCatalog(),
+  ]);
+
+  const win = payloads[0]?.win ?? false;
+  const queueId = payloads[0]?.queueId;
+  const duration = payloads[0]?.gameDurationSeconds ?? 0;
+
+  const players: GroupPlayer[] = payloads.map((p) => {
+    const champion = catalog.byKey.get(p.championId);
+    const kda = calculateKda(p.kills, p.assists, p.deaths);
+    const damageShare = p.teamDamage > 0 ? p.damageToChampions / p.teamDamage : 0;
+    const csPerMin = calculateCsPerMinute(p.cs, duration);
+    // Puntuación combinada: KDA + % de daño (ponderado) + visión.
+    const score = kda + damageShare * 10 + p.visionScore * 0.25;
+    return {
+      payload: p,
+      championName: champion?.name ?? `Campeón #${p.championId}`,
+      kda,
+      damageShare,
+      csPerMin,
+      score,
+    };
+  });
+
+  const first = players[0];
+  if (!first) {
+    // No debería ocurrir (el grupo tiene ≥ 2), pero evitamos un crash.
+    return new EmbedBuilder().setTitle('🏆 Partida en equipo').setColor(COLORS.neutral);
+  }
+
+  const mvp = players.reduce((best, p) => (p.score > best.score ? p : best), first);
+  const scapegoat = players.reduce(
+    (worst, p) =>
+      p.payload.deaths > worst.payload.deaths ||
+      (p.payload.deaths === worst.payload.deaths && p.score < worst.score)
+        ? p
+        : worst,
+    first,
+  );
+
+  const fields = players.map((p) => {
+    const markers: string[] = [];
+    if (p === mvp) markers.push('🌟 MVP');
+    if (p === scapegoat && p !== mvp) markers.push('🪦 Ancla');
+    const name = `${escapeMarkdown(p.championName)} · ${escapeMarkdown(p.payload.riotId)}${
+      markers.length > 0 ? ` — ${markers.join(' · ')}` : ''
+    }`;
+    const value = [
+      `KDA \`${p.payload.kills}/${p.payload.deaths}/${p.payload.assists}\` (${formatDecimal(p.kda)})`,
+      `Daño ${formatPercent(p.damageShare)} · CS/min ${p.csPerMin
+        .toFixed(1)
+        .replace('.', ',')} · Visión ${p.payload.visionScore}`,
+    ].join('\n');
+    return { name, value, inline: false };
+  });
+
+  const mvpLine = `🌟 **MVP del grupo:** ${escapeMarkdown(mvp.payload.riotId)} (${formatDecimal(mvp.score)} pts)`;
+  const scapegoatLine = `🪦 **Ancla del grupo:** ${escapeMarkdown(scapegoat.payload.riotId)}. ${getScapegoatLine({
+    deaths: scapegoat.payload.deaths,
+    kills: scapegoat.payload.kills,
+    assists: scapegoat.payload.assists,
+    kda: scapegoat.kda,
+    damageShare: scapegoat.damageShare,
+    win,
+  })}`;
+
+  const cola = queueLabel(queueId);
+  const title = win ? `🏆 Victoria en Equipo · ${cola}` : `💀 Derrota en Equipo · ${cola}`;
+
+  return new EmbedBuilder()
+    .setColor(win ? COLORS.win : COLORS.loss)
+    .setTitle(title)
+    .setDescription(
+      `Duración: \`${formatDuration(duration)}\` · ${players.length} jugadores vinculados en el equipo`,
+    )
+    .addFields(...fields, {
+      name: '🏆 Premios del grupo',
+      value: `${mvpLine}\n${scapegoatLine}`,
+      inline: false,
+    })
+    .setFooter({ text: `Match-V5 · Data Dragon ${version}` })
     .setTimestamp(new Date());
 }

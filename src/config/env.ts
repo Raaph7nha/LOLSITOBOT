@@ -39,6 +39,8 @@ const envSchema = z.object({
   DISCORD_CHANNEL_ID: snowflake,
   VERIFIED_ROLE_ID: snowflake.optional(),
   WELCOME_CHANNEL_ID: snowflake.optional(),
+  RANK_ALERTS_CHANNEL_ID: snowflake.optional(),
+  MATCH_REPORTS_CHANNEL_ID: snowflake.optional(),
   RIOT_API_KEY: z.string().trim().min(1, 'falta la API Key de Riot'),
   RIOT_PLATFORM: z.enum(RIOT_PLATFORMS).default('la1'),
   RIOT_REGION: z.enum(RIOT_REGIONS).default('americas'),
@@ -63,6 +65,8 @@ export interface AppConfig {
   discordChannelId: string;
   verifiedRoleId: string | null;
   welcomeChannelId: string;
+  rankAlertsChannelId: string;
+  matchReportsChannelId: string;
   riotApiKey: string;
   riotPlatform: RiotPlatform;
   riotRegion: RiotRegion;
@@ -79,7 +83,12 @@ export interface AppConfig {
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   // Variables opcionales vacías (comunes en archivos .env) se tratan como no definidas.
   const normalized: NodeJS.ProcessEnv = { ...env };
-  for (const key of ['VERIFIED_ROLE_ID', 'WELCOME_CHANNEL_ID'] as const) {
+  for (const key of [
+    'VERIFIED_ROLE_ID',
+    'WELCOME_CHANNEL_ID',
+    'RANK_ALERTS_CHANNEL_ID',
+    'MATCH_REPORTS_CHANNEL_ID',
+  ] as const) {
     const value = normalized[key];
     if (value !== undefined && value.trim().length === 0) {
       delete normalized[key];
@@ -101,6 +110,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     discordChannelId: value.DISCORD_CHANNEL_ID,
     verifiedRoleId: value.VERIFIED_ROLE_ID ?? null,
     welcomeChannelId: value.WELCOME_CHANNEL_ID ?? value.DISCORD_CHANNEL_ID,
+    rankAlertsChannelId: value.RANK_ALERTS_CHANNEL_ID ?? '1557880079407906909',
+    matchReportsChannelId: value.MATCH_REPORTS_CHANNEL_ID ?? value.DISCORD_CHANNEL_ID,
     riotApiKey: value.RIOT_API_KEY,
     riotPlatform: value.RIOT_PLATFORM,
     riotRegion: value.RIOT_REGION,

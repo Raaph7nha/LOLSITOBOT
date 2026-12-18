@@ -30,6 +30,36 @@ export function detectRankChange(before: RankSnapshot, after: RankSnapshot): Ran
   return null;
 }
 
+/**
+ * Clasifica un cambio de rango con más matices que `detectRankChange`: distingue
+ * descenso de división, caída de liga completa y pérdida fuerte de LP (≥ 25) sin
+ * cambio de división. Devuelve null si no hay cambio relevante.
+ */
+export function classifyRankChange(
+  before: RankSnapshot,
+  after: RankSnapshot,
+): RankChange | null {
+  const previousOrdinal = rankOrdinal(before);
+  const currentOrdinal = rankOrdinal(after);
+  const lpDelta = after.leaguePoints - before.leaguePoints;
+
+  if (previousOrdinal === null && currentOrdinal === null) return null;
+  if (previousOrdinal === null) return { kind: 'placed', queueType: after.queueType };
+  if (currentOrdinal === null) return { kind: 'unranked', queueType: after.queueType };
+  if (currentOrdinal > previousOrdinal) return { kind: 'promoted', queueType: after.queueType };
+  if (currentOrdinal < previousOrdinal) {
+    const beforeTier = (before.tier ?? '').toUpperCase();
+    const afterTier = (after.tier ?? '').toUpperCase();
+    return {
+      kind: beforeTier !== afterTier ? 'demoted_tier' : 'demoted_division',
+      queueType: after.queueType,
+    };
+  }
+  // Mismo tier y división: pérdida acumulada de LP significativa.
+  if (lpDelta <= -25) return { kind: 'lp_loss', queueType: after.queueType };
+  return null;
+}
+
 export function tierLabel(tier: string): string {
   const upper = tier.toUpperCase();
   return TIER_LABELS_ES[upper] ?? upper.charAt(0) + upper.slice(1).toLowerCase();

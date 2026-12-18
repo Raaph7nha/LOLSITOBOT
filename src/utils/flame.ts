@@ -1,5 +1,6 @@
 import type { StreakInfo } from '../types/app.js';
 import { calculateKda, formatDecimal, formatDuration, formatPercent } from './format.js';
+import { pickRandom } from './text.js';
 
 export interface FlameStats {
   win: boolean;
@@ -22,6 +23,7 @@ export type FlameCategory =
   | 'unlucky_good'
   | 'solid_win'
   | 'rough_loss'
+  | 'fast_loss'
   | 'average_loss';
 
 export interface FlameMessage {
@@ -79,6 +81,10 @@ const FLAME_LIBRARY: Record<FlameCategory, FlameDefinition> = {
         `Siendo carry hiciste solo ${d.damageShare} del daño de tu equipo. Los súbditos te tienen más miedo que los enemigos.`,
       (d) =>
         `${d.damageShare} del daño con un rol de carry. Quizá tu verdadera vocación sea la de sujetabolas de lujo.`,
+      (d) =>
+        `Con ${d.damageShare} del daño siendo carry, el team fight los vio a los dos reírse: tú y la minimap.`,
+      (d) =>
+        `${d.damageShare} de daño. Guardaste el firepower para la pantalla de carga, ¿no?`,
     ],
   },
   int_feast: {
@@ -88,6 +94,12 @@ const FLAME_LIBRARY: Record<FlameCategory, FlameDefinition> = {
         `${d.deaths} muertes en ${d.duration}. Ni el puente de ARAM tiene tanto tráfico. Toma aire y deja de regalar oro.`,
       (d) =>
         `KDA ${d.kda} con ${d.deaths} muertes: el enemigo ya te manda tarjeta de agradecimiento por su temporada.`,
+      (d) =>
+        `${d.deaths} muertes con ${d.kills} bajas. Regalaste oro, pazes y la partida entera.`,
+      (d) =>
+        `${d.kills}/${d.deaths}/${d.assists}: tu KDA es un ataque directo a la salud mental de tu equipo.`,
+      (d) =>
+        `${d.deaths} muertes en ${d.duration} minutos. El feed ya tiene su propio canal de Telegram.`,
     ],
   },
   star: {
@@ -123,6 +135,18 @@ const FLAME_LIBRARY: Record<FlameCategory, FlameDefinition> = {
         `KDA ${d.kda} con ${d.deaths} muertes. No fue tu mejor partida, pero mira el lado bueno: mañana difícilmente sea peor.`,
     ],
   },
+  fast_loss: {
+    title: 'Derrota exprés',
+    templates: [
+      (d) =>
+        `Derrota en ${d.duration}. Ni el café alcanzó a enfriarse. ¿Fue rendición o un malentendido de la Grieta?`,
+      (d) => `${d.duration} y ya perdiste. A este ritmo, ni siquiera dieron tiempo de wardear.`,
+      (d) =>
+        `Rendirse a los ${d.duration} minutos: el speedrun de la tilta, nivel Dios.`,
+      (d) =>
+        `Partida de ${d.duration}. Corta, intensa y con el mismo final de siempre.`,
+    ],
+  },
   average_loss: {
     title: 'Derrota de manual',
     templates: [
@@ -156,6 +180,7 @@ export function classifyPerformance(stats: FlameStats): FlameCategory {
 
   if (stats.deaths >= 8) return 'int_feast';
   if (carry && stats.durationSeconds >= 900 && damageShare < 0.15) return 'low_damage_carry';
+  if (stats.durationSeconds < 1200) return 'fast_loss'; // derrota en menos de 20 min
   if (kda >= 3) return 'unlucky_good';
   if (stats.deaths >= 6 && kda < 1) return 'rough_loss';
   return 'average_loss';
@@ -178,8 +203,10 @@ export function getFlameMessage(stats: FlameStats, seed = 0): FlameMessage {
     duration: formatDuration(stats.durationSeconds),
   };
 
-  const index = Math.abs(Math.trunc(seed)) % definition.templates.length;
+  // Selección aleatoria para que la frase no se repita siempre la misma.
+  const index = Math.floor(Math.random() * definition.templates.length);
   const template = definition.templates[index] ?? definition.templates[0];
+  void seed; // el seed queda como parámetro de compatibilidad; usamos azar.
 
   return {
     category,
@@ -197,26 +224,66 @@ export interface StreakAlert {
   text: string;
 }
 
+type StreakLine = (count: number) => string;
+
+const LOSS_STREAK_LINES: readonly StreakLine[] = [
+  (n) => `🔥 Racha de ${n} derrotas seguidas: ¿ya probaste desinstalar o seguimos regalando LP?`,
+  (n) => `💀 ${n} derrotas al hilo: Riot te agradece tu donación voluntaria de puntos.`,
+  (n) => `🔥 ${n} derrotas seguidas. El tilt ya no es una emoción, es un estilo de vida.`,
+  (n) => `💀 ${n} al hilo. Mañana será peor… o igual, seamos realistas.`,
+];
+
+const LOSS_STREAK_LINES_EXTREME: readonly StreakLine[] = [
+  (n) => `🚨 ${n}+ derrotas seguidas: por salud mental, apaga el PC y sal a tocar pasto.`,
+  (n) => `🚨 ${n} derrotas al hilo a este punto ya es un hobby. ¿Probaste otro pasatiempo?`,
+  (n) => `🚨 ${n}+ seguidas. La Grieta ya no te quiere; regálale un descanso.`,
+];
+
+const WIN_STREAK_LINES: readonly StreakLine[] = [
+  (n) =>
+    `🚀 ${n} victorias seguidas: disfruta el momento antes de que el matchmaking te mande 4 trolls.`,
+  (n) => `🚀 ${n} al hilo. Estás en llamas; no es momento de probar campeones nuevos.`,
+  (n) => `🚀 ${n} victorias seguidas. El MMR sube, pero no te acostumbres a creer que fuiste tú.`,
+];
+
+const WIN_STREAK_LINES_EXTREME: readonly StreakLine[] = [
+  (n) =>
+    `${n} victorias consecutivas. Modo imparable: el servidor rival ya está revisando si es legal.`,
+  (n) => `🚀 ${n} al hilo. Cuidado: el éxito tiene fecha de vencimiento.`,
+];
+
 export function getStreakAlert(streak: StreakInfo | null | undefined): StreakAlert | null {
   if (!streak || streak.count < 3) return null;
+  const count = streak.count;
 
   if (streak.kind === 'loss') {
-    return {
-      kind: 'loss',
-      title: 'Modo tilt activado',
-      text:
-        streak.count >= 5
-          ? `Alguien quítele el teclado y la cuenta de Riot: ${streak.count} derrotas consecutivas. Esto ya es una relación tóxica con el botón de reiniciar.`
-          : `Alguien quítele el teclado: ${streak.count} derrotas seguidas. Respira, mañana el MMR seguirá ahí.`,
-    };
+    const lines = count >= 5 ? LOSS_STREAK_LINES_EXTREME : LOSS_STREAK_LINES;
+    return { kind: 'loss', title: 'Modo tilt activado', text: pickRandom(lines)(count) };
   }
 
-  return {
-    kind: 'win',
-    title: 'Racha en llamas',
-    text:
-      streak.count >= 5
-        ? `${streak.count} victorias consecutivas. Modo imparable: el servidor rival ya está revisando si es legal.`
-        : `${streak.count} victorias seguidas. Disfruta la racha antes de que Riot te asigne compañeros "equilibrados".`,
-  };
+  const lines = count >= 5 ? WIN_STREAK_LINES_EXTREME : WIN_STREAK_LINES;
+  return { kind: 'win', title: 'Racha en llamas', text: pickRandom(lines)(count) };
+}
+
+export interface ScapegoatStats {
+  deaths: number;
+  kills: number;
+  assists: number;
+  kda: number;
+  damageShare: number;
+  win: boolean;
+}
+
+/** Frase sarcástica corta para el «culpable / ancla» del grupo. */
+export function getScapegoatLine(stats: ScapegoatStats): string {
+  const lines: readonly ((s: ScapegoatStats) => string)[] = [
+    (s) => `${s.deaths} muertes. El cementario de la Grieta ya tiene vivienda confirmada.`,
+    (s) =>
+      `KDA ${formatDecimal(s.kda)} con ${formatPercent(s.damageShare)} del daño: presencia decorativa con DLC.`,
+    (s) =>
+      `Con ${s.deaths} muertes lograste que cada team fight pareciera 4vs5. Karma.`,
+    (s) =>
+      `${s.deaths} muertes y ${formatPercent(s.damageShare)} de daño. ${s.win ? 'Ganaron a pesar tuyo.' : 'Perdieron contigo; qué coincidencia.'}`,
+  ];
+  return pickRandom(lines)(stats);
 }

@@ -41,3 +41,39 @@ export async function sendLinkReminderDM(member: GuildMember): Promise<boolean> 
     return false;
   }
 }
+
+/** Invitación personalizada (la usa /sin-vincular); menciona al usuario por su nombre. */
+export function buildPersonalInviteText(displayName: string): string {
+  return [
+    `¡Hola ${displayName}! 👋`,
+    '',
+    'Necesitas vincular tu cuenta de League of Legends para participar en los rankings,',
+    'recibir alertas de equipo y desbloquear el resto del servidor.',
+    '',
+    '📩 Solo tienes que **responder a este chat privado** con tu Riot ID:',
+    '• `Nombre#TAG` (por ejemplo: `Faker#KR1`)',
+    '• o con espacios, como `KtadorDKalista#x ZOE`.',
+    '',
+    'En cuanto lo envíes, tu cuenta quedará vinculada automáticamente. 🎮',
+  ].join('\n');
+}
+
+/**
+ * Envía la invitación personalizada por DM. Devuelve true si se envió; false si
+ * el usuario lo tiene cerrado (error 50007) o falla por cualquier motivo. Nunca lanza.
+ */
+export async function sendPersonalInviteDM(member: GuildMember): Promise<boolean> {
+  try {
+    const dm = await member.createDM();
+    await dm.send(buildPersonalInviteText(member.displayName));
+    return true;
+  } catch (error) {
+    const code = (error as { code?: number } | null)?.code;
+    logger.warn('No se pudo enviar la invitación por DM', {
+      userId: member.id,
+      code,
+      error,
+    });
+    return false;
+  }
+}

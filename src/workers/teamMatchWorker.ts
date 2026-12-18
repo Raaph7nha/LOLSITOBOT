@@ -309,14 +309,14 @@ export class TeamMatchWorker {
     }
   }
 
-  /** Canal de alertas: DISCORD_CHANNEL_ID (canal principal del bot). */
+  /** Canal de reportes/partidas en vivo: MATCH_REPORTS_CHANNEL_ID (fallback DISCORD_CHANNEL_ID). */
   private async getAlertChannel(): Promise<SendableChannels | null> {
     const context = this.options.context;
     try {
-      const channel = await context.client.channels.fetch(context.config.discordChannelId);
+      const channel = await context.client.channels.fetch(context.config.matchReportsChannelId);
       if (!channel || !channel.isSendable()) {
         logger.error('Canal de alertas no disponible para stacks', {
-          channelId: context.config.discordChannelId,
+          channelId: context.config.matchReportsChannelId,
         });
         return null;
       }

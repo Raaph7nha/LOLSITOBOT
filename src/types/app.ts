@@ -66,7 +66,14 @@ export interface MatchReportPayload extends MatchPerformance {
   streak: StreakInfo | null;
 }
 
-export type RankChangeKind = 'promoted' | 'demoted' | 'placed' | 'unranked';
+export type RankChangeKind =
+  | 'promoted'
+  | 'demoted'
+  | 'demoted_division'
+  | 'demoted_tier'
+  | 'lp_loss'
+  | 'placed'
+  | 'unranked';
 
 export interface RankChange {
   kind: RankChangeKind;
