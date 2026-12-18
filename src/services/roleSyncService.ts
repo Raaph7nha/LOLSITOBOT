@@ -60,7 +60,9 @@ async function ensureRole(guild: Guild, name: string, color: number): Promise<Ro
   try {
     return await guild.roles.create({
       name,
-      color,
+      // `color` está deprecado en RoleManager#create() (avisa en runtime);
+      // la forma actual es `colors: { primaryColor }`.
+      colors: { primaryColor: color },
       permissions: [],
       mentionable: false,
       reason: 'LOLSITO: roles automáticos de rango/main',

@@ -9,7 +9,6 @@ import {
   UserSelectMenuBuilder,
   type ButtonInteraction,
   type ChatInputCommandInteraction,
-  type Collection,
   type Guild,
   type GuildMember,
   type MessageActionRowComponentBuilder,
@@ -23,6 +22,7 @@ import {
   sendPersonalInviteDM,
 } from '../utils/dmReminder.js';
 import { logger } from '../utils/logger.js';
+import { fetchGuildMembersOnce, type MemberCollection } from '../utils/memberCache.js';
 import { escapeMarkdown } from '../utils/text.js';
 
 /** Límite seguro por embed (el de Discord es 4096 caracteres). */
@@ -31,8 +31,6 @@ const MAX_DESCRIPTION_CHARS = 3_500;
 const MAX_SELECT_VALUES = 10;
 /** Pausa entre envíos masivos de DM para no saturar los límites de Discord. */
 const DM_BULK_PAUSE_MS = 1000;
-
-type MemberCollection = Collection<string, GuildMember>;
 
 export const data = new SlashCommandBuilder()
   .setName('sin-vincular')
@@ -358,7 +356,7 @@ interface UnlinkedSnapshot {
   unlinked: MemberCollection;
   /** Total de miembros del guild (incluye bots), según Discord. */
   memberCount: number;
-  /** Miembros effectively disponibles (caché, o fetch completo si la caché era vacía). */
+  /** Miembros efectivamente disponibles (caché, o fetch completo controlado si la caché estaba incompleta). */
   cacheSize: number;
   /** Tamaño real de `guild.members.cache` en el momento del análisis. */
   guildCacheSize: number;
@@ -374,10 +372,13 @@ async function fetchLinkedIdSet(context: BotContext): Promise<Set<string>> {
 }
 
 /**
- * Fuente principal: la caché local de miembros. El fetch masivo sin filtros
- * (`guild.members.fetch()`) solicita la lista completa por el gateway y puede
- * disparar rate limits (opcode 8) en servidores grandes; solo se hace una
- * consulta completa cuando la caché está prácticamente vacía.
+ * Fuente principal: la caché local de miembros. Si la caché está incompleta
+ * (p. ej. `cacheSize` 2/35 tras un reinicio de Render), se hace UN fetch
+ * controlado vía `fetchGuildMembersOnce`, que reutiliza la promesa en vuelo
+ * (`membersFetchPromise`, lock por guild) para que llamadas concurrentes no
+ * envíen `guild.members.fetch()` dos veces y disparen el rate limit del
+ * gateway (opcode 8). Si el fetch falla o hace timeout, se analiza solo la
+ * caché local y se informa de que el resultado es parcial.
  *
  * Lanza si la consulta a PostgreSQL/Neon falla: el llamador debe responder con
  * un error, nunca con el falso «todos vinculados» sobre una lista incompleta.
@@ -388,13 +389,18 @@ async function fetchUnlinked(
 ): Promise<UnlinkedSnapshot> {
   const memberCount = guild.memberCount;
   let members: MemberCollection = guild.members.cache;
-  if (members.size <= 1) {
-    try {
-      members = await guild.members.fetch();
-    } catch (error) {
-      logger.warn('No se pudo cargar la lista completa de miembros; se usará la caché', {
+
+  // Caché incompleta (tras un reinicio el guild puede tener p. ej. 2/35):
+  // un único fetch controlado, deduplicado por guild con la promesa en vuelo.
+  if (members.size < memberCount) {
+    const fetched = await fetchGuildMembersOnce(guild);
+    if (fetched) {
+      members = fetched;
+    } else {
+      logger.warn('Fetch masivo de miembros no disponible; se analiza solo la caché local', {
         guildId: guild.id,
-        error,
+        memberCount,
+        cacheSize: guild.members.cache.size,
       });
     }
   }

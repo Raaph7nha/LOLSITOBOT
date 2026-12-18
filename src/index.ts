@@ -23,6 +23,7 @@ import type { BotContext } from './types/bot.js';
 import { DM_FORMAT_HINT, sendLinkReminderDM } from './utils/dmReminder.js';
 import { replyWithError } from './utils/discord.js';
 import { toUserMessage } from './utils/errors.js';
+import { fetchGuildMembersOnce } from './utils/memberCache.js';
 import { logger, setLogLevel } from './utils/logger.js';
 import { ensureVerifiedRole } from './utils/roles.js';
 import { MatchWorker } from './workers/matchWorker.js';
@@ -63,6 +64,39 @@ function startHealthServer(): Server {
     logger.error('Error en el servidor de healthcheck', { error });
   });
   return server;
+}
+
+/** Pausa antes de sincronizar los miembros al conectar, para dejar estabilizar el gateway. */
+const READY_MEMBER_SYNC_DELAY_MS = 3_000;
+
+/**
+ * Sincronización ÚNICA de miembros al conectar: tras un reinicio (p. ej. en
+ * Render) el bot arranca con la caché de miembros casi vacía (p. ej. 2/35) y
+ * comandos como `/sin-vincular` solo verían a unos pocos miembros. Tras una
+ * pausa corta se intenta un único `guild.members.fetch()` por guild (con el
+ * lock compartido `fetchGuildMembersOnce`, que deduplica fetches concurrentes
+ * para no provocar el rate limit del gateway, opcode 8). Si falla por opcode
+ * 8 o timeout, solo se loguea WARN: nunca se rompe el arranque.
+ */
+async function syncGuildMembersOnReady(client: Client): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, READY_MEMBER_SYNC_DELAY_MS));
+  for (const guild of client.guilds.cache.values()) {
+    try {
+      const members = await fetchGuildMembersOnce(guild);
+      logger.info('Caché de miembros sincronizada al conectar', {
+        guildId: guild.id,
+        memberCount: guild.memberCount,
+        cacheSize: members !== null ? members.size : guild.members.cache.size,
+      });
+    } catch (error) {
+      // `fetchGuildMembersOnce` no lanza, pero se conserva la guarda: cualquier
+      // fallo aquí no debe propagarse ni interrumpir el arranque del bot.
+      logger.warn('No se pudo sincronizar la caché de miembros al conectar', {
+        guildId: guild.id,
+        error,
+      });
+    }
+  }
 }
 
 async function main(): Promise<void> {
@@ -123,6 +157,10 @@ async function main(): Promise<void> {
     } catch (error) {
       logger.error('No se pudieron registrar los Slash Commands al iniciar', { error });
     }
+
+    // Sincronización única de miembros tras conectar (fire-and-forget con su
+    // propio try/catch: un fallo aquí jamás debe romper el arranque).
+    void syncGuildMembersOnReady(readyClient);
   });
 
   client.on(Events.Error, (error) => {
