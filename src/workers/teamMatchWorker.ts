@@ -15,6 +15,22 @@ export const DEFAULT_TEAM_POLL_INTERVAL_MS = 50_000;
 /** TTL de la caché (api_cache) de las consultas a Spectator-V5 del detector global. */
 const STACK_SPECTATOR_CACHE_SECONDS = 60;
 
+/**
+ * Snapshot de una partida activa con ≥ 2 usuarios vinculados. Lo consume
+ * `/stacks` (stackService) sin hacer llamadas extra a Riot: el worker ya
+ * consulta Spectator-V5 de cada vinculado (caché de 60 s) en cada tick.
+ */
+export interface ActiveGameStackSnapshot {
+  gameId: string;
+  /** Cola configurada (420 = Solo/Dúo → 2 cupos; el resto → 5). */
+  gameQueueConfigId: number | null;
+  gameMode: string | null;
+  /** Inicio de la partida (epoch ms); se usa para los minutos transcurridos. */
+  gameStartMs: number | null;
+  /** Discord ids de los usuarios vinculados en la partida (≥ 2). */
+  linkedDiscordIds: string[];
+}
+
 /** Línea de un enemigo scouteado: campeón — Riot ID + rango (+ ⚠️ si es peligro). */
 function formatEnemyLine(enemy: ScoutedEnemy): string {
   const mark = enemy.danger ? '⚠️ ' : '';
@@ -33,7 +49,18 @@ export class TeamMatchWorker {
   /** gameIds ya anunciados (por lobby o por detector global) para no repetir alertas. */
   private readonly announcedStackGameIds = new Set<string>();
 
+  /**
+   * Último snapshot de partidas activas con ≥ 2 vinculados: se refresca en cada
+   * tick de `checkGlobalStacks` y lo lee `/stacks` en memoria (sin Riot extra).
+   */
+  private readonly activeGameStacks = new Map<string, ActiveGameStackSnapshot>();
+
   constructor(private readonly options: { context: BotContext; intervalMs: number }) {}
+
+  /** Snapshot actual de partidas con ≥ 2 usuarios vinculados (lo lee /stacks). */
+  getActiveGameStacks(): ActiveGameStackSnapshot[] {
+    return [...this.activeGameStacks.values()];
+  }
 
   start(): void {
     if (this.timer) return;
@@ -193,7 +220,10 @@ export class TeamMatchWorker {
   private async checkGlobalStacks(): Promise<void> {
     const context = this.options.context;
     const linkedUsers = await context.database.listLinkedUsers();
-    if (linkedUsers.length < 2) return;
+    if (linkedUsers.length < 2) {
+      this.activeGameStacks.clear();
+      return;
+    }
 
     const userByPuuid = new Map<string, LinkedUser>();
     for (const user of linkedUsers) userByPuuid.set(user.puuid, user);
@@ -212,6 +242,30 @@ export class TeamMatchWorker {
           error,
         });
       }
+    }
+
+    // Snapshot para /stacks: partidas activas con ≥ 2 vinculados (reutiliza los
+    // gamesById ya obtenidos; ninguna llamada Riot adicional).
+    const freshStacks = new Map<string, ActiveGameStackSnapshot>();
+    for (const [gameId, game] of gamesById) {
+      const linkedParticipants = game.participants.filter((p) => userByPuuid.has(p.puuid));
+      if (linkedParticipants.length < 2) continue;
+      freshStacks.set(gameId, {
+        gameId,
+        gameQueueConfigId: game.gameQueueConfigId ?? null,
+        gameMode: game.gameMode ?? null,
+        gameStartMs:
+          typeof game.gameStartTime === 'number' && Number.isFinite(game.gameStartTime)
+            ? game.gameStartTime
+            : null,
+        linkedDiscordIds: linkedParticipants
+          .map((p) => userByPuuid.get(p.puuid)?.discordId)
+          .filter((id): id is string => id !== undefined),
+      });
+    }
+    this.activeGameStacks.clear();
+    for (const [gameId, snapshot] of freshStacks) {
+      this.activeGameStacks.set(gameId, snapshot);
     }
 
     for (const [gameId, game] of gamesById) {

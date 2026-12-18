@@ -25,6 +25,7 @@ import {
 } from './services/channelSetupService.js';
 import { createAppServices } from './services/index.js';
 import { syncUserRolesAsync } from './services/roleSyncService.js';
+import { handleStacksButton } from './services/stackService.js';
 import { TeamLobbyService } from './services/teamLobbyService.js';
 import { registerGuildCommands } from './scripts/registerGuildCommands.js';
 import type { BotContext } from './types/bot.js';
@@ -227,6 +228,9 @@ async function main(): Promise<void> {
         } else if (interaction.customId.startsWith('clash:')) {
           // Botones de los avisos de Clash: clash:voy:<id>, clash:suplente:<id>, clash:paso:<id>
           await handleClashButton(interaction, context);
+        } else if (interaction.customId.startsWith('stacks_')) {
+          // /stacks: solicitud de cupo y aprobación (stacks_join/accept/reject).
+          await handleStacksButton(interaction, context);
         } else if (interaction.customId === 'sinvin_invite_all') {
           await handleInviteAll(interaction, context);
         }
@@ -418,6 +422,8 @@ async function main(): Promise<void> {
     context,
     intervalMs: DEFAULT_TEAM_POLL_INTERVAL_MS,
   });
+  // El snapshot de partidas activas del worker lo consume /stacks (sin Riot extra).
+  context.teamWorker = teamWorker;
   teamWorker.start();
 
   // Scheduler persistente (scheduled_jobs en Neon): reportes semanales y

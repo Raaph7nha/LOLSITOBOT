@@ -7,6 +7,7 @@ import type {
 } from 'discord.js';
 import type { AppServices } from '../services/index.js';
 import type { TeamLobbyService } from '../services/teamLobbyService.js';
+import type { TeamMatchWorker } from '../workers/teamMatchWorker.js';
 
 /**
  * Un comando simple solo con opciones produce un builder "options only" y uno
@@ -20,6 +21,12 @@ export type CommandBuilder =
 export interface BotContext extends AppServices {
   client: Client;
   teamLobbies: TeamLobbyService;
+  /**
+   * Worker de scouting; se asigna al arrancar (index.ts). Su snapshot de
+   * partidas activas (`getActiveGameStacks`) lo consume `/stacks` sin llamadas
+   * extra a Riot.
+   */
+  teamWorker?: TeamMatchWorker;
 }
 
 export interface SlashCommand {
