@@ -11,8 +11,13 @@ import {
 import { COLORS } from '../config/constants.js';
 import type { BotContext, SlashCommand } from '../types/bot.js';
 import type { Tournament, TournamentMatch } from '../types/app.js';
+import {
+  createGuildScheduledEvent,
+  deleteGuildScheduledEvent,
+} from '../services/discordEventService.js';
 import { truncate } from '../utils/format.js';
 import { logger } from '../utils/logger.js';
+import { formatBogotaDateTime, parseBogotaDateTime } from '../utils/time.js';
 import { escapeMarkdown } from '../utils/text.js';
 
 /** Categoría fija donde el torneo crea los canales de voz temporales. */
@@ -40,6 +45,21 @@ export const data = new SlashCommandBuilder()
           .setDescription('Nombre del torneo')
           .setRequired(true)
           .setMaxLength(80),
+      )
+      .addStringOption((option) =>
+        option
+          .setName('inicio')
+          .setDescription(
+            'Inicio en hora Colombia: AAAA-MM-DD HH:MM (opcional; crea evento nativo de Discord)',
+          )
+          .setMaxLength(30),
+      )
+      .addChannelOption((option) =>
+        option
+          .setName('canal')
+          .setDescription('Canal de voz del torneo (el evento nativo será de tipo Voice)')
+          .addChannelTypes(ChannelType.GuildVoice)
+          .setRequired(false),
       ),
   )
   .addSubcommand((sub) =>
@@ -108,13 +128,55 @@ async function handleCrear(
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   const name = interaction.options.getString('nombre', true).trim();
+
+  // Inicio opcional (America/Bogota): si se indica, debe ser válido y futuro.
+  const inicioRaw = interaction.options.getString('inicio');
+  let startsMs: number | null = null;
+  if (inicioRaw && inicioRaw.trim()) {
+    startsMs = parseBogotaDateTime(inicioRaw.trim());
+    if (startsMs === null) {
+      await interaction.editReply({
+        content:
+          '❌ No entendí la fecha de inicio. Usa el formato `AAAA-MM-DD HH:MM` en hora Colombia (p. ej. `2026-12-20 21:00`).',
+      });
+      return;
+    }
+    if (startsMs <= Date.now()) {
+      await interaction.editReply({
+        content:
+          '❌ El inicio del torneo debe ser en el futuro. Revisa la fecha/hora (hora Colombia).',
+      });
+      return;
+    }
+  }
+
   const hubChannelId = context.config.eventsHubChannelId;
   const id = await context.database.createTournament(
     name,
     hubChannelId,
     TOURNAMENT_VOICE_CATEGORY_ID,
     interaction.user.id,
+    { startsAt: startsMs !== null ? new Date(startsMs).toISOString() : null },
   );
+
+  // Evento nativo de Discord (best effort): solo si se indicó fecha/hora
+  // futura. Canal de voz válido → Voice; si no → External con ubicación
+  // descriptiva. El id queda en `tournaments.discord_event_id`.
+  let eventUrl: string | null = null;
+  if (startsMs !== null) {
+    const voiceChannel = interaction.options.getChannel('canal');
+    const eventResult = await createGuildScheduledEvent(guild, {
+      name,
+      startsAtMs: startsMs,
+      description: 'Torneo 1v1 ARAM · inscripciones con /torneo-1v1 inscribir',
+      voiceChannelId: voiceChannel?.id ?? null,
+      location: 'LoL Friends · ARAM 1v1',
+    });
+    if (eventResult) {
+      eventUrl = eventResult.url;
+      await context.database.setTournamentDiscordEventId(id, eventResult.eventId);
+    }
+  }
 
   const embed = new EmbedBuilder()
     .setColor(COLORS.purple)
@@ -124,8 +186,15 @@ async function handleCrear(
         'Inscripciones abiertas. Únete con:',
         '`/torneo-1v1 inscribir`',
         '',
+        startsMs !== null
+          ? `🕘 **Inicio previsto:** ${formatBogotaDateTime(startsMs)} (hora Colombia)`
+          : null,
+        eventUrl ? `📅 **Evento de Discord:** ${eventUrl}` : null,
+        ...(startsMs !== null || eventUrl ? [''] : []),
         `Cuando haya suficientes inscritos, un admin generará las llaves con \`/torneo-1v1 llaves\` y se crearán los canales de voz bajo <#${TOURNAMENT_VOICE_CATEGORY_ID}>.`,
-      ].join('\n'),
+      ]
+        .filter((line): line is string => line !== null)
+        .join('\n'),
     )
     .setTimestamp(new Date());
 
@@ -137,7 +206,15 @@ async function handleCrear(
   }
 
   await interaction.editReply({
-    content: `✅ Torneo **#${id}** creado e inscripciones abiertas. Anúncialo y espera inscritos con \`/torneo-1v1 inscribir\`.`,
+    content: [
+      `✅ Torneo **#${id}** creado e inscripciones abiertas. Anúncialo y espera inscritos con \`/torneo-1v1 inscribir\`.`,
+      startsMs !== null
+        ? `🕘 Inicio previsto: **${formatBogotaDateTime(startsMs)}** (hora Colombia).`
+        : null,
+      eventUrl ? `📅 Evento nativo de Discord: ${eventUrl}` : null,
+    ]
+      .filter((line): line is string => line !== null)
+      .join('\n'),
   });
 }
 
@@ -358,6 +435,12 @@ async function progressTournament(
       const championId = finalMatch?.winnerId;
       if (!finalMatch || !championId) return;
       await db.closeTournament(tournamentId, championId);
+      // Si el torneo tenía evento nativo de Discord, se elimina y se limpia
+      // su id (el torneo ya no está programado).
+      if (tournament.discordEventId) {
+        await deleteGuildScheduledEvent(guild, tournament.discordEventId);
+        await db.setTournamentDiscordEventId(tournamentId, null);
+      }
       await cleanupTournamentVoiceChannels(guild, matches);
       await announceTournamentChampion(context, tournament, championId, guild);
       return;

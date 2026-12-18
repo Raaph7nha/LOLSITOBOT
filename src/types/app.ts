@@ -131,6 +131,8 @@ export interface ClashEvent {
   reminder24hSent: boolean;
   reminder1hSent: boolean;
   createdAt: string;
+  /** id del evento nativo de Discord (GuildScheduledEvent) asociado, o null. */
+  discordEventId: string | null;
 }
 
 export interface ClashSignup {
@@ -153,6 +155,10 @@ export interface Tournament {
   createdAt: string;
   closedAt: string | null;
   winnerDiscordId: string | null;
+  /** Inicio previsto del torneo (ISO, America/Bogota); null si no se fijó. */
+  startsAt: string | null;
+  /** id del evento nativo de Discord (GuildScheduledEvent) asociado, o null. */
+  discordEventId: string | null;
 }
 
 export interface TournamentMatch {

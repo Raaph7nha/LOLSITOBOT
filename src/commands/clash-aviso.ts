@@ -2,16 +2,22 @@ import {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  ChannelType,
   EmbedBuilder,
   MessageFlags,
   PermissionFlagsBits,
   SlashCommandBuilder,
   type ButtonInteraction,
   type ChatInputCommandInteraction,
+  type Guild,
 } from 'discord.js';
 import { COLORS } from '../config/constants.js';
 import type { BotContext, SlashCommand } from '../types/bot.js';
 import type { ClashEvent, ClashSignup } from '../types/app.js';
+import {
+  createGuildScheduledEvent,
+  scheduledEventUrl,
+} from '../services/discordEventService.js';
 import { logger } from '../utils/logger.js';
 import { formatBogotaDateTime, parseBogotaDateTime } from '../utils/time.js';
 import { escapeMarkdown } from '../utils/text.js';
@@ -43,6 +49,13 @@ export const data = new SlashCommandBuilder()
       .setName('descripcion')
       .setDescription('Detalles: formato, horario interno, notas…')
       .setMaxLength(500),
+  )
+  .addChannelOption((option) =>
+    option
+      .setName('canal')
+      .setDescription('Canal de voz del clash (el evento nativo de Discord será de tipo Voice)')
+      .addChannelTypes(ChannelType.GuildVoice)
+      .setRequired(false),
   );
 
 export async function execute(
@@ -103,6 +116,22 @@ export async function execute(
     createdBy: interaction.user.id,
   });
 
+  // Evento nativo de Discord (best effort: 50013/10070 u otros fallos se
+  // toleran con WARN y el aviso con botones se publica igualmente). Si se
+  // pasó un canal de voz válido se crea como `Voice`; si no, `External` con
+  // ubicación descriptiva. El id queda en `clash_events.discord_event_id`.
+  const voiceChannel = interaction.options.getChannel('canal');
+  const eventResult = await createGuildScheduledEvent(guild, {
+    name: title,
+    startsAtMs: startsMs,
+    description,
+    voiceChannelId: voiceChannel?.id ?? null,
+    location: `LoL Friends · hub <#${hubChannelId}>`,
+  });
+  if (eventResult) {
+    await context.database.setClashEventDiscordEventId(eventId, eventResult.eventId);
+  }
+
   const embed = buildClashEmbed(
     {
       id: eventId,
@@ -116,27 +145,43 @@ export async function execute(
       reminder24hSent: false,
       reminder1hSent: false,
       createdAt: new Date().toISOString(),
+      discordEventId: eventResult?.eventId ?? null,
     },
     [],
+    eventResult?.url ?? null,
   );
 
   const message = await channel.send({ embeds: [embed], components: buildClashButtons(eventId) });
   await context.database.setClashEventMessageId(eventId, message.id);
 
   await interaction.editReply({
-    content: `✅ Aviso de Clash creado en <#${hubChannelId}>. Inicio: **${formatBogotaDateTime(startsMs)}** (hora Colombia). Recordatorios automáticos 24 h y 1 h antes.`,
+    content: [
+      `✅ Aviso de Clash creado en <#${hubChannelId}>. Inicio: **${formatBogotaDateTime(startsMs)}** (hora Colombia). Recordatorios automáticos 24 h y 1 h antes.`,
+      eventResult
+        ? `📅 Evento nativo de Discord: ${eventResult.url}`
+        : null,
+    ]
+      .filter(Boolean)
+      .join('\n'),
   });
 }
 
 // ── Embed + botones ─────────────────────────────────────────────────────────
 
-export function buildClashEmbed(event: ClashEvent, signups: readonly ClashSignup[]): EmbedBuilder {
+export function buildClashEmbed(
+  event: ClashEvent,
+  signups: readonly ClashSignup[],
+  eventUrl?: string | null,
+): EmbedBuilder {
   const starters = signups.filter((signup) => signup.role === 'voy');
   const substitutes = signups.filter((signup) => signup.role === 'suplente');
 
   const lines = [
     `🕘 **Inicio:** ${formatBogotaDateTime(Date.parse(event.startsAt))} (hora Colombia)`,
   ];
+  if (eventUrl) {
+    lines.push(`📅 **Evento de Discord:** ${eventUrl}`);
+  }
   if (event.description) {
     lines.push(`📝 ${escapeMarkdown(event.description)}`);
   }
@@ -208,7 +253,7 @@ export async function handleClashButton(
   const userId = interaction.user.id;
   if (action === 'paso') {
     await context.database.removeClashSignup(eventId, userId);
-    await refreshClashEmbed(context, event);
+    await refreshClashEmbed(context, event, interaction.guild);
     await interaction.reply({
       content: '🚪 Has salido del clash. Si cambias de opinión, vuelve a apuntarte.',
       flags: MessageFlags.Ephemeral,
@@ -222,7 +267,7 @@ export async function handleClashButton(
   }
 
   await context.database.upsertClashSignup(eventId, userId, action);
-  await refreshClashEmbed(context, event);
+  await refreshClashEmbed(context, event, interaction.guild);
   await interaction.reply({
     content:
       action === 'voy'
@@ -233,15 +278,23 @@ export async function handleClashButton(
 }
 
 /** Vuelve a pintar el embed del aviso en el hub tras un cambio de inscripciones. */
-async function refreshClashEmbed(context: BotContext, event: ClashEvent): Promise<void> {
+async function refreshClashEmbed(
+  context: BotContext,
+  event: ClashEvent,
+  guild: Guild | null,
+): Promise<void> {
   if (!event.messageId) return;
   try {
     const channel = await context.client.channels.fetch(event.channelId);
     if (!channel || !channel.isTextBased()) return;
     const message = await channel.messages.fetch(event.messageId);
     const signups = await context.database.listClashSignups(event.id);
+    const eventUrl =
+      event.discordEventId && guild
+        ? scheduledEventUrl(guild.id, event.discordEventId)
+        : null;
     await message.edit({
-      embeds: [buildClashEmbed(event, signups)],
+      embeds: [buildClashEmbed(event, signups, eventUrl)],
       components: buildClashButtons(event.id),
     });
   } catch (error) {

@@ -117,7 +117,8 @@ CREATE TABLE IF NOT EXISTS clash_events (
   status TEXT NOT NULL DEFAULT 'abierto' CHECK (status IN ('abierto', 'cerrado')),
   reminder_24h_sent INTEGER NOT NULL DEFAULT 0,
   reminder_1h_sent INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  discord_event_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS clash_signups (
@@ -139,7 +140,9 @@ CREATE TABLE IF NOT EXISTS tournaments (
   created_by TEXT NOT NULL,
   created_at TEXT NOT NULL,
   closed_at TEXT,
-  winner_discord_id TEXT
+  winner_discord_id TEXT,
+  starts_at TEXT,
+  discord_event_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS tournament_signups (
@@ -187,6 +190,12 @@ CREATE TABLE IF NOT EXISTS temp_voice_channels (
 );
 
 CREATE INDEX IF NOT EXISTS idx_temp_voice_empty_since ON temp_voice_channels (empty_since);
+
+-- Migraciones idempotentes (columnas añadidas a tablas ya existentes en Neon;
+-- ADD COLUMN IF NOT EXISTS no-op en bases nuevas donde el CREATE ya las incluye).
+ALTER TABLE clash_events ADD COLUMN IF NOT EXISTS discord_event_id TEXT;
+ALTER TABLE tournaments ADD COLUMN IF NOT EXISTS starts_at TEXT;
+ALTER TABLE tournaments ADD COLUMN IF NOT EXISTS discord_event_id TEXT;
 `;
 
 const LINKED_USER_INSERT_SQL = `
@@ -282,6 +291,7 @@ interface ClashEventRecord {
   reminder_24h_sent: number;
   reminder_1h_sent: number;
   created_at: string;
+  discord_event_id: string | null;
 }
 
 interface ClashSignupRecord {
@@ -300,6 +310,8 @@ interface TournamentRecord {
   created_at: string;
   closed_at: string | null;
   winner_discord_id: string | null;
+  starts_at: string | null;
+  discord_event_id: string | null;
 }
 
 interface TournamentMatchRecord {
@@ -920,6 +932,17 @@ export class BotDatabase {
     ]);
   }
 
+  /** Guarda (o limpia) el id del evento nativo de Discord del aviso de Clash. */
+  async setClashEventDiscordEventId(
+    eventId: number,
+    discordEventId: string | null,
+  ): Promise<void> {
+    await this.pool.query(
+      'UPDATE clash_events SET discord_event_id = $1 WHERE id = $2',
+      [discordEventId, eventId],
+    );
+  }
+
   async getClashEvent(id: number): Promise<ClashEvent | null> {
     const rows = await this.selectRows<ClashEventRecord>(
       'SELECT * FROM clash_events WHERE id = $1',
@@ -984,12 +1007,20 @@ export class BotDatabase {
     channelId: string,
     voiceCategoryId: string | null,
     createdBy: string,
+    options?: { startsAt?: string | null },
   ): Promise<number> {
     const rows = await this.selectRows<IdRecord>(
-      `INSERT INTO tournaments (name, channel_id, voice_category_id, status, created_by, created_at)
-       VALUES ($1, $2, $3, 'abierto', $4, $5)
+      `INSERT INTO tournaments (name, channel_id, voice_category_id, status, created_by, created_at, starts_at)
+       VALUES ($1, $2, $3, 'abierto', $4, $5, $6)
        RETURNING id`,
-      [name, channelId, voiceCategoryId, createdBy, new Date().toISOString()],
+      [
+        name,
+        channelId,
+        voiceCategoryId,
+        createdBy,
+        new Date().toISOString(),
+        options?.startsAt ?? null,
+      ],
     );
     return firstReturningId(rows);
   }
@@ -1008,6 +1039,14 @@ export class BotDatabase {
       "SELECT * FROM tournaments WHERE status <> 'cerrado' ORDER BY id DESC LIMIT 1",
     );
     return rows[0] ? this.mapTournament(rows[0]) : null;
+  }
+
+  /** Todos los torneos activos (abierto o en_curso), del más reciente al más viejo. */
+  async listActiveTournaments(): Promise<Tournament[]> {
+    const rows = await this.selectRows<TournamentRecord>(
+      "SELECT * FROM tournaments WHERE status <> 'cerrado' ORDER BY id DESC",
+    );
+    return rows.map((row) => this.mapTournament(row));
   }
 
   /** Devuelve true si insertó la inscripción; false si ya estaba inscrito. */
@@ -1038,6 +1077,29 @@ export class BotDatabase {
       "UPDATE tournaments SET status = 'cerrado', closed_at = $1, winner_discord_id = $2 WHERE id = $3",
       [new Date().toISOString(), winnerDiscordId, id],
     );
+  }
+
+  /** Guarda (o limpia) el id del evento nativo de Discord del torneo. */
+  async setTournamentDiscordEventId(
+    id: number,
+    discordEventId: string | null,
+  ): Promise<void> {
+    await this.pool.query(
+      'UPDATE tournaments SET discord_event_id = $1 WHERE id = $2',
+      [discordEventId, id],
+    );
+  }
+
+  /**
+   * Cancela un torneo sin ganador (acción de administración): lo marca cerrado
+   * con `closed_at = NOW()`. Devuelve false si ya estaba cerrado o no existe.
+   */
+  async cancelTournament(id: number): Promise<boolean> {
+    const result = await this.pool.query(
+      "UPDATE tournaments SET status = 'cerrado', closed_at = $1 WHERE id = $2 AND status <> 'cerrado'",
+      [new Date().toISOString(), id],
+    );
+    return (result.rowCount ?? 0) > 0;
   }
 
   async createTournamentMatch(
@@ -1189,6 +1251,7 @@ export class BotDatabase {
       reminder24hSent: row.reminder_24h_sent === 1,
       reminder1hSent: row.reminder_1h_sent === 1,
       createdAt: row.created_at,
+      discordEventId: row.discord_event_id,
     };
   }
 
@@ -1203,6 +1266,8 @@ export class BotDatabase {
       createdAt: row.created_at,
       closedAt: row.closed_at,
       winnerDiscordId: row.winner_discord_id,
+      startsAt: row.starts_at,
+      discordEventId: row.discord_event_id,
     };
   }
 
