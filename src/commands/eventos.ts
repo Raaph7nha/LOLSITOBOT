@@ -27,6 +27,7 @@ import type {
 } from '../types/app.js';
 import {
   deleteGuildScheduledEvent,
+  getDiscordErrorCode,
   scheduledEventUrl,
 } from '../services/discordEventService.js';
 import { escapeMarkdown } from '../utils/text.js';
@@ -320,21 +321,29 @@ export async function handleEventosButton(
     return;
   }
 
-  const parts = interaction.customId.split(':');
-  const [prefix, action] = parts;
-  if (prefix !== 'eventos' || !action) {
+  // Formato de customId: `eventos_<accion>` o `eventos_<accion>:<args...>`
+  // (p. ej. `eventos_delconfirm:weekly_report`, `eventos_delcancel` o
+  // `eventos_delete:native:clash:5`). El prefijo exacto es `eventos_` (con
+  // guion bajo): el router global de index.ts enruta por `startsWith('eventos_')`.
+  const [head, ...args] = interaction.customId.split(':');
+  if (head === undefined || !head.startsWith('eventos_')) {
+    await interaction.reply({ content: 'Botón no reconocido.', flags: MessageFlags.Ephemeral });
+    return;
+  }
+  const action = head.slice('eventos_'.length);
+  if (!action) {
     await interaction.reply({ content: 'Botón no reconocido.', flags: MessageFlags.Ephemeral });
     return;
   }
 
   // ── Eventos nativos de Discord (aviso de Clash / torneo): solo eliminación ──
-  if (parts[2] === 'native') {
-    const subkind = parts[3];
+  if (args[0] === 'native') {
+    const subkind = args[1];
     if (subkind !== 'clash' && subkind !== 'torneo') {
       await interaction.reply({ content: 'Botón no reconocido.', flags: MessageFlags.Ephemeral });
       return;
     }
-    const targetId = Number(parts[4]);
+    const targetId = Number(args[2]);
     if (!Number.isInteger(targetId) || targetId <= 0) {
       await interaction.reply({ content: 'Botón no reconocido.', flags: MessageFlags.Ephemeral });
       return;
@@ -361,7 +370,7 @@ export async function handleEventosButton(
     return;
   }
 
-  const jobKey = parts[2];
+  const jobKey = args[0];
   if (!jobKey) {
     await interaction.reply({ content: 'Botón no reconocido.', flags: MessageFlags.Ephemeral });
     return;
@@ -419,10 +428,12 @@ export async function handleEventosButton(
 
   if (action === 'delconfirm') {
     const deleted = await context.database.deleteScheduledJob(jobKey);
-    await refreshPanelOrNotice(
-      interaction,
-      context,
-      deleted ? `🗑️ Evento \`${jobKey}\` eliminado.` : 'Ese evento ya no existía.',
+    await interaction.update(
+      deleted
+        ? deletedNoticeEmbed(
+            `El registro \`${jobKey}\` de \`scheduled_jobs\` (Neon) fue eliminado.`,
+          )
+        : { content: 'Ese evento ya no existía.', embeds: [], components: [] },
     );
     return;
   }
@@ -555,7 +566,7 @@ async function showNativeDeleteConfirm(
           .setColor(COLORS.tilt)
           .setTitle('🗑️ ¿Eliminar este aviso de Clash?')
           .setDescription(
-            `Se cerrará el aviso **${escapeMarkdown(event.title)}** (#${event.id}) en el hub.${nativeNote} Esta acción no se puede deshacer.`,
+            `Se eliminará el aviso **${escapeMarkdown(event.title)}** (#${event.id}): su registro en Neon, su mensaje en el hub${nativeNote} Esta acción no se puede deshacer.`,
           )
           .setTimestamp(new Date()),
       ],
@@ -576,9 +587,9 @@ async function showNativeDeleteConfirm(
     embeds: [
       new EmbedBuilder()
         .setColor(COLORS.tilt)
-        .setTitle('🗑️ ¿Cancelar este torneo?')
+        .setTitle('🗑️ ¿Eliminar este torneo?')
         .setDescription(
-          `Se cancelará el torneo **${escapeMarkdown(tournament.name)}** (#${tournament.id}).${nativeNote} Esta acción no se puede deshacer.`,
+          `Se eliminará el torneo **${escapeMarkdown(tournament.name)}** (#${tournament.id}): su registro en Neon (inscripciones y llaves)${nativeNote} Esta acción no se puede deshacer.`,
         )
         .setTimestamp(new Date()),
     ],
@@ -600,23 +611,49 @@ async function deleteClashOrTournament(
       await refreshPanelOrNotice(interaction, context, 'Ese aviso de Clash ya no existe.');
       return;
     }
-    // Evento nativo (best effort: 50013/10070 se toleran con WARN).
-    if (event.discordEventId && guild) {
-      await deleteGuildScheduledEvent(guild, event.discordEventId);
-    }
-    await context.database.setClashEventDiscordEventId(event.id, null);
-    await context.database.closeClashEvent(event.id);
+
+    // 1) Evento nativo de Discord (best effort: 50013/10070 se toleran con WARN).
+    const nativeDeleted =
+      event.discordEventId && guild
+        ? await deleteGuildScheduledEvent(guild, event.discordEventId)
+        : false;
+
+    // 2) Mensaje del aviso en el hub: se elimina o, si no puede borrarse, se
+    //    marca como cancelado. El error 10008 (Unknown Message) se tolera.
+    const messageState = await cancelClashAnnouncementMessage(context, event);
+
+    // 3) Registro en Neon (clash_signups se borra en cascada).
+    const deleted = await context.database.deleteClashEvent(event.id);
+
     logger.info('Aviso de Clash eliminado desde /eventos', {
       eventId: event.id,
       hadDiscordEvent: event.discordEventId !== null,
+      nativeDeleted,
+      messageState,
+      deleted,
       adminId: interaction.user.id,
     });
-    await refreshPanelOrNotice(
-      interaction,
-      context,
-      `🗑️ Aviso de Clash «${event.title}» (#${event.id}) cerrado${
-        event.discordEventId ? ' y evento nativo eliminado' : ''
-      }.`,
+
+    await interaction.update(
+      deleted
+        ? deletedNoticeEmbed(
+            [
+              `Se eliminó el aviso de Clash **${escapeMarkdown(event.title)}** (#${event.id}).`,
+              nativeDeleted ? '✅ Evento nativo de Discord eliminado.' : null,
+              messageState === 'deleted'
+                ? '✅ Mensaje del hub eliminado.'
+                : messageState === 'marked'
+                  ? '⚠️ El mensaje del hub quedó marcado como cancelado.'
+                  : null,
+            ]
+              .filter((line): line is string => line !== null)
+              .join('\n'),
+          )
+        : {
+            content: 'Ese aviso de Clash ya no existía en la base de datos.',
+            embeds: [],
+            components: [],
+          },
     );
     return;
   }
@@ -626,23 +663,110 @@ async function deleteClashOrTournament(
     await refreshPanelOrNotice(interaction, context, 'Ese torneo ya no existe.');
     return;
   }
-  if (tournament.discordEventId && guild) {
-    await deleteGuildScheduledEvent(guild, tournament.discordEventId);
-  }
-  await context.database.setTournamentDiscordEventId(tournament.id, null);
-  await context.database.cancelTournament(tournament.id);
-  logger.info('Torneo cancelado desde /eventos', {
+
+  // Evento nativo de Discord (best effort: 50013/10070 se toleran con WARN).
+  const nativeDeleted =
+    tournament.discordEventId && guild
+      ? await deleteGuildScheduledEvent(guild, tournament.discordEventId)
+      : false;
+
+  // Registro en Neon (inscripciones y encuentros se borran en cascada).
+  const deleted = await context.database.deleteTournament(tournament.id);
+
+  logger.info('Torneo eliminado desde /eventos', {
     tournamentId: tournament.id,
     hadDiscordEvent: tournament.discordEventId !== null,
+    nativeDeleted,
+    deleted,
     adminId: interaction.user.id,
   });
-  await refreshPanelOrNotice(
-    interaction,
-    context,
-    `🗑️ Torneo «${tournament.name}» (#${tournament.id}) cancelado${
-      tournament.discordEventId ? ' y evento nativo eliminado' : ''
-    }.`,
+
+  await interaction.update(
+    deleted
+      ? deletedNoticeEmbed(
+          [
+            `Se eliminó el torneo 1v1 ARAM **${escapeMarkdown(tournament.name)}** (#${tournament.id}).`,
+            nativeDeleted ? '✅ Evento nativo de Discord eliminado.' : null,
+          ]
+            .filter((line): line is string => line !== null)
+            .join('\n'),
+        )
+      : {
+          content: 'Ese torneo ya no existía en la base de datos.',
+          embeds: [],
+          components: [],
+        },
   );
+}
+
+/**
+ * Elimina el mensaje del aviso de Clash publicado en el hub. Si el borrado
+ * falla por un motivo distinto de 10008 (Unknown Message), intenta marcar el
+ * embed como cancelado. Devuelve el estado final para logs y confirmación.
+ */
+async function cancelClashAnnouncementMessage(
+  context: BotContext,
+  event: ClashEvent,
+): Promise<'deleted' | 'marked' | 'none'> {
+  if (!event.messageId) return 'none';
+  try {
+    const channel = await context.client.channels.fetch(event.channelId);
+    if (!channel || !channel.isTextBased()) return 'none';
+    const message = await channel.messages.fetch(event.messageId);
+    try {
+      await message.delete();
+      return 'deleted';
+    } catch (deleteError) {
+      // 10008: el mensaje ya no existe — no hay nada más que hacer.
+      if (getDiscordErrorCode(deleteError) === 10008) return 'none';
+      logger.warn(
+        'No se pudo eliminar el mensaje del aviso de Clash; se marcará como cancelado',
+        { eventId: event.id, error: deleteError },
+      );
+      await message
+        .edit({ embeds: [buildCancelledClashEmbed(event)], components: [] })
+        .catch(() => undefined);
+      return 'marked';
+    }
+  } catch (error) {
+    if (getDiscordErrorCode(error) === 10008) return 'none';
+    logger.warn('No se pudo gestionar el mensaje del aviso de Clash', {
+      eventId: event.id,
+      error,
+    });
+    return 'none';
+  }
+}
+
+/** Embed que sustituye al aviso cuando no puede eliminarse (cancelado). */
+function buildCancelledClashEmbed(event: ClashEvent): EmbedBuilder {
+  return new EmbedBuilder()
+    .setColor(COLORS.neutral)
+    .setTitle(`❌ Aviso de Clash cancelado: ${event.title}`)
+    .setDescription(
+      [
+        `El aviso **#${event.id}** fue eliminado por un administrador.`,
+        'Las inscripciones (Voy/Suplente/Paso) ya no están activas.',
+      ].join('\n'),
+    )
+    .setTimestamp(new Date());
+}
+
+/** Confirmación final del borrado: embed sin botones (limpia la confirmación). */
+function deletedNoticeEmbed(description: string): {
+  embeds: EmbedBuilder[];
+  components: ActionRowBuilder<MessageActionRowComponentBuilder>[];
+} {
+  return {
+    embeds: [
+      new EmbedBuilder()
+        .setColor(COLORS.win)
+        .setTitle('🗑️ Evento eliminado')
+        .setDescription(description)
+        .setTimestamp(new Date()),
+    ],
+    components: [],
+  };
 }
 
 // ── Modal de edición ────────────────────────────────────────────────────────

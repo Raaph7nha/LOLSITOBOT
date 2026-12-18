@@ -963,6 +963,15 @@ export class BotDatabase {
     await this.pool.query("UPDATE clash_events SET status = 'cerrado' WHERE id = $1", [id]);
   }
 
+  /**
+   * Elimina por completo un aviso de Clash (`clash_signups` se borra en
+   * cascada). Devuelve false si no existía.
+   */
+  async deleteClashEvent(id: number): Promise<boolean> {
+    const result = await this.pool.query('DELETE FROM clash_events WHERE id = $1', [id]);
+    return (result.rowCount ?? 0) > 0;
+  }
+
   async markClashReminder(eventId: number, level: '24h' | '1h'): Promise<void> {
     const column = level === '24h' ? 'reminder_24h_sent' : 'reminder_1h_sent';
     await this.pool.query(`UPDATE clash_events SET ${column} = 1 WHERE id = $1`, [eventId]);
@@ -1091,14 +1100,11 @@ export class BotDatabase {
   }
 
   /**
-   * Cancela un torneo sin ganador (acción de administración): lo marca cerrado
-   * con `closed_at = NOW()`. Devuelve false si ya estaba cerrado o no existe.
+   * Elimina por completo un torneo (inscripciones y encuentros se borran en
+   * cascada). Devuelve false si no existía.
    */
-  async cancelTournament(id: number): Promise<boolean> {
-    const result = await this.pool.query(
-      "UPDATE tournaments SET status = 'cerrado', closed_at = $1 WHERE id = $2 AND status <> 'cerrado'",
-      [new Date().toISOString(), id],
-    );
+  async deleteTournament(id: number): Promise<boolean> {
+    const result = await this.pool.query('DELETE FROM tournaments WHERE id = $1', [id]);
     return (result.rowCount ?? 0) > 0;
   }
 

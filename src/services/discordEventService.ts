@@ -73,7 +73,12 @@ export function scheduledEventUrl(guildId: string, eventId: string): string {
   return `https://discord.com/events/${guildId}/${eventId}`;
 }
 
-function errorCodeOf(error: unknown): number | null {
+/**
+ * Extrae el código numérico de un error de Discord (`DiscordAPIError.code`),
+ * p. ej. 10008 (Unknown Message), 10070 (Unknown Guild Scheduled Event) o
+ * 50013 (Missing Permissions). Devuelve null si no trae código.
+ */
+export function getDiscordErrorCode(error: unknown): number | null {
   if (error !== null && typeof error === 'object' && 'code' in error) {
     const code = (error as { code?: unknown }).code;
     if (typeof code === 'number' && Number.isFinite(code)) return code;
@@ -86,7 +91,7 @@ function logEventError(
   guild: Guild,
   error: unknown,
 ): void {
-  const code = errorCodeOf(error);
+  const code = getDiscordErrorCode(error);
   if (code !== null && TOLERATED_ERROR_CODES.includes(code)) {
     logger.warn(`Discord rechazó ${action} el evento nativo (código tolerado; el flujo continúa)`, {
       guildId: guild.id,
