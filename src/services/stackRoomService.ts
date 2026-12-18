@@ -350,7 +350,18 @@ export async function handleStackRoomSelect(
   interaction: StringSelectMenuInteraction,
   context: BotContext,
 ): Promise<void> {
-  const [, kind, channelId] = interaction.customId.split(':');
+  // CustomId exacto de los 3 menús del panel (2 segmentos):
+  // `stackroom_mode:<channelId>`, `stackroom_slots:<channelId>` y
+  // `stackroom_looking:<channelId>`. La acción viaja en el primer segmento.
+  const [head, channelId] = interaction.customId.split(':');
+  const kind =
+    head === 'stackroom_mode'
+      ? 'mode'
+      : head === 'stackroom_slots'
+        ? 'slots'
+        : head === 'stackroom_looking'
+          ? 'looking'
+          : null;
   if (!kind || !channelId) {
     await interaction.reply({ content: 'Menú no reconocido.', flags: MessageFlags.Ephemeral });
     return;
