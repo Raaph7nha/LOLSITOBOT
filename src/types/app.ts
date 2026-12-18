@@ -237,7 +237,12 @@ export interface LiveScoutAlert {
 
 // ── Salas privadas de stack (stack_rooms) ───────────────────────────────────
 
-export type StackRoomMode = 'Ranked Flex' | 'Solo/Dúo' | 'ARAM' | 'Clash / Custom';
+export type StackRoomMode =
+  | 'Ranked Flex'
+  | 'Solo/Dúo'
+  | 'ARAM'
+  | 'Clash / Custom'
+  | 'Amigos / Ilimitado';
 export type StackRoomStatus = 'open' | 'closed';
 
 /**
@@ -251,6 +256,7 @@ export interface StackRoom {
   leaderId: string;
   mode: StackRoomMode;
   lookingForPlayers: boolean;
+  /** Plazas máximas; `0` = ∞ ilimitado (modo Amigos, `userLimit = 0`). */
   maxSlots: number;
   status: StackRoomStatus;
   emptySince: string | null;

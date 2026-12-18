@@ -110,3 +110,22 @@ export const FIXED_LOL_CHANNEL_IDS = {
   eventsHub: '1557904479213461615',
   voiceCategory: '1557879624677990411',
 } as const;
+
+/**
+ * Capacidad ilimitada de las salas privadas de stack: `stack_rooms.max_slots = 0`
+ * actúa como centinela, coherente con `userLimit = 0` de Discord (sin límite).
+ */
+export const UNLIMITED_MAX_SLOTS = 0;
+
+/** ¿Capacidad ilimitada? (centinela `max_slots = 0`). */
+export function isUnlimitedSlots(maxSlots: number): boolean {
+  return maxSlots <= UNLIMITED_MAX_SLOTS;
+}
+
+/** Capacidad legible en UI: `∞` si es ilimitada; si no, el número. */
+export function formatCapacity(maxSlots: number): string {
+  return isUnlimitedSlots(maxSlots) ? '∞' : String(maxSlots);
+}
+
+/** `openSlots` de un stack ilimitado: siempre "hay cupo" (para `/stacks`). */
+export const UNLIMITED_OPEN_SLOTS = 999;

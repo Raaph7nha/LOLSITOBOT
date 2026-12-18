@@ -7,7 +7,7 @@ import {
   SlashCommandBuilder,
   type ChatInputCommandInteraction,
 } from 'discord.js';
-import { COLORS } from '../config/constants.js';
+import { COLORS, formatCapacity, isUnlimitedSlots } from '../config/constants.js';
 import { listActiveStacks, type ActiveStack } from '../services/stackService.js';
 import type { BotContext, SlashCommand } from '../types/bot.js';
 import { truncate } from '../utils/format.js';
@@ -77,9 +77,11 @@ function formatStackLines(stack: ActiveStack): string {
         }`
       : '🔊 En lobby';
   const slots =
-    stack.openSlots > 0
-      ? `${stack.openSlots} de ${stack.maxSlots} libres (${stack.currentCount}/${stack.maxSlots})`
-      : 'Completo';
+    isUnlimitedSlots(stack.maxSlots)
+      ? '∞ ilimitado'
+      : stack.openSlots > 0
+        ? `${stack.openSlots} de ${stack.maxSlots} libres (${stack.currentCount}/${stack.maxSlots})`
+        : 'Completo';
   const voice = stack.voiceChannelId
     ? stack.locked
       ? ` · 🔒 <#${stack.voiceChannelId}> (requiere solicitud)`
@@ -90,7 +92,7 @@ function formatStackLines(stack: ActiveStack): string {
   return [
     `**${stack.name}**${voice}`,
     `└ Estado: ${status}`,
-    `└ Integrantes (${stack.currentCount}/${stack.maxSlots}): ${memberList}`,
+    `└ Integrantes (${stack.currentCount}/${formatCapacity(stack.maxSlots)}): ${memberList}`,
     `└ Cupos: ${slots}`,
   ].join('\n');
 }

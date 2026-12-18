@@ -15,7 +15,13 @@ import {
   type TextChannel,
   type VoiceState,
 } from 'discord.js';
-import { COLORS, FIXED_LOL_CHANNEL_IDS } from '../config/constants.js';
+import {
+  COLORS,
+  FIXED_LOL_CHANNEL_IDS,
+  UNLIMITED_MAX_SLOTS,
+  formatCapacity,
+  isUnlimitedSlots,
+} from '../config/constants.js';
 import type { BotContext } from '../types/bot.js';
 import type { StackRoom, StackRoomMode } from '../types/app.js';
 import { getDiscordErrorCode } from './discordEventService.js';
@@ -53,12 +59,15 @@ const STACK_ROOM_MODES: readonly StackRoomMode[] = [
   'Solo/Dúo',
   'ARAM',
   'Clash / Custom',
+  'Amigos / Ilimitado',
 ];
 const DEFAULT_STACK_ROOM_MODE: StackRoomMode = 'Clash / Custom';
 const DEFAULT_STACK_ROOM_MAX_SLOTS = 2;
 
-/** Valores de cupos válidos del panel (1-4). */
-const STACK_ROOM_SLOT_VALUES: readonly string[] = ['1', '2', '3', '4'];
+/** Valores de capacidad válidos del panel: 2 (Dúo/SoloQ) y 5 (Flex/Clash 5/5). */
+const STACK_ROOM_SLOT_VALUES: readonly string[] = ['2', '5'];
+/** Valor especial del selector de capacidad: ∞ Ilimitado (userLimit = 0). */
+const UNLIMITED_SLOT_VALUE = 'unlimited';
 
 /** Pista de nombre del canal donde se publica la tarjeta del grupo. */
 const CHAT_CHANNEL_NAME_HINT = 'chat-ligoleyen';
@@ -207,8 +216,20 @@ export class StackRoomService {
         leaderId: member.id,
       });
 
-      await this.sendStackRoomPanel(member, voice.id);
-      await publishStackAnnouncement(this.options.context, guild, voice.id);
+      // Panel de configuración (DM/fallback) + tarjeta inicial en
+      // #chat-ligoleyen en paralelo: menos latencia percibida al crear la sala.
+      const sideEffects = await Promise.allSettled([
+        this.sendStackRoomPanel(member, voice.id),
+        publishStackAnnouncement(this.options.context, guild, voice.id),
+      ]);
+      for (const effect of sideEffects) {
+        if (effect.status === 'rejected') {
+          logger.warn('Falló un efecto secundario al crear la sala privada', {
+            channelId: voice.id,
+            reason: effect.reason,
+          });
+        }
+      }
 
       // Semilla del conteo publicado (el creador ya está dentro).
       const humanCount = [...voice.members.values()].filter((m) => !m.user.bot).length;
@@ -405,16 +426,25 @@ export async function handleStackRoomSelect(
       return;
     }
     updated.mode = value as StackRoomMode;
+    // El modo «Amigos / Ilimitado» fija la capacidad ilimitada (userLimit = 0).
+    if (updated.mode === 'Amigos / Ilimitado') {
+      updated.maxSlots = UNLIMITED_MAX_SLOTS;
+    }
   } else if (kind === 'slots') {
     if (value === 'closed') {
       updated.status = 'closed';
       updated.lookingForPlayers = false;
+    } else if (value === UNLIMITED_SLOT_VALUE) {
+      // ∞ Ilimitado — Amigos: userLimit = 0 en el canal de voz.
+      updated.maxSlots = UNLIMITED_MAX_SLOTS;
+      updated.status = 'open';
+      updated.lookingForPlayers = true;
     } else if (STACK_ROOM_SLOT_VALUES.includes(value)) {
       updated.maxSlots = Number(value);
       updated.status = 'open';
       updated.lookingForPlayers = true;
     } else {
-      await interaction.reply({ content: 'Cupos no reconocidos.', flags: MessageFlags.Ephemeral });
+      await interaction.reply({ content: 'Capacidad no reconocida.', flags: MessageFlags.Ephemeral });
       return;
     }
   } else if (kind === 'looking') {
@@ -433,28 +463,31 @@ export async function handleStackRoomSelect(
     return;
   }
 
-  try {
-    await context.database.updateStackRoomConfig(room.channelId, {
+  // 1) Respuesta inmediata: el líder ve su selección aplicada al instante
+  //    (antes el panel se actualizaba al final, tras 3 operaciones en cadena).
+  await interaction.update(buildStackRoomPanel(updated));
+
+  // 2) Guardado en Neon + edición del canal de voz + sincronización de la
+  //    tarjeta en #chat-ligoleyen en paralelo (Promise.allSettled): ninguno
+  //    bloquea la respuesta; los fallos quedan en WARN sin romper el panel.
+  const effects = await Promise.allSettled([
+    context.database.updateStackRoomConfig(room.channelId, {
       mode: updated.mode,
       lookingForPlayers: updated.lookingForPlayers,
       maxSlots: updated.maxSlots,
       status: updated.status,
-    });
-  } catch (error) {
-    logger.warn('No se pudo guardar la configuración de la sala privada', {
-      channelId: room.channelId,
-      error,
-    });
-    await interaction.reply({
-      content: '⚠️ No pude guardar la configuración. Inténtalo de nuevo.',
-      flags: MessageFlags.Ephemeral,
-    });
-    return;
+    }),
+    applyStackRoomToChannel(context, updated),
+    refreshStackAnnouncement(context, updated),
+  ]);
+  for (const effect of effects) {
+    if (effect.status === 'rejected') {
+      logger.warn('Falló un efecto secundario al configurar la sala privada', {
+        channelId: room.channelId,
+        reason: effect.reason,
+      });
+    }
   }
-
-  await applyStackRoomToChannel(context, updated);
-  await refreshStackAnnouncement(context, updated);
-  await interaction.update(buildStackRoomPanel(updated));
   logger.info('Sala privada de stack configurada', {
     channelId: room.channelId,
     leaderId: room.leaderId,
@@ -745,10 +778,10 @@ function buildStackRoomPanel(room: StackRoom): {
     .setTitle('🔒 Configuración de tu sala privada')
     .setDescription(
       [
-        'Elige modo, cupos y búsqueda en los menús: **se aplica al instante**.',
+        'Elige modo, capacidad y búsqueda en los menús: **se aplica al instante**.',
         '',
         `🎮 Modo: **${room.mode}**`,
-        `👥 Cupos buscados: **${recruiting ? String(room.maxSlots) : 'Cerrado'}**`,
+        `👥 Capacidad: **${recruiting ? formatCapacity(room.maxSlots) : 'Cerrado'}**`,
         `🔍 ¿Busca gente?: **${room.lookingForPlayers ? 'Sí' : 'No'}**`,
         '',
         recruiting
@@ -769,12 +802,11 @@ function buildStackRoomPanel(room: StackRoom): {
     new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
       new StringSelectMenuBuilder()
         .setCustomId(`stackroom_slots:${room.channelId}`)
-        .setPlaceholder('Cupos buscados…')
+        .setPlaceholder('Capacidad…')
         .addOptions([
-          { label: '1', value: '1' },
-          { label: '2', value: '2' },
-          { label: '3', value: '3' },
-          { label: '4', value: '4' },
+          { label: '2 · Dúo / SoloQ', value: '2' },
+          { label: '5 · Flex / Clash (5/5)', value: '5' },
+          { label: '∞ Ilimitado — Amigos', value: UNLIMITED_SLOT_VALUE },
           { label: 'Cerrado', value: 'closed' },
         ]),
     ),
@@ -806,7 +838,12 @@ function buildStackAnnouncementEmbed(
   leaderName: string,
 ): EmbedBuilder {
   const recruiting = room.status === 'open' && room.lookingForPlayers;
-  const openSlots = Math.max(0, room.maxSlots - memberIds.length);
+  const unlimited = isUnlimitedSlots(room.maxSlots);
+  const openSlotsText = !recruiting
+    ? '0'
+    : unlimited
+      ? '∞'
+      : String(Math.max(0, room.maxSlots - memberIds.length));
   const memberList =
     memberIds.length > 0
       ? memberIds.map((id) => `<@${id}>`).join(' ')
@@ -818,8 +855,8 @@ function buildStackAnnouncementEmbed(
       [
         `🔊 Sala: <#${room.channelId}>`,
         `👑 Líder: **${leaderName}** (<@${room.leaderId}>)`,
-        `👥 Integrantes (${memberIds.length}/${room.maxSlots}): ${memberList}`,
-        `🎯 Cupos libres: **${recruiting ? openSlots : 0}**`,
+        `👥 Integrantes (${memberIds.length}/${formatCapacity(room.maxSlots)}): ${memberList}`,
+        `🎯 Cupos libres: **${openSlotsText}**`,
         `🔍 Busca gente: **${room.lookingForPlayers ? 'Sí' : 'No'}**`,
         '',
         recruiting
@@ -837,8 +874,9 @@ function buildStackAnnouncementComponents(
   memberIds: readonly string[],
 ): ActionRowBuilder<ButtonBuilder>[] {
   const recruiting = room.status === 'open' && room.lookingForPlayers;
-  const openSlots = Math.max(0, room.maxSlots - memberIds.length);
-  if (!recruiting || openSlots <= 0) return [];
+  if (!recruiting) return [];
+  // Ilimitado (∞): siempre hay cupo; si no, el botón solo con plazas libres.
+  if (!isUnlimitedSlots(room.maxSlots) && memberIds.length >= room.maxSlots) return [];
   return [
     new ActionRowBuilder<ButtonBuilder>().addComponents(
       new ButtonBuilder()
@@ -860,12 +898,13 @@ async function applyStackRoomToChannel(context: BotContext, room: StackRoom): Pr
 
     const leaderName = await resolveDisplayName(guild, room.leaderId);
     const recruiting = room.status === 'open' && room.lookingForPlayers;
+    const capacityText = isUnlimitedSlots(room.maxSlots) ? '∞' : `${room.maxSlots}p`;
     const name = recruiting
-      ? truncate(`🔒 Stack de ${leaderName} · ${room.mode} · ${room.maxSlots}p`, 100)
+      ? truncate(`🔒 Stack de ${leaderName} · ${room.mode} · ${capacityText}`, 100)
       : truncate(`🔒 Privado · ${leaderName}`, 100);
     await channel.setName(name);
-    // Al reclutar, userLimit = cupos configurados; al cerrar, sin límite
-    // (Connect de @everyone ya está denegado).
+    // Al reclutar, userLimit = capacidad configurada (0 = ∞ ilimitado); al
+    // cerrar, sin límite (Connect de @everyone ya está denegado).
     await channel.setUserLimit(recruiting ? room.maxSlots : 0);
   } catch (error) {
     logger.warn('No se pudo aplicar la configuración a la sala privada', {

@@ -10,7 +10,12 @@ import {
   type NonThreadGuildBasedChannel,
   type VoiceChannel,
 } from 'discord.js';
-import { COLORS, FIXED_LOL_CHANNEL_IDS } from '../config/constants.js';
+import {
+  COLORS,
+  FIXED_LOL_CHANNEL_IDS,
+  UNLIMITED_OPEN_SLOTS,
+  isUnlimitedSlots,
+} from '../config/constants.js';
 import type { LinkedUser, StackRoom } from '../types/app.js';
 import type { BotContext } from '../types/bot.js';
 import type { ActiveGame } from '../types/riot.js';
@@ -75,8 +80,10 @@ export interface ActiveStack {
   status: 'lobby' | 'in_game';
   gameMode: string | null;
   gameMinutes: number | null;
+  /** Plazas máximas; `0` = ∞ ilimitado (salas Amigos). */
   maxSlots: number;
   currentCount: number;
+  /** Cupos libres; en capacidad ∞ siempre hay cupo (sentinel grande). */
   openSlots: number;
   /** Sala privada de `CREAR` (🔒): join solo por solicitud aprobada. */
   locked: boolean;
@@ -440,7 +447,10 @@ function finalizeDraft(draft: StackDraft): ActiveStack {
     gameMinutes,
     maxSlots,
     currentCount,
-    openSlots: Math.max(0, maxSlots - currentCount),
+    // Capacidad ilimitada (salas Amigos, max_slots = 0): siempre hay cupo.
+    openSlots: isUnlimitedSlots(maxSlots)
+      ? UNLIMITED_OPEN_SLOTS
+      : Math.max(0, maxSlots - currentCount),
     locked: draft.locked,
   };
 }
