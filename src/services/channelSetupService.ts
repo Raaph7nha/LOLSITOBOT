@@ -39,6 +39,12 @@ export const BOT_CHANNEL_FEATURES: readonly BotChannelFeature[] = [
     description: 'Bienvenida pública de nuevos miembros',
   },
   {
+    key: 'scouting',
+    defaultName: '🕵️ • scouting-vivo',
+    isReadOnly: true,
+    description: 'Alertas de scouting/stacks en vivo (¡Stack detectado! / Scouting en Vivo)',
+  },
+  {
     key: 'rank_alerts',
     defaultName: '📈 • alertas-rango',
     isReadOnly: true,
@@ -196,6 +202,132 @@ export async function ensureWelcomeChannel(
     return created;
   } catch (error) {
     logger.warn('No se pudo asegurar el canal de bienvenida', { guildId: guild.id, error });
+    return null;
+  }
+}
+
+// ── Canal de scouting (feature_key `scouting`) ───────────────────────────────
+
+/** Feature key del canal de scouting en `bot_channels`. */
+export const SCOUTING_FEATURE_KEY = 'scouting';
+/** Nombre del canal que se crea si no existe ninguno. */
+const SCOUTING_CHANNEL_NAME = '🕵️ • scouting-vivo';
+/** Nombres de canales preexistentes que se adoptan como canal de scouting. */
+const SCOUTING_ADOPT_CHANNEL_NAMES = ['scouting-vivo', '🕵️ • scouting-vivo'];
+/** Pista de nombre de la categoría de la comunidad (LIGOLEYEN). */
+const SCOUTING_CATEGORY_HINT = 'ligoleyen';
+
+/**
+ * Canal dedicado de alertas de scouting/stacks (`bot_channels` -> `scouting`),
+ * idempotente: se ejecuta al iniciar el bot y lo reutiliza el worker de
+ * scouting en cada anuncio.
+ *
+ * 1. Si `scouting` ya tiene entrada y el canal sigue existiendo en Discord,
+ *    se reutiliza tal cual (nunca se tocan los canales fijos).
+ * 2. Si no, se busca un canal de texto preexistente llamado `scouting-vivo`
+ *    (o el nombre por defecto del bot) y se registra en `bot_channels`.
+ * 3. Si tampoco existe, se crea `🕵️ • scouting-vivo` en la categoría de
+ *    LIGOLEYEN (si existe) con lectura para `@everyone` (sin escribir) y
+ *    ViewChannel + SendMessages + EmbedLinks para el bot, y se guarda su id.
+ *
+ * Nunca lanza: ante cualquier fallo loguea WARN y devuelve null para que el
+ * llamador omita el envío con su propio WARN (sin fallback a #chat-ligoleyen).
+ */
+export async function ensureScoutingChannel(
+  guild: Guild,
+  database: BotDatabase,
+): Promise<TextChannel | null> {
+  try {
+    // 1) Entrada viva en bot_channels.
+    const configured = await database.getBotChannel(SCOUTING_FEATURE_KEY).catch(() => null);
+    if (configured) {
+      const cached = guild.channels.cache.get(configured.channelId);
+      const channel =
+        cached && cached.type === ChannelType.GuildText
+          ? cached
+          : await guild.channels
+              .fetch(configured.channelId)
+              .then((fetched) =>
+                fetched && fetched.type === ChannelType.GuildText ? fetched : null,
+              )
+              .catch(() => null);
+      if (channel) return channel;
+      logger.warn(
+        'La entrada `scouting` de bot_channels apunta a un canal inexistente; se buscará o creará otro',
+        { guildId: guild.id, channelId: configured.channelId },
+      );
+    }
+
+    // Lista completa de canales (una sola pasada REST si la caché está vacía).
+    let allChannels: GuildBasedChannel[] = [...guild.channels.cache.values()];
+    if (allChannels.length === 0) {
+      const fetched = await guild.channels.fetch().catch(() => null);
+      if (fetched) {
+        allChannels = [...fetched.values()].filter(
+          (channel): channel is NonThreadGuildBasedChannel => channel !== null,
+        );
+      }
+    }
+    const norm = (value: string): string => value.trim().toLowerCase();
+
+    // 2) Canal de texto preexistente llamado `scouting-vivo`: se adopta.
+    const adoptable = allChannels.find(
+      (channel): channel is TextChannel =>
+        channel.type === ChannelType.GuildText &&
+        SCOUTING_ADOPT_CHANNEL_NAMES.some((name) => norm(channel.name) === norm(name)),
+    );
+    if (adoptable) {
+      await database.setBotChannel(SCOUTING_FEATURE_KEY, guild.id, adoptable.id, true);
+      logger.info('Canal `scouting-vivo` preexistente registrado como canal de scouting', {
+        guildId: guild.id,
+        channelId: adoptable.id,
+      });
+      return adoptable;
+    }
+
+    // 3) Creación: categoría de LIGOLEYEN si existe; si no, sin categoría.
+    const category =
+      allChannels.find(
+        (channel): channel is CategoryChannel =>
+          channel.type === ChannelType.GuildCategory &&
+          norm(channel.name).includes(SCOUTING_CATEGORY_HINT),
+      ) ?? (await findMainLolCategory(guild));
+
+    const overwrites = [
+      {
+        id: guild.roles.everyone.id,
+        allow: [PermissionFlagsBits.ViewChannel],
+        deny: [PermissionFlagsBits.SendMessages],
+      },
+    ];
+    const me = guild.members.me;
+    if (me) {
+      overwrites.push({
+        id: me.id,
+        allow: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.EmbedLinks,
+        ],
+        deny: [],
+      });
+    }
+
+    const created = await guild.channels.create({
+      name: SCOUTING_CHANNEL_NAME,
+      type: ChannelType.GuildText,
+      parent: category?.id ?? null,
+      permissionOverwrites: overwrites,
+    });
+    await database.setBotChannel(SCOUTING_FEATURE_KEY, guild.id, created.id, true);
+    logger.info('Canal de scouting creado y registrado en bot_channels', {
+      guildId: guild.id,
+      channelId: created.id,
+      categoryId: category?.id ?? null,
+    });
+    return created;
+  } catch (error) {
+    logger.warn('No se pudo asegurar el canal de scouting', { guildId: guild.id, error });
     return null;
   }
 }

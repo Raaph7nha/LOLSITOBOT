@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
-import { EmbedBuilder, type SendableChannels } from 'discord.js';
+import { EmbedBuilder, type TextChannel } from 'discord.js';
 import { COLORS, ROLE_KEYS, ROLE_LABELS } from '../config/constants.js';
+import { ensureScoutingChannel } from '../services/channelSetupService.js';
 import type { ScoutedEnemy } from '../services/scoutingService.js';
 import type { TeamLobby } from '../services/teamLobbyService.js';
 import type { BotContext } from '../types/bot.js';
@@ -178,10 +179,23 @@ export class TeamMatchWorker {
     lobby.notifiedMatchId = gameId;
     this.announcedStackGameIds.add(gameId);
 
+    // Enrutamiento estricto: el anuncio de scouting va EXCLUSIVAMENTE al canal
+    // dedicado `scouting` (bot_channels). Sin fallback al canal del lobby ni a
+    // #chat-ligoleyen: si no se puede resolver, WARN y omitir el envío.
+    const scoutingChannel = await this.getScoutingChannel();
+    if (!scoutingChannel) {
+      logger.warn(
+        'Canal de scouting no disponible; se omite el anuncio de la partida del lobby',
+        { guildId: lobby.guildId, textChannelId: lobby.textChannelId },
+      );
+      return;
+    }
+
     // Dedupe persistente (Neon + cache en memoria de 2 h): si ya hay aviso
-    // activo para esta partida en el canal del lobby (p. ej. tras un reinicio
-    // de Render con la partida en curso), no se envía un mensaje duplicado.
-    if (await this.isAlertPublished(lobby.guildId, gameId, lobby.textChannelId)) {
+    // activo para esta partida en el canal de scouting (p. ej. tras un
+    // reinicio de Render con la partida en curso), no se envía un mensaje
+    // duplicado.
+    if (await this.isAlertPublished(lobby.guildId, gameId, scoutingChannel.id)) {
       return;
     }
 
@@ -244,25 +258,22 @@ export class TeamMatchWorker {
     const mentions = memberIds.map((id) => `<@${id}>`).join(' ');
     const content = `🚀 **¡Partida iniciada!** ${mentions}`;
 
-    const channel = await context.client.channels.fetch(lobby.textChannelId);
-    if (channel && channel.isSendable()) {
-      const message = await channel.send({
-        content,
-        embeds: [embed],
-        allowedMentions: { users: memberIds },
-      });
-      await this.recordAlertSent(
-        lobby.guildId,
-        gameId,
-        lobby.textChannelId,
-        message.id,
-        hashMemberIds(memberIds),
-      );
-      logger.info('Anuncio de scouting enviado', {
-        textChannelId: lobby.textChannelId,
-        matchId: gameId,
-      });
-    }
+    const message = await scoutingChannel.send({
+      content,
+      embeds: [embed],
+      allowedMentions: { users: memberIds },
+    });
+    await this.recordAlertSent(
+      lobby.guildId,
+      gameId,
+      scoutingChannel.id,
+      message.id,
+      hashMemberIds(memberIds),
+    );
+    logger.info('Anuncio de scouting enviado', {
+      scoutingChannelId: scoutingChannel.id,
+      matchId: gameId,
+    });
   }
 
   // ── Detector global de stacks (no requiere /buscar-team) ───────────────────
@@ -351,10 +362,15 @@ export class TeamMatchWorker {
     }
 
     if (candidates.length > 0) {
-      const channel = await this.getAlertChannel();
-      if (channel) {
-        const guildId =
-          'guild' in channel && channel.guild ? channel.guild.id : context.config.discordGuildId;
+      // Enrutamiento estricto: exclusivamente al canal dedicado `scouting`;
+      // sin fallback a #chat-ligoleyen. Si no se resuelve, WARN y omitir.
+      const channel = await this.getScoutingChannel();
+      if (!channel) {
+        logger.warn('Canal de scouting no disponible; se omiten los avisos de stack en vivo', {
+          guildId: context.config.discordGuildId,
+        });
+      } else {
+        const guildId = channel.guild.id;
         for (const candidate of candidates) {
           try {
             // Safety net: si el gameId ya figura en match_reports, no anunciar.
@@ -411,7 +427,7 @@ export class TeamMatchWorker {
     game: ActiveGame,
     linkedParticipants: ActiveGameParticipant[],
     userByPuuid: Map<string, LinkedUser>,
-    channel: SendableChannels,
+    channel: TextChannel,
   ): Promise<string | null> {
     const context = this.options.context;
 
@@ -478,22 +494,24 @@ export class TeamMatchWorker {
     return message.id;
   }
 
-  /** Canal de reportes/partidas en vivo: MATCH_REPORTS_CHANNEL_ID (fallback DISCORD_CHANNEL_ID). */
-  private async getAlertChannel(): Promise<SendableChannels | null> {
+  /**
+   * Canal dedicado de alertas de scouting/stacks: `bot_channels` -> `scouting`
+   * (idempotente vía `ensureScoutingChannel`). ENRUTAMIENTO ESTRICTO: sin
+   * fallback a #chat-ligoleyen ni a otros canales; si no se puede resolver,
+   * devuelve null y el llamador omite el envío con WARN.
+   */
+  private async getScoutingChannel(): Promise<TextChannel | null> {
     const context = this.options.context;
-    try {
-      const channel = await context.client.channels.fetch(context.config.matchReportsChannelId);
-      if (!channel || !channel.isSendable()) {
-        logger.error('Canal de alertas no disponible para stacks', {
-          channelId: context.config.matchReportsChannelId,
-        });
-        return null;
-      }
-      return channel;
-    } catch (error) {
-      logger.error('No se pudo acceder al canal de alertas', { error });
+    const guild =
+      context.client.guilds.cache.get(context.config.discordGuildId) ??
+      (await context.client.guilds.fetch(context.config.discordGuildId).catch(() => null));
+    if (!guild) {
+      logger.warn('Guild no disponible para resolver el canal de scouting', {
+        guildId: context.config.discordGuildId,
+      });
       return null;
     }
+    return ensureScoutingChannel(guild, context.database);
   }
 
   // ── Dedupe de avisos de scouting (live_scout_alerts + cache en memoria) ───

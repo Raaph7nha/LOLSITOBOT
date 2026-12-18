@@ -21,6 +21,7 @@ import { buildWelcomeEmbed } from './embeds/welcomeEmbed.js';
 import {
   handleChannelSetupButton,
   handleChannelSetupSelect,
+  ensureScoutingChannel,
   ensureWelcomeChannel,
 } from './services/channelSetupService.js';
 import { publishServerInfoBoard } from './services/infoBoardService.js';
@@ -144,6 +145,37 @@ async function ensureWelcomeChannelsOnReady(
   }
 }
 
+/**
+ * Asegura el canal dedicado de alertas de scouting (`bot_channels` ->
+ * `scouting`) en cada guild al conectar: reutiliza la entrada viva, adopta un
+ * canal `scouting-vivo` preexistente o crea `🕵️ • scouting-vivo` en la
+ * categoría de LIGOLEYEN. El worker de scouting lo reutiliza para sus avisos
+ * (enrutamiento estricto, sin fallback a #chat-ligoleyen). Nunca lanza.
+ */
+async function ensureScoutingChannelsOnReady(
+  client: Client,
+  database: BotDatabase,
+): Promise<void> {
+  for (const guild of client.guilds.cache.values()) {
+    try {
+      const channel = await ensureScoutingChannel(guild, database);
+      if (channel) {
+        logger.info('Canal de scouting disponible', {
+          guildId: guild.id,
+          channelId: channel.id,
+        });
+      }
+    } catch (error) {
+      // `ensureScoutingChannel` no lanza, pero se conserva la guarda: el
+      // arranque del bot nunca debe depender de este paso.
+      logger.warn('No se pudo asegurar el canal de scouting al conectar', {
+        guildId: guild.id,
+        error,
+      });
+    }
+  }
+}
+
 async function main(): Promise<void> {
   const config = loadConfig();
   setLogLevel(config.logLevel);
@@ -213,6 +245,9 @@ async function main(): Promise<void> {
 
     // Canal de bienvenida idempotente (bot_channels -> `welcome`) tras conectar.
     void ensureWelcomeChannelsOnReady(readyClient, services.database);
+
+    // Canal dedicado de alertas de scouting/stacks (bot_channels -> `scouting`).
+    void ensureScoutingChannelsOnReady(readyClient, services.database);
 
     // Sincronización única de miembros tras conectar (fire-and-forget con su
     // propio try/catch: un fallo aquí jamás debe romper el arranque). Tras
