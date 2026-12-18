@@ -114,30 +114,6 @@ export interface DefaultScheduledJob {
   intervalMinutes: number | null;
 }
 
-// ── Ofertas de skins (skin_deals) ──────────────────────────────────────────
-
-export interface SkinDeal {
-  id: number;
-  championName: string;
-  skinName: string;
-  discountPct: number;
-  originalPrice: string | null;
-  discountPrice: string | null;
-  expiresAt: string | null;
-  createdBy: string;
-  createdAt: string;
-}
-
-export interface NewSkinDeal {
-  championName: string;
-  skinName: string;
-  discountPct: number;
-  originalPrice?: string | null;
-  discountPrice?: string | null;
-  expiresAt?: string | null;
-  createdBy: string;
-}
-
 // ── Clash (clash_events + clash_signups) ───────────────────────────────────
 
 export type ClashEventStatus = 'abierto' | 'cerrado';

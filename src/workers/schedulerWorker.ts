@@ -7,7 +7,6 @@ import type {
   ClashSignup,
   DefaultScheduledJob,
   ScheduledJob,
-  SkinDeal,
 } from '../types/app.js';
 import { sendWeeklyReport } from '../services/weeklyReportService.js';
 import { logger } from '../utils/logger.js';
@@ -17,7 +16,6 @@ import {
   formatBogotaDateTime,
   weekdayNameEs,
 } from '../utils/time.js';
-import { escapeMarkdown } from '../utils/text.js';
 
 /** El scheduler revisa la agenda cada minuto. */
 export const SCHEDULER_TICK_MS = 60_000;
@@ -37,17 +35,6 @@ export function buildDefaultScheduledJobs(config: AppConfig): DefaultScheduledJo
       scheduleKind: 'weekly',
       dayOfWeek: 1, // lunes
       hour: 20, // 20:00 America/Bogota
-      minute: 0,
-      intervalMinutes: null,
-    },
-    {
-      jobKey: 'skins',
-      jobType: 'skins',
-      name: 'Resumen de ofertas de skins',
-      channelId: config.eventsHubChannelId,
-      scheduleKind: 'weekly',
-      dayOfWeek: 5, // viernes
-      hour: 18, // 18:00 America/Bogota
       minute: 0,
       intervalMinutes: null,
     },
@@ -84,7 +71,7 @@ export function isJobDue(job: ScheduledJob, nowMs: number): boolean {
   return true;
 }
 
-/** Ejecuta el job según su tipo (lo usan el worker y `/agenda-bot probar`). */
+/** Ejecuta el job según su tipo (lo usa el worker; /eventos gestiona el panel). */
 export async function executeScheduledJob(
   context: BotContext,
   job: ScheduledJob,
@@ -94,7 +81,9 @@ export async function executeScheduledJob(
       await sendWeeklyReport(context, job.channelId);
       return;
     case 'skins':
-      await runSkinsDigest(context, job.channelId);
+      // Job obsoleto (el resumen de skins se eliminó junto con /ofertas-skins);
+      // el registro se borra al arrancar, por si acaso se ignora sin error.
+      logger.info('Job de skins obsoleto ignorado', { jobKey: job.jobKey });
       return;
     case 'clash':
       await runClashReminders(context);
@@ -107,54 +96,6 @@ export async function executeScheduledJob(
 }
 
 // ── Handlers ────────────────────────────────────────────────────────────────
-
-async function sendToChannel(
-  context: BotContext,
-  channelId: string,
-  payload: { content?: string; embeds?: EmbedBuilder[] },
-): Promise<void> {
-  const channel = await context.client.channels.fetch(channelId);
-  if (!channel || !channel.isSendable()) {
-    logger.warn('Canal del job inválido; no se envió nada', { channelId });
-    return;
-  }
-  await channel.send(payload);
-}
-
-/** Resumen semanal de ofertas de skins vigentes (job `skins`). */
-async function runSkinsDigest(context: BotContext, channelId: string): Promise<void> {
-  const deals = await context.database.listSkinDeals();
-  if (deals.length === 0) {
-    await sendToChannel(context, channelId, {
-      content: '🛍️ **Resumen de skins**: no hay ofertas vigentes esta semana.',
-    });
-    return;
-  }
-
-  const lines = deals.map((deal: SkinDeal) => {
-    const prices =
-      deal.originalPrice && deal.discountPrice
-        ? `~~${escapeMarkdown(deal.originalPrice)}~~ → **${escapeMarkdown(deal.discountPrice)}**`
-        : deal.discountPrice
-          ? `**${escapeMarkdown(deal.discountPrice)}**`
-          : '_precio n/d_';
-    const expiry = deal.expiresAt
-      ? ` · expira ${formatBogotaDateTime(Date.parse(deal.expiresAt))}`
-      : '';
-    return `• **${escapeMarkdown(deal.championName)}** — ${escapeMarkdown(deal.skinName)} · **-${deal.discountPct}%** · ${prices}${expiry}`;
-  });
-
-  await sendToChannel(context, channelId, {
-    embeds: [
-      new EmbedBuilder()
-        .setColor(COLORS.gold)
-        .setTitle('🛍️ Ofertas de skins de la semana')
-        .setDescription(lines.join('\n'))
-        .setFooter({ text: 'Registro manual del admin · /ofertas-skins' })
-        .setTimestamp(new Date()),
-    ],
-  });
-}
 
 /**
  * Recordatorios de Clash (job `clash`, cada 15 min): 24 h y 1 h antes del

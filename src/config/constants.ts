@@ -101,9 +101,9 @@ export const CACHE_TTL = {
 export const OPGG_CLIENT_APP = 'lol-friends-bot/1.0.0';
 
 /**
- * IDs fijos de canales/categoría del servidor LoL. NUNCA deben modificarse ni
- * ser tocados por la limpieza de /organizar-server-lol; se siembran en la tabla
- * `bot_channels` al arrancar (feature_key: rank_alerts / events_hub / voice_category).
+ * IDs fijos de canales/categoría del servidor LoL. NUNCA deben modificarse;
+ * se siembran en la tabla `bot_channels` al arrancar
+ * (feature_key: rank_alerts / events_hub / voice_category).
  */
 export const FIXED_LOL_CHANNEL_IDS = {
   rankAlerts: '1557880079407906909',

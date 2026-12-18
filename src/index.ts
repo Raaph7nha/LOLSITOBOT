@@ -2,7 +2,11 @@ import { createServer, type Server } from 'node:http';
 import { Client, Events, GatewayIntentBits, Partials } from 'discord.js';
 import { commandCollection } from './commands/index.js';
 import { handleClashButton } from './commands/clash-aviso.js';
-import { handleOrganizarButton } from './commands/organizar-server-lol.js';
+import {
+  handleEventosButton,
+  handleEventosModal,
+  handleEventosSelect,
+} from './commands/eventos.js';
 import { handlePanelRoleButton } from './commands/panel-roles.js';
 import { handleInviteAll, handleSelectInvite } from './commands/sin-vincular.js';
 import { loadConfig } from './config/env.js';
@@ -88,6 +92,14 @@ async function main(): Promise<void> {
       logger.error('No se pudo sembrar la agenda persistente', { error });
     });
 
+  // Limpieza del job automático de skins (eliminado junto con /ofertas-skins);
+  // la tabla scheduled_jobs y sus migraciones existentes se mantienen intactas.
+  await services.database
+    .deleteScheduledJob('skins')
+    .catch((error: unknown) => {
+      logger.error('No se pudo limpiar el job obsoleto de skins', { error });
+    });
+
   const client = new Client({
     intents: [
       GatewayIntentBits.Guilds,
@@ -125,12 +137,13 @@ async function main(): Promise<void> {
         } else if (interaction.customId.startsWith('chan:')) {
           // Setup de canales del bot: chan:new:<key> / chan:pick:<key>
           await handleChannelSetupButton(interaction, context);
-        } else if (interaction.customId.startsWith('org_lol:')) {
-          // Confirmación/cancelación de /organizar-server-lol
-          await handleOrganizarButton(interaction, context);
         } else if (interaction.customId.startsWith('panel_role:')) {
           // Botones del panel de líneas de /panel-roles
           await handlePanelRoleButton(interaction, context);
+        } else if (interaction.customId.startsWith('eventos_')) {
+          // Panel de eventos: toggle/delete/confirmación (el select y el modal
+          // llegan por sus propias ramas más abajo)
+          await handleEventosButton(interaction, context);
         } else if (interaction.customId.startsWith('clash:')) {
           // Botones de los avisos de Clash: clash:voy:<id>, clash:suplente:<id>, clash:paso:<id>
           await handleClashButton(interaction, context);
@@ -162,6 +175,34 @@ async function main(): Promise<void> {
           await handleChannelSetupSelect(interaction, context);
         } catch (error) {
           logger.error('Falló la interacción del menú de canales', {
+            customId: interaction.customId,
+            error,
+          });
+        }
+      }
+      return;
+    }
+    if (interaction.isStringSelectMenu()) {
+      // Menú de eventos de /eventos (eventos_select)
+      if (interaction.customId === 'eventos_select') {
+        try {
+          await handleEventosSelect(interaction, context);
+        } catch (error) {
+          logger.error('Falló la interacción del menú de eventos', {
+            customId: interaction.customId,
+            error,
+          });
+        }
+      }
+      return;
+    }
+    if (interaction.isModalSubmit()) {
+      // Modal de edición de eventos de /eventos (eventos_modal:<key>)
+      if (interaction.customId.startsWith('eventos_modal:')) {
+        try {
+          await handleEventosModal(interaction, context);
+        } catch (error) {
+          logger.error('Falló el modal de edición de eventos', {
             customId: interaction.customId,
             error,
           });

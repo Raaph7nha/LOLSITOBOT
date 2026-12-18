@@ -10,11 +10,9 @@ import type {
   LinkedUser,
   MatchReportRow,
   MatchReportStatus,
-  NewSkinDeal,
   ScheduledJob,
   ScheduledJobSchedule,
   ScheduledJobType,
-  SkinDeal,
   Tournament,
   TournamentMatch,
   TournamentStatus,
@@ -92,8 +90,8 @@ CREATE TABLE IF NOT EXISTS scheduled_jobs (
   updated_at TEXT NOT NULL
 );
 
--- Ofertas/descuentos de skins cargados manualmente (no hay endpoint oficial de
--- Your Shop en la API de Riot; el admin registra las ofertas con /ofertas-skins).
+-- Tabla histórica de ofertas de skins: el comando /ofertas-skins y su job se
+-- eliminaron (refactor /eventos); la tabla se mantiene por compatibilidad.
 CREATE TABLE IF NOT EXISTS skin_deals (
   id INTEGER PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
   champion_name TEXT NOT NULL,
@@ -166,7 +164,7 @@ CREATE TABLE IF NOT EXISTS tournament_matches (
 
 -- Configuración de canales del bot por función (feature_key). Los IDs fijos del
 -- servidor LoL se siembran al arrancar (ON CONFLICT DO NOTHING: los cambios
--- hechos por /config-canal o /organizar-server-lol sobreviven a reinicios).
+-- hechos en la BD sobreviven a reinicios de Render).
 CREATE TABLE IF NOT EXISTS bot_channels (
   feature_key TEXT PRIMARY KEY,
   guild_id TEXT NOT NULL,
@@ -255,18 +253,6 @@ interface ScheduledJobRecord {
   interval_minutes: number | null;
   enabled: number;
   last_run_at: string | null;
-}
-
-interface SkinDealRecord {
-  id: number;
-  champion_name: string;
-  skin_name: string;
-  discount_pct: number;
-  original_price: string | null;
-  discount_price: string | null;
-  expires_at: string | null;
-  created_by: string;
-  created_at: string;
 }
 
 interface ClashEventRecord {
@@ -787,49 +773,43 @@ export class BotDatabase {
     );
   }
 
-  // ── Ofertas de skins (skin_deals) ────────────────────────────────────────
-
-  /** Ofertas vigentes; con `includeExpired` devuelve todas (histórico). */
-  async listSkinDeals(includeExpired = false): Promise<SkinDeal[]> {
-    const nowIso = new Date().toISOString();
-    const sql = includeExpired
-      ? 'SELECT * FROM skin_deals ORDER BY created_at DESC'
-      : 'SELECT * FROM skin_deals WHERE expires_at IS NULL OR expires_at > $1 ORDER BY created_at DESC';
-    const rows = await this.selectRows<SkinDealRecord>(sql, includeExpired ? [] : [nowIso]);
-    return rows.map((row) => this.mapSkinDeal(row));
+  /** Borra un job por completo (lo usa la acción 🗑️ Eliminar de /eventos). */
+  async deleteScheduledJob(jobKey: string): Promise<boolean> {
+    const result = await this.pool.query('DELETE FROM scheduled_jobs WHERE job_key = $1', [
+      jobKey,
+    ]);
+    return (result.rowCount ?? 0) > 0;
   }
 
-  async addSkinDeal(deal: NewSkinDeal): Promise<number> {
-    const rows = await this.selectRows<IdRecord>(
-      `INSERT INTO skin_deals
-         (champion_name, skin_name, discount_pct, original_price, discount_price, expires_at, created_by, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-       RETURNING id`,
+  /** Actualiza canal y horario de un job (modal ✏️ Editar de /eventos). */
+  async updateScheduledJob(
+    jobKey: string,
+    updates: {
+      channelId: string;
+      scheduleKind: ScheduledJobSchedule;
+      dayOfWeek: number | null;
+      hour: number;
+      minute: number;
+      intervalMinutes: number | null;
+    },
+  ): Promise<boolean> {
+    const result = await this.pool.query(
+      `UPDATE scheduled_jobs
+       SET channel_id = $1, schedule_kind = $2, day_of_week = $3, hour = $4, minute = $5,
+           interval_minutes = $6, updated_at = $7
+       WHERE job_key = $8`,
       [
-        deal.championName,
-        deal.skinName,
-        deal.discountPct,
-        deal.originalPrice ?? null,
-        deal.discountPrice ?? null,
-        deal.expiresAt ?? null,
-        deal.createdBy,
+        updates.channelId,
+        updates.scheduleKind,
+        updates.dayOfWeek,
+        updates.hour,
+        updates.minute,
+        updates.intervalMinutes,
         new Date().toISOString(),
+        jobKey,
       ],
     );
-    return firstReturningId(rows);
-  }
-
-  async deleteExpiredSkinDeals(): Promise<number> {
-    const result = await this.pool.query(
-      'DELETE FROM skin_deals WHERE expires_at IS NOT NULL AND expires_at <= $1',
-      [new Date().toISOString()],
-    );
-    return result.rowCount ?? 0;
-  }
-
-  async clearSkinDeals(): Promise<number> {
-    const result = await this.pool.query('DELETE FROM skin_deals');
-    return result.rowCount ?? 0;
+    return (result.rowCount ?? 0) > 0;
   }
 
   // ── Clash (clash_events + clash_signups) ─────────────────────────────────
@@ -1110,20 +1090,6 @@ export class BotDatabase {
       intervalMinutes: row.interval_minutes,
       enabled: row.enabled === 1,
       lastRunAt: row.last_run_at,
-    };
-  }
-
-  private mapSkinDeal(row: SkinDealRecord): SkinDeal {
-    return {
-      id: row.id,
-      championName: row.champion_name,
-      skinName: row.skin_name,
-      discountPct: row.discount_pct,
-      originalPrice: row.original_price,
-      discountPrice: row.discount_price,
-      expiresAt: row.expires_at,
-      createdBy: row.created_by,
-      createdAt: row.created_at,
     };
   }
 
