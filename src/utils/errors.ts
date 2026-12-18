@@ -1,0 +1,101 @@
+import { RiotApiError } from '../services/riot/riotApiError.js';
+
+export class AppError extends Error {
+  readonly userMessage: string;
+
+  constructor(userMessage: string, options?: { cause?: unknown }) {
+    super(userMessage, options);
+    this.name = new.target.name;
+    this.userMessage = userMessage;
+  }
+}
+
+export class UserInputError extends AppError {}
+
+export class InvalidRiotIdError extends AppError {
+  constructor() {
+    super(
+      'El Riot ID debe tener el formato `Nombre#TAG` (por ejemplo, `Faker#KR1` o `KtadorDKalista#x ZOE`). El nombre debe tener entre 1 y 16 caracteres y el TAG entre 3 y 5 letras, números o espacios.',
+    );
+  }
+}
+
+export class RiotAccountNotFoundError extends AppError {
+  constructor() {
+    super('Riot no encontró esa cuenta. Revisa mayúsculas, espacios y el TAG (formato `Nombre#TAG`).');
+  }
+}
+
+export class AccountAlreadyLinkedError extends AppError {
+  constructor() {
+    super(
+      'Esa cuenta de Riot ya está vinculada a otro miembro del servidor. Si cambió de dueño, primero hay que quitar el vínculo anterior de la base de datos.',
+    );
+  }
+}
+
+export class NotLinkedError extends AppError {
+  constructor(discordId: string) {
+    super(
+      `<@${discordId}> no tiene una cuenta de Riot vinculada. Debe usar \`/vincular Nombre#TAG\` primero.`,
+    );
+  }
+}
+
+export class DifferentUsersRequiredError extends AppError {
+  constructor() {
+    super('Elige a dos amigos distintos para calcular el winrate en dúo.');
+  }
+}
+
+export class ChampionNotFoundError extends AppError {}
+export class BuildUnavailableError extends AppError {}
+
+export class LaneDetectionError extends AppError {
+  constructor(
+    message = 'No pude detectar la línea habitual de ese campeón. Indícala con el argumento `linea`.',
+    options?: { cause?: unknown },
+  ) {
+    super(message, options);
+  }
+}
+
+export class ProviderUnavailableError extends AppError {
+  constructor(
+    message = 'No pude consultar la fuente de builds en este momento. Inténtalo de nuevo en unos minutos.',
+    options?: { cause?: unknown },
+  ) {
+    super(message, options);
+  }
+}
+
+export function toUserMessage(error: unknown): string {
+  if (error instanceof AppError) return error.userMessage;
+
+  if (error instanceof RiotApiError) {
+    if (error.kind === 'network') {
+      return 'No pude conectar con Riot. Revisa la conexión e inténtalo de nuevo.';
+    }
+    if (error.kind === 'invalid_response') {
+      return 'Riot devolvió una respuesta inesperada. Inténtalo de nuevo en unos minutos.';
+    }
+    if (error.status === 400) {
+      return 'Riot rechazó la consulta (400). Revisa los datos introducidos.';
+    }
+    if (error.status === 401 || error.status === 403) {
+      return 'Riot rechazó la API Key (401/403). Revisa `RIOT_API_KEY` y comprueba que siga vigente.';
+    }
+    if (error.status === 404) {
+      return 'Riot no encontró esos datos. Verifica el Riot ID o vuelve a intentarlo.';
+    }
+    if (error.status === 429) {
+      return 'Riot sigue limitando las consultas (429) incluso después de esperar. Prueba de nuevo en unos instantes.';
+    }
+    if (error.status !== null && error.status >= 500) {
+      return 'Riot está teniendo problemas temporales. Inténtalo de nuevo en unos minutos.';
+    }
+    return 'Ocurrió un error consultando la API de Riot.';
+  }
+
+  return 'Ocurrió un error inesperado. Revisa los logs del bot para más detalles.';
+}

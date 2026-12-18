@@ -1,0 +1,57 @@
+import type { AppConfig } from '../config/env.js';
+import { BotDatabase } from '../db/database.js';
+import { ActiveGameService } from './activeGameService.js';
+import { AccountService } from './accountService.js';
+import { BuildService } from './buildService.js';
+import { CacheService } from './cacheService.js';
+import { DdragonService } from './ddragonService.js';
+import { DuoService } from './duoService.js';
+import { LeaderboardService } from './leaderboardService.js';
+import { OpggMcpClient } from './opgg/opggMcpClient.js';
+import { ProfileService } from './profileService.js';
+import { RiotClient } from './riot/riotClient.js';
+import { RiotService } from './riot/riotService.js';
+
+export interface AppServices {
+  config: AppConfig;
+  database: BotDatabase;
+  cache: CacheService;
+  riot: RiotService;
+  ddragon: DdragonService;
+  accounts: AccountService;
+  profiles: ProfileService;
+  duos: DuoService;
+  leaderboards: LeaderboardService;
+  builds: BuildService;
+  activeGames: ActiveGameService;
+}
+
+/** Construye una única vez las dependencias compartidas por comandos y workers. */
+export function createAppServices(config: AppConfig): AppServices {
+  const database = new BotDatabase(config.databaseUrl);
+  const cache = new CacheService(database);
+  const riotClient = new RiotClient({
+    apiKey: config.riotApiKey,
+    platform: config.riotPlatform,
+    region: config.riotRegion,
+    minRequestIntervalMs: config.riotMinRequestIntervalMs,
+    maxRetries: config.riotMaxRetries,
+  });
+  const riot = new RiotService(riotClient, cache, config.riotPlatform, config.riotRegion);
+  const ddragon = new DdragonService(cache, config.lolLocale);
+  const opgg = new OpggMcpClient({ endpoint: config.opggMcpUrl });
+
+  return {
+    config,
+    database,
+    cache,
+    riot,
+    ddragon,
+    accounts: new AccountService(database, riot, config.matchHistoryCount),
+    profiles: new ProfileService(riot),
+    duos: new DuoService(riot),
+    leaderboards: new LeaderboardService(database, riot),
+    builds: new BuildService(cache, ddragon, opgg, config.lolLocale),
+    activeGames: new ActiveGameService(database, riot),
+  };
+}

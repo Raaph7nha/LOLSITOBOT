@@ -1,0 +1,101 @@
+import type { LeagueRole, RankedQueueKey } from '../types/app.js';
+import type { RankedQueueType } from '../types/riot.js';
+
+export const QUEUE_IDS = {
+  RANKED_SOLO: 420,
+  RANKED_FLEX: 440,
+} as const;
+
+export const RANKED_QUEUES = [
+  { key: 'solo', type: 'RANKED_SOLO_5x5', label: 'Solo/Dúo' },
+  { key: 'flex', type: 'RANKED_FLEX_SR', label: 'Flex 5v5' },
+] as const satisfies ReadonlyArray<{
+  key: RankedQueueKey;
+  type: RankedQueueType;
+  label: string;
+}>;
+
+export const ROLE_KEYS: readonly LeagueRole[] = ['top', 'jungle', 'mid', 'adc', 'support'];
+
+export const ROLE_LABELS: Record<LeagueRole, string> = {
+  top: 'Top',
+  jungle: 'Jungla',
+  mid: 'Mid',
+  adc: 'ADC',
+  support: 'Soporte',
+};
+
+export const QUEUE_LABELS: Record<number, string> = {
+  400: 'Normal (draft)',
+  420: 'Solo/Dúo',
+  430: 'Normal (ciegas)',
+  440: 'Flex 5v5',
+  450: 'ARAM',
+  490: 'Quickplay',
+  700: 'Clash',
+  720: 'ARAM: al azar',
+  900: 'URF',
+  1700: 'Arena',
+  1710: 'Arena',
+};
+
+export const RANKED_QUEUE_IDS: readonly number[] = [QUEUE_IDS.RANKED_SOLO, QUEUE_IDS.RANKED_FLEX];
+
+export const TIER_ORDER: readonly string[] = [
+  'IRON',
+  'BRONZE',
+  'SILVER',
+  'GOLD',
+  'PLATINUM',
+  'EMERALD',
+  'DIAMOND',
+  'MASTER',
+  'GRANDMASTER',
+  'CHALLENGER',
+];
+
+export const APEX_TIERS: readonly string[] = ['MASTER', 'GRANDMASTER', 'CHALLENGER'];
+
+export const DIVISIONS: readonly string[] = ['I', 'II', 'III', 'IV'];
+
+export const TIER_LABELS_ES: Record<string, string> = {
+  IRON: 'Hierro',
+  BRONZE: 'Bronce',
+  SILVER: 'Plata',
+  GOLD: 'Oro',
+  PLATINUM: 'Platino',
+  EMERALD: 'Esmeralda',
+  DIAMOND: 'Diamante',
+  MASTER: 'Maestro',
+  GRANDMASTER: 'Gran Maestro',
+  CHALLENGER: 'Retador',
+};
+
+export const COLORS = {
+  brand: 0x5865f2,
+  win: 0x2ecc71,
+  loss: 0xe74c3c,
+  tilt: 0xe67e22,
+  gold: 0xf1c40f,
+  info: 0x3498db,
+  neutral: 0x95a5a6,
+  purple: 0x9b59b6,
+} as const;
+
+/** Las partidas clasificatorias de menos de 5 minutos se tratan como remake. */
+export const MIN_RANKED_GAME_SECONDS = 300;
+
+export const CACHE_TTL = {
+  accountSeconds: 24 * 60 * 60,
+  summonerSeconds: 5 * 60,
+  leagueSeconds: 2 * 60,
+  masterySeconds: 10 * 60,
+  matchIdsSeconds: 30,
+  matchDetailsSeconds: 30 * 24 * 60 * 60,
+  ddragonVersionsSeconds: 60 * 60,
+  ddragonStaticSeconds: 24 * 60 * 60,
+  buildSeconds: 6 * 60 * 60,
+  laneMetaSeconds: 12 * 60 * 60,
+} as const;
+
+export const OPGG_CLIENT_APP = 'lol-friends-bot/1.0.0';

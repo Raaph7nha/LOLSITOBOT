@@ -1,0 +1,116 @@
+import dotenv from 'dotenv';
+import { z } from 'zod';
+import type { LogLevel } from '../utils/logger.js';
+
+dotenv.config({ quiet: true });
+
+export const RIOT_PLATFORMS = [
+  'br1',
+  'eun1',
+  'euw1',
+  'jp1',
+  'kr',
+  'la1',
+  'la2',
+  'na1',
+  'oc1',
+  'ph2',
+  'sg2',
+  'th2',
+  'tr1',
+  'tw2',
+  'vn2',
+] as const;
+
+export const RIOT_REGIONS = ['americas', 'asia', 'europe', 'sea'] as const;
+
+export type RiotPlatform = (typeof RIOT_PLATFORMS)[number];
+export type RiotRegion = (typeof RIOT_REGIONS)[number];
+
+const snowflake = z
+  .string()
+  .trim()
+  .regex(/^\d{17,20}$/, 'debe ser un ID numérico de Discord (snowflake)');
+
+const envSchema = z.object({
+  DISCORD_TOKEN: z.string().trim().min(1, 'falta el token del bot'),
+  DISCORD_CLIENT_ID: snowflake,
+  DISCORD_GUILD_ID: snowflake,
+  DISCORD_CHANNEL_ID: snowflake,
+  VERIFIED_ROLE_ID: snowflake.optional(),
+  WELCOME_CHANNEL_ID: snowflake.optional(),
+  RIOT_API_KEY: z.string().trim().min(1, 'falta la API Key de Riot'),
+  RIOT_PLATFORM: z.enum(RIOT_PLATFORMS).default('la1'),
+  RIOT_REGION: z.enum(RIOT_REGIONS).default('americas'),
+  DATABASE_URL: z.string().trim().min(1, 'falta DATABASE_URL (cadena de conexión de PostgreSQL)'),
+  POLL_INTERVAL_MS: z.coerce.number().int().min(30_000).max(86_400_000).default(180_000),
+  MATCH_HISTORY_COUNT: z.coerce.number().int().min(1).max(100).default(10),
+  RIOT_MIN_REQUEST_INTERVAL_MS: z.coerce.number().int().min(0).max(5_000).default(60),
+  RIOT_MAX_RETRIES: z.coerce.number().int().min(0).max(8).default(4),
+  LOL_LOCALE: z
+    .string()
+    .trim()
+    .regex(/^[a-z]{2,3}_[A-Z]{2}$/, 'usa un locale como es_ES o en_US')
+    .default('es_ES'),
+  OPGG_MCP_URL: z.string().trim().url('debe ser una URL válida').default('https://mcp-api.op.gg/mcp'),
+  LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
+});
+
+export interface AppConfig {
+  discordToken: string;
+  discordClientId: string;
+  discordGuildId: string;
+  discordChannelId: string;
+  verifiedRoleId: string | null;
+  welcomeChannelId: string;
+  riotApiKey: string;
+  riotPlatform: RiotPlatform;
+  riotRegion: RiotRegion;
+  databaseUrl: string;
+  pollIntervalMs: number;
+  matchHistoryCount: number;
+  riotMinRequestIntervalMs: number;
+  riotMaxRetries: number;
+  lolLocale: string;
+  opggMcpUrl: string;
+  logLevel: LogLevel;
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
+  // Variables opcionales vacías (comunes en archivos .env) se tratan como no definidas.
+  const normalized: NodeJS.ProcessEnv = { ...env };
+  for (const key of ['VERIFIED_ROLE_ID', 'WELCOME_CHANNEL_ID'] as const) {
+    const value = normalized[key];
+    if (value !== undefined && value.trim().length === 0) {
+      delete normalized[key];
+    }
+  }
+  const parsed = envSchema.safeParse(normalized);
+  if (!parsed.success) {
+    const details = parsed.error.issues
+      .map((issue) => `${issue.path.join('.') || '(env)'}: ${issue.message}`)
+      .join('; ');
+    throw new Error(`Configuración inválida. Revisa tu archivo .env → ${details}`);
+  }
+
+  const value = parsed.data;
+  return {
+    discordToken: value.DISCORD_TOKEN,
+    discordClientId: value.DISCORD_CLIENT_ID,
+    discordGuildId: value.DISCORD_GUILD_ID,
+    discordChannelId: value.DISCORD_CHANNEL_ID,
+    verifiedRoleId: value.VERIFIED_ROLE_ID ?? null,
+    welcomeChannelId: value.WELCOME_CHANNEL_ID ?? value.DISCORD_CHANNEL_ID,
+    riotApiKey: value.RIOT_API_KEY,
+    riotPlatform: value.RIOT_PLATFORM,
+    riotRegion: value.RIOT_REGION,
+    databaseUrl: value.DATABASE_URL,
+    pollIntervalMs: value.POLL_INTERVAL_MS,
+    matchHistoryCount: value.MATCH_HISTORY_COUNT,
+    riotMinRequestIntervalMs: value.RIOT_MIN_REQUEST_INTERVAL_MS,
+    riotMaxRetries: value.RIOT_MAX_RETRIES,
+    lolLocale: value.LOL_LOCALE,
+    opggMcpUrl: value.OPGG_MCP_URL,
+    logLevel: value.LOG_LEVEL,
+  };
+}

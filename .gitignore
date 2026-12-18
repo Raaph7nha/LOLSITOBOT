@@ -1,0 +1,22 @@
+node_modules/
+dist/
+.env
+.env.*.local
+
+# Bases de datos / artefactos SQLite locales (nunca subir)
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.sqlite-journal
+*.db-wal
+*.db-shm
+
+data/
+logs/
+coverage/
+.tools/
+*.log
+*.tsbuildinfo
+.DS_Store
+Thumbs.db

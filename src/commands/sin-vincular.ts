@@ -1,0 +1,98 @@
+import {
+  EmbedBuilder,
+  MessageFlags,
+  PermissionFlagsBits,
+  SlashCommandBuilder,
+  type ChatInputCommandInteraction,
+} from 'discord.js';
+import { COLORS } from '../config/constants.js';
+import type { BotContext, SlashCommand } from '../types/bot.js';
+import { escapeMarkdown } from '../utils/text.js';
+
+/** Límite seguro por embed (el de Discord es 4096 caracteres). */
+const MAX_DESCRIPTION_CHARS = 3_500;
+
+export const data = new SlashCommandBuilder()
+  .setName('sin-vincular')
+  .setDescription('Lista a los miembros humanos sin cuenta de Riot vinculada (solo administradores)')
+  .setDefaultMemberPermissions(PermissionFlagsBits.Administrator);
+
+export async function execute(
+  interaction: ChatInputCommandInteraction,
+  context: BotContext,
+): Promise<void> {
+  const guild = interaction.guild;
+  if (!guild) {
+    await interaction.reply({
+      content: 'Este comando solo puede usarse dentro de un servidor.',
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+  if (!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
+    await interaction.reply({
+      content: 'Este comando es exclusivo de administradores.',
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+  const members = await guild.members.fetch();
+  const humans = members.filter((member) => !member.user.bot);
+  const linkedUsers = await context.database.listLinkedUsers();
+  const linkedDiscordIds = new Set(linkedUsers.map((user) => user.discordId));
+  const unlinked = humans.filter((member) => !linkedDiscordIds.has(member.id));
+
+  if (unlinked.size === 0) {
+    await interaction.editReply({
+      content: '✅ Todos los miembros humanos del servidor ya tienen su cuenta de Riot vinculada.',
+    });
+    return;
+  }
+
+  const summary = new EmbedBuilder()
+    .setColor(COLORS.tilt)
+    .setTitle('🔗 Miembros sin vincular')
+    .setDescription(
+      [
+        `Hay **${unlinked.size}** ${unlinked.size === 1 ? 'miembro' : 'miembros'} sin cuenta de Riot registrada en la base de datos.`,
+        '',
+        'Recuérdaselo: deben usar `/vincular Nombre#TAG` para desbloquear el resto del servidor.',
+      ].join('\n'),
+    )
+    .setFooter({
+      text: `Miembros humanos revisados: ${humans.size} · Base de datos: SQLite`,
+    })
+    .setTimestamp(new Date());
+
+  await interaction.editReply({ embeds: [summary] });
+
+  const lines = [...unlinked.values()].map(
+    (member) => `• <@${member.id}> · \`${escapeMarkdown(member.displayName)}\``,
+  );
+  for (const chunk of chunkLines(lines)) {
+    await interaction.followUp({
+      embeds: [new EmbedBuilder().setColor(COLORS.neutral).setDescription(chunk)],
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+}
+
+/** agrupa líneas en trozos que caben en la descripción de un embed */
+function chunkLines(lines: readonly string[]): string[] {
+  const chunks: string[] = [];
+  let current = '';
+  for (const line of lines) {
+    if (current.length > 0 && current.length + line.length + 1 > MAX_DESCRIPTION_CHARS) {
+      chunks.push(current);
+      current = '';
+    }
+    current += current.length > 0 ? `\n${line}` : line;
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+export const command: SlashCommand = { data, execute };
