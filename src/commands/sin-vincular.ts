@@ -75,9 +75,33 @@ export async function execute(
     return;
   }
 
-  const { humans, unlinked } = await fetchUnlinked(guild, context);
+  let snapshot: UnlinkedSnapshot;
+  try {
+    snapshot = await fetchUnlinked(guild, context);
+  } catch (error) {
+    // BD caída o lista de miembros no disponible: NUNCA responder con el falso
+    // «todos vinculados»; informar del error para que el admin reintente.
+    logger.error('Falló la consulta de miembros/vinculados en /sin-vincular', {
+      guildId: guild.id,
+      error,
+    });
+    await interaction.editReply({
+      content:
+        '❌ No pude consultar la base de datos o la lista de miembros. Inténtalo de nuevo en unos instantes.',
+    });
+    return;
+  }
+
+  const { humans, unlinked, cacheComplete, memberCount, cacheSize } = snapshot;
 
   if (unlinked.size === 0) {
+    if (!cacheComplete) {
+      // Caché parcial: puede haber miembros sin vincular que aún no están en caché.
+      await interaction.editReply({
+        content: `⚠️ No puedo confirmar que todos estén vinculados: la caché de miembros está incompleta (${cacheSize}/${memberCount} miembros conocidos). Espera a que el bot lleve más tiempo encendido o usa la opción \`usuario\` para revisar a alguien en concreto.`,
+      });
+      return;
+    }
     await interaction.editReply({
       content: '✅ Todos los miembros humanos del servidor ya tienen su cuenta de Riot vinculada.',
     });
@@ -165,9 +189,7 @@ async function inviteUnlinked(
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   try {
-    const linkedDiscordIds = new Set(
-      (await context.database.listLinkedUsers()).map((linked) => linked.discordId),
-    );
+    const linkedDiscordIds = await fetchLinkedIdSet(context);
 
     let targets: GuildMember[] = [];
     const skipped: string[] = [];
@@ -177,15 +199,21 @@ async function inviteUnlinked(
       // y, solo si el miembro no está cacheado, un fetch puntual de ese userId.
       for (const id of selectedIds) {
         const member = await resolveMember(guild, id);
-        if (!member || member.user.bot || linkedDiscordIds.has(member.id)) {
+        if (!member || member.user.bot || linkedDiscordIds.has(member.id.trim())) {
           skipped.push(`<@${id}>`);
           continue;
         }
         targets.push(member);
       }
     } else {
-      const { unlinked } = await fetchUnlinked(guild, context);
-      targets = [...unlinked.values()];
+      const snapshot = await fetchUnlinked(guild, context);
+      if (snapshot.unlinked.size === 0 && !snapshot.cacheComplete) {
+        await interaction.editReply({
+          content: `⚠️ La caché de miembros está incompleta (${snapshot.cacheSize}/${snapshot.memberCount}); no puedo garantizar que no haya miembros sin vincular.`,
+        });
+        return;
+      }
+      targets = [...snapshot.unlinked.values()];
     }
 
     if (targets.length === 0) {
@@ -305,10 +333,8 @@ async function inviteSingleUser(
     return;
   }
 
-  const linkedDiscordIds = new Set(
-    (await context.database.listLinkedUsers()).map((linked) => linked.discordId),
-  );
-  if (linkedDiscordIds.has(member.id)) {
+  const linkedDiscordIds = await fetchLinkedIdSet(context);
+  if (linkedDiscordIds.has(member.id.trim())) {
     await interaction.editReply({
       content: `ℹ️ **${escapeMarkdown(member.displayName)}** ya tiene su cuenta de Riot vinculada.`,
     });
@@ -327,16 +353,40 @@ async function inviteSingleUser(
   }
 }
 
+interface UnlinkedSnapshot {
+  humans: MemberCollection;
+  unlinked: MemberCollection;
+  /** Total de miembros del guild (incluye bots), según Discord. */
+  memberCount: number;
+  /** Miembros effectively disponibles (caché, o fetch completo si la caché era vacía). */
+  cacheSize: number;
+  /** Tamaño real de `guild.members.cache` en el momento del análisis. */
+  guildCacheSize: number;
+  /** true si la lista analizada cubre a todos los miembros del guild. */
+  cacheComplete: boolean;
+  linkedCount: number;
+}
+
+/** IDs de Discord vinculados, normalizados (`String(id).trim()`) para el cruce. */
+async function fetchLinkedIdSet(context: BotContext): Promise<Set<string>> {
+  const linkedUsers = await context.database.listLinkedUsers();
+  return new Set(linkedUsers.map((user) => String(user.discordId).trim()));
+}
+
 /**
  * Fuente principal: la caché local de miembros. El fetch masivo sin filtros
  * (`guild.members.fetch()`) solicita la lista completa por el gateway y puede
  * disparar rate limits (opcode 8) en servidores grandes; solo se hace una
  * consulta completa cuando la caché está prácticamente vacía.
+ *
+ * Lanza si la consulta a PostgreSQL/Neon falla: el llamador debe responder con
+ * un error, nunca con el falso «todos vinculados» sobre una lista incompleta.
  */
 async function fetchUnlinked(
   guild: Guild,
   context: BotContext,
-): Promise<{ humans: MemberCollection; unlinked: MemberCollection }> {
+): Promise<UnlinkedSnapshot> {
+  const memberCount = guild.memberCount;
   let members: MemberCollection = guild.members.cache;
   if (members.size <= 1) {
     try {
@@ -348,11 +398,38 @@ async function fetchUnlinked(
       });
     }
   }
+  const guildCacheSize = guild.members.cache.size;
+  const cacheComplete = members.size >= memberCount;
+
   const humans = members.filter((member) => !member.user.bot);
   const linkedUsers = await context.database.listLinkedUsers();
-  const linkedDiscordIds = new Set(linkedUsers.map((user) => user.discordId));
-  const unlinked = humans.filter((member) => !linkedDiscordIds.has(member.id));
-  return { humans, unlinked };
+  const linkedDiscordIds = new Set(
+    linkedUsers.map((user) => String(user.discordId).trim()),
+  );
+  const unlinked = humans.filter((member) => !linkedDiscordIds.has(member.id.trim()));
+
+  // Si la lista analizada no cubre al guild entero, el conteo de pendientes es
+  // acotado: registrar los números reales antes de decidir cualquier respuesta.
+  if (guildCacheSize < memberCount) {
+    logger.warn('Caché de miembros incompleta en /sin-vincular; el resultado puede ser parcial', {
+      guildId: guild.id,
+      memberCount,
+      cacheSize: guildCacheSize,
+      analyzedSize: members.size,
+      linkedCount: linkedUsers.length,
+      pendingCount: unlinked.size,
+    });
+  }
+
+  return {
+    humans,
+    unlinked,
+    memberCount,
+    cacheSize: members.size,
+    guildCacheSize,
+    cacheComplete,
+    linkedCount: linkedUsers.length,
+  };
 }
 
 /**
