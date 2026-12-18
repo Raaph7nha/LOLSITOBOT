@@ -63,7 +63,7 @@ export async function execute(
       ].join('\n'),
     )
     .setFooter({
-      text: `Miembros humanos revisados: ${humans.size} · Base de datos: SQLite`,
+      text: `Miembros humanos revisados: ${humans.size} · Base de datos: PostgreSQL`,
     })
     .setTimestamp(new Date());
 
