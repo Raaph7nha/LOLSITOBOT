@@ -31,7 +31,11 @@ import {
   sendLinkConfirmationDm,
 } from './services/linkNotificationService.js';
 import { syncUserRolesAsync } from './services/roleSyncService.js';
-import { StackRoomService, handleStackRoomSelect } from './services/stackRoomService.js';
+import {
+  StackRoomService,
+  handleStackRoomClose,
+  handleStackRoomSelect,
+} from './services/stackRoomService.js';
 import { handleStacksButton } from './services/stackService.js';
 import { TeamLobbyService } from './services/teamLobbyService.js';
 import { registerGuildCommands } from './scripts/registerGuildCommands.js';
@@ -288,6 +292,9 @@ async function main(): Promise<void> {
         } else if (interaction.customId.startsWith('stacks_')) {
           // /stacks: solicitud de cupo y aprobación (stacks_join/accept/reject).
           await handleStacksButton(interaction, context);
+        } else if (interaction.customId.startsWith('stackroom_')) {
+          // Panel de salas privadas (Cerrar sala, etc.)
+          await handleStackRoomClose(interaction, context);
         } else if (interaction.customId === 'sinvin_invite_all') {
           await handleInviteAll(interaction, context);
         }

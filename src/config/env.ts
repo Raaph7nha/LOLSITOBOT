@@ -44,6 +44,8 @@ const envSchema = z.object({
   MATCH_REPORTS_CHANNEL_ID: snowflake.optional(),
   EVENTS_HUB_CHANNEL_ID: snowflake.optional(),
   WEEKLY_REPORT_CHANNEL_ID: snowflake.optional(),
+  VOICE_CREATOR_CHANNEL_ID: snowflake.optional(),
+  CHAT_CHANNEL_ID: snowflake.optional(),
   RIOT_API_KEY: z.string().trim().min(1, 'falta la API Key de Riot'),
   RIOT_PLATFORM: z.enum(RIOT_PLATFORMS).default('la1'),
   RIOT_REGION: z.enum(RIOT_REGIONS).default('americas'),
@@ -76,6 +78,10 @@ export interface AppConfig {
   eventsHubChannelId: string;
   /** Canal fijo de reportes semanales; override opcional por env. */
   weeklyReportChannelId: string;
+  /** Canal disparador fijo de creación de salas; override opcional por env. */
+  voiceCreatorChannelId: string;
+  /** Canal #chat-ligoleyen (anuncios de stacks); null = búsqueda por nombre. */
+  chatChannelId: string | null;
   riotApiKey: string;
   riotPlatform: RiotPlatform;
   riotRegion: RiotRegion;
@@ -100,6 +106,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     'MATCH_REPORTS_CHANNEL_ID',
     'EVENTS_HUB_CHANNEL_ID',
     'WEEKLY_REPORT_CHANNEL_ID',
+    'VOICE_CREATOR_CHANNEL_ID',
+    'CHAT_CHANNEL_ID',
   ] as const) {
     const value = normalized[key];
     if (value !== undefined && value.trim().length === 0) {
@@ -127,6 +135,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     matchReportsChannelId: value.MATCH_REPORTS_CHANNEL_ID ?? value.DISCORD_CHANNEL_ID,
     eventsHubChannelId: value.EVENTS_HUB_CHANNEL_ID ?? '1557904479213461615',
     weeklyReportChannelId: value.WEEKLY_REPORT_CHANNEL_ID ?? '1557880079407906909',
+    voiceCreatorChannelId: value.VOICE_CREATOR_CHANNEL_ID ?? '1557891661445603428',
+    chatChannelId: value.CHAT_CHANNEL_ID ?? null,
     riotApiKey: value.RIOT_API_KEY,
     riotPlatform: value.RIOT_PLATFORM,
     riotRegion: value.RIOT_REGION,

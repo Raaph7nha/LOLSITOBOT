@@ -1,31 +1,44 @@
 import {
   ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
   ChannelType,
   EmbedBuilder,
   MessageFlags,
   PermissionFlagsBits,
   StringSelectMenuBuilder,
+  type ButtonInteraction,
   type Guild,
   type GuildMember,
+  type MessageActionRowComponentBuilder,
   type StringSelectMenuInteraction,
+  type TextChannel,
   type VoiceState,
 } from 'discord.js';
 import { COLORS, FIXED_LOL_CHANNEL_IDS } from '../config/constants.js';
 import type { BotContext } from '../types/bot.js';
 import type { StackRoom, StackRoomMode } from '../types/app.js';
+import { getDiscordErrorCode } from './discordEventService.js';
 import { truncate } from '../utils/format.js';
 import { logger } from '../utils/logger.js';
 
 /**
- * Salas de voz privadas por solicitud (flujo `CREAR`): cuando un humano entra
- * a `CREAR`, se crea una sala temporal en la categoría fija de LoL, visible
- * pero bloqueada (`@everyone` sin Connect). El líder configura el stack con
- * un panel interactivo (DM; fallback al canal de comandos mencionándolo) y la
- * sala aparece en `/stacks` con 🔒: los demás piden unirse y el líder aprueba
- * con ✅/❌ (flujo de `stackService`, que otorga Connect y notifica el canal).
+ * Salas de voz privadas por solicitud (flujo del canal disparador fijo
+ * `1557891661445603428`, override opcional por `VOICE_CREATOR_CHANNEL_ID`):
+ * cuando un humano entra al canal disparador, se crea una sala temporal en la
+ * categoría fija de LoL, visible pero bloqueada (`@everyone` sin Connect).
  *
- * Lifecycle: las salas vacías ≥ 30 s se borran con su sweeper propio (fila en
- * `stack_rooms` + canal), con el mismo patrón que los canales de `/buscar-team`.
+ * El líder configura el stack con un panel interactivo (DM; fallback al canal
+ * de comandos mencionándolo). En #chat-ligoleyen se publica una tarjeta del
+ * grupo activo (líder, modo, integrantes, cupos) con el botón `🙋 Pedir unirme`
+ * (customId `stacks_join:voice:<channelId>`, enrutado por el handler global de
+ * stacks): el líder aprueba con ✅/❌ y el solicitante recibe Connect + el
+ * enlace de la sala.
+ *
+ * Lifecycle: al vaciarse la sala (temporizador de 30 s o botón 🚪 Cerrar sala,
+ * respaldado por el sweeper) se eliminan el canal de voz (tolerando
+ * 10003/50013), el mensaje de anuncio (tolerando 10008) y el registro activo
+ * en `stack_rooms`.
  */
 
 /** Categoría fija de voz de LoL donde se crean las salas privadas. */
@@ -47,6 +60,9 @@ const DEFAULT_STACK_ROOM_MAX_SLOTS = 2;
 /** Valores de cupos válidos del panel (1-4). */
 const STACK_ROOM_SLOT_VALUES: readonly string[] = ['1', '2', '3', '4'];
 
+/** Pista de nombre del canal donde se publica la tarjeta del grupo. */
+const CHAT_CHANNEL_NAME_HINT = 'chat-ligoleyen';
+
 export class StackRoomService {
   /**
    * Registro en memoria de salas privadas conocidas. Se recarga en cada
@@ -54,30 +70,33 @@ export class StackRoomService {
    * conteo: `empty_since` persiste en Neon.
    */
   private readonly stackRoomChannelIds = new Set<string>();
+  /** channelId -> conteo de humanos publicado en el último anuncio. */
+  private readonly announcedMemberCounts = new Map<string, number>();
   private sweeperTimer: NodeJS.Timeout | null = null;
   private sweeping = false;
 
   constructor(private readonly options: { context: BotContext }) {}
 
-  /** voiceStateUpdate: entrada a `CREAR` -> sala nueva + conteo de vacíos. */
+  /** voiceStateUpdate: canal disparador -> sala nueva + conteo/anuncio. */
   async handleVoiceStateUpdate(oldState: VoiceState, newState: VoiceState): Promise<void> {
     const member = newState.member;
     if (!member || member.user.bot) return;
 
     const newChannel = newState.channel;
 
-    // 1) Humano entrando a `CREAR` (y no moviéndose dentro del mismo canal):
-    //    crea la sala privada y lo mueve.
+    // 1) Humano entrando al canal disparador fijo (y no moviéndose dentro del
+    //    mismo canal): crea la sala temporal y lo mueve.
+    const creatorChannelId = this.options.context.config.voiceCreatorChannelId;
     if (
       newChannel &&
       newChannel.type === ChannelType.GuildVoice &&
-      newChannel.name.trim().toLowerCase() === 'crear' &&
+      newChannel.id === creatorChannelId &&
       oldState?.channel?.id !== newChannel.id
     ) {
       await this.createPrivateStackRoom(newChannel.guild, member);
     }
 
-    // 2) Conteo de vacíos de salas ya conocidas (marca/limpia `empty_since`).
+    // 2) Conteo de vacíos + anuncio de salas ya conocidas.
     const oldChannel = oldState?.channel ?? null;
     const affected = new Set<string>();
     if (newChannel && this.stackRoomChannelIds.has(newChannel.id)) affected.add(newChannel.id);
@@ -96,6 +115,13 @@ export class StackRoomService {
           channelId,
           error,
         });
+      }
+
+      // Si cambió el conteo de humanos, se actualiza el anuncio del chat.
+      const humanCount = [...channel.members.values()].filter((m) => !m.user.bot).length;
+      if (humanCount > 0 && this.announcedMemberCounts.get(channelId) !== humanCount) {
+        this.announcedMemberCounts.set(channelId, humanCount);
+        void refreshStackAnnouncementById(this.options.context, channelId);
       }
     }
   }
@@ -121,7 +147,8 @@ export class StackRoomService {
   /**
    * Crea la sala privada en la categoría fija: `@everyone` ve pero no puede
    * conectarse, el creador puede ver/conectarse (la gestiona el bot) y el bot
-   * tiene control total. Guarda el stack en `stack_rooms` y envía el panel.
+   * tiene control total. Guarda el stack en `stack_rooms`, envía el panel de
+   * configuración y publica la tarjeta del grupo en #chat-ligoleyen.
    */
   private async createPrivateStackRoom(guild: Guild, member: GuildMember): Promise<void> {
     try {
@@ -131,7 +158,7 @@ export class StackRoomService {
         type: ChannelType.GuildVoice,
         parent: STACK_VOICE_CATEGORY_ID,
         permissionOverwrites: [
-          // @everyone: ve la sala pero no puede conectarse (solicitud vía /stacks).
+          // @everyone: ve la sala pero no puede conectarse (solicitud vía anuncio).
           {
             id: guild.roles.everyone.id,
             allow: [PermissionFlagsBits.ViewChannel],
@@ -181,6 +208,11 @@ export class StackRoomService {
       });
 
       await this.sendStackRoomPanel(member, voice.id);
+      await publishStackAnnouncement(this.options.context, guild, voice.id);
+
+      // Semilla del conteo publicado (el creador ya está dentro).
+      const humanCount = [...voice.members.values()].filter((m) => !m.user.bot).length;
+      this.announcedMemberCounts.set(voice.id, humanCount);
     } catch (error) {
       logger.warn('No se pudo crear la sala privada de stack', {
         guildId: guild.id,
@@ -245,8 +277,8 @@ export class StackRoomService {
 
   /**
    * Barrido: recarga el registro en memoria (los reinicios de Render no pierden
-   * el conteo; `empty_since` persiste en Neon) y borra las salas vacías ≥ 30 s
-   * (canal + fila). Si el canal fue borrado a mano, solo se limpia la fila.
+   * el conteo; `empty_since` persiste en Neon) y cierra las salas vacías ≥ 30 s
+   * (canal + anuncio + fila). Si el canal fue borrado a mano, también se limpia.
    */
   private async sweepStackRooms(): Promise<void> {
     if (this.sweeping) return;
@@ -273,42 +305,26 @@ export class StackRoomService {
             (guild.channels.cache.get(room.channelId) ??
               (await guild.channels.fetch(room.channelId).catch(() => null)));
 
-          if (!channel || channel.type !== ChannelType.GuildVoice) {
-            // Canal ya no existe (o no es de voz): se limpia solo la fila.
-            await db.deleteStackRoom(room.channelId);
-            this.stackRoomChannelIds.delete(room.channelId);
-            continue;
-          }
-          if (channel.members.size > 0) {
+          if (channel && channel.type === ChannelType.GuildVoice && channel.members.size > 0) {
             // Volvió a entrar alguien: se reinicia el contador.
             await db.clearStackRoomEmpty(room.channelId).catch(() => undefined);
             continue;
           }
 
-          try {
-            await channel.delete('LOLSITO: sala privada de stack vacía 30 s');
-          } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            const tolerable =
-              /Unknown (Channel|Guild)/i.test(message) || /Missing Permissions/i.test(message);
-            if (!tolerable) {
-              logger.warn('No se pudo borrar la sala privada; se reintentará', {
-                channelId: room.channelId,
-                error,
-              });
-              continue; // se conserva la fila para el próximo barrido
-            }
-            logger.warn('Sala privada ya no existe o sin permisos; se limpia el registro', {
+          // Vacía ≥ 30 s (o canal ya inexistente): canal + anuncio + registro.
+          const closed = await closeStackRoom(
+            this.options.context,
+            room,
+            'LOLSITO: sala privada de stack vacía 30 s',
+          );
+          if (closed) {
+            this.stackRoomChannelIds.delete(room.channelId);
+            this.announcedMemberCounts.delete(room.channelId);
+            logger.info('Sala privada de stack eliminada (vacía 30 s)', {
               channelId: room.channelId,
-              error,
+              leaderId: room.leaderId,
             });
           }
-          await db.deleteStackRoom(room.channelId);
-          this.stackRoomChannelIds.delete(room.channelId);
-          logger.info('Sala privada de stack eliminada (vacía 30 s)', {
-            channelId: room.channelId,
-            leaderId: room.leaderId,
-          });
         } catch (error) {
           logger.warn('Falló el barrido de una sala privada; se reintentará', {
             channelId: room.channelId,
@@ -327,7 +343,8 @@ export class StackRoomService {
 /**
  * Router global de `interactionCreate` (selects `stackroom_mode/slots/
  * looking:<channelId>`). Solo el líder configura; cada selección se aplica al
- * instante (BD + nombre/userLimit del canal) y se refleja en `/stacks`.
+ * instante (BD + nombre/userLimit del canal) y se refleja en `/stacks` y en el
+ * anuncio de #chat-ligoleyen.
  */
 export async function handleStackRoomSelect(
   interaction: StringSelectMenuInteraction,
@@ -425,6 +442,7 @@ export async function handleStackRoomSelect(
   }
 
   await applyStackRoomToChannel(context, updated);
+  await refreshStackAnnouncement(context, updated);
   await interaction.update(buildStackRoomPanel(updated));
   logger.info('Sala privada de stack configurada', {
     channelId: room.channelId,
@@ -435,10 +453,275 @@ export async function handleStackRoomSelect(
   });
 }
 
-/** Embed + selects del panel de configuración (el embed muestra el estado actual). */
+/**
+ * Router global de `interactionCreate` (botón 🚪 `stackroom_close:<channelId>`
+ * del panel de configuración). Solo el líder puede cerrarla; elimina el canal
+ * de voz (10003/50013 tolerados), el anuncio de #chat-ligoleyen (10008
+ * tolerado) y el registro activo en Neon.
+ */
+export async function handleStackRoomClose(
+  interaction: ButtonInteraction,
+  context: BotContext,
+): Promise<void> {
+  const channelId = interaction.customId.split(':')[1];
+  if (!channelId) {
+    await interaction.reply({ content: 'Botón no reconocido.', flags: MessageFlags.Ephemeral });
+    return;
+  }
+
+  const room = await context.database.getStackRoom(channelId);
+  if (!room) {
+    await interaction.update({
+      content: '🔒 Esta sala ya no existe.',
+      embeds: [],
+      components: [],
+    });
+    return;
+  }
+  if (room.leaderId !== interaction.user.id) {
+    await interaction.reply({
+      content: '⛔ Solo el líder puede cerrar su sala.',
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
+  await closeStackRoom(context, room, 'LOLSITO: sala cerrada por el líder');
+  await interaction.update({
+    embeds: [
+      new EmbedBuilder()
+        .setColor(COLORS.neutral)
+        .setTitle('🔒 Sala cerrada')
+        .setDescription('La sala y su anuncio fueron eliminados.')
+        .setTimestamp(new Date()),
+    ],
+    components: [],
+  });
+  logger.info('Sala privada de stack cerrada desde el botón', {
+    channelId: room.channelId,
+    leaderId: room.leaderId,
+  });
+}
+
+/**
+ * Cierra una sala de stack: borra el canal de voz temporal (tolerando 10003
+ * Unknown Channel / 50013 Missing Permissions), el mensaje de anuncio en
+ * #chat-ligoleyen (tolerando 10008 Unknown Message) y el registro activo en
+ * Neon. Nunca lanza; devuelve false si el canal no pudo borrarse (se conserva
+ * el registro para reintentar en el próximo barrido).
+ */
+async function closeStackRoom(
+  context: BotContext,
+  room: StackRoom,
+  deleteReason: string,
+): Promise<boolean> {
+  let channelStepOk = true;
+
+  // 1) Canal de voz temporal.
+  try {
+    const guild =
+      context.client.guilds.cache.get(room.guildId) ??
+      (await context.client.guilds.fetch(room.guildId).catch(() => null));
+    const channel =
+      guild &&
+      (guild.channels.cache.get(room.channelId) ??
+        (await guild.channels.fetch(room.channelId).catch(() => null)));
+    if (channel && channel.type === ChannelType.GuildVoice) {
+      try {
+        await channel.delete(deleteReason);
+      } catch (error) {
+        const code = getDiscordErrorCode(error);
+        if (code === 10003 || code === 50013) {
+          logger.warn('El canal de la sala ya no existe o sin permisos para borrarlo', {
+            channelId: room.channelId,
+            code,
+          });
+        } else {
+          channelStepOk = false;
+          logger.warn('No se pudo borrar el canal de la sala privada', {
+            channelId: room.channelId,
+            error,
+          });
+        }
+      }
+    }
+  } catch (error) {
+    logger.warn('No se pudo resolver el canal de la sala al cerrar', {
+      channelId: room.channelId,
+      error,
+    });
+  }
+
+  // 2) Mensaje de anuncio en #chat-ligoleyen (10008: ya no existe).
+  if (room.announcementChannelId && room.announcementMessageId) {
+    try {
+      const channel = await context.client.channels
+        .fetch(room.announcementChannelId)
+        .catch(() => null);
+      if (channel && channel.isSendable()) {
+        const message = await channel.messages.fetch(room.announcementMessageId);
+        await message.delete();
+      }
+    } catch (error) {
+      const code = getDiscordErrorCode(error);
+      if (code !== 10008) {
+        logger.warn('No se pudo borrar el anuncio del stack', {
+          channelId: room.channelId,
+          code,
+          error,
+        });
+      }
+    }
+  }
+
+  // 3) Registro activo en Neon (se conserva si el canal falló, para reintentar).
+  if (!channelStepOk) {
+    logger.warn('Se conserva el registro de la sala para reintentar el cierre', {
+      channelId: room.channelId,
+    });
+    return false;
+  }
+  await context.database.deleteStackRoom(room.channelId).catch(() => undefined);
+  return true;
+}
+
+/**
+ * Resuelve #chat-ligoleyen: override opcional por env (`CHAT_CHANNEL_ID`) o
+ * búsqueda del canal de texto cuyo nombre contenga `chat-ligoleyen`.
+ */
+async function resolveChatChannel(context: BotContext, guild: Guild): Promise<TextChannel | null> {
+  const norm = (value: string): string => value.trim().toLowerCase();
+
+  // 1) Override opcional por env.
+  const configuredId = context.config.chatChannelId;
+  if (configuredId) {
+    const channel =
+      guild.channels.cache.get(configuredId) ??
+      (await guild.channels.fetch(configuredId).catch(() => null));
+    if (channel && channel.type === ChannelType.GuildText) return channel;
+  }
+
+  // 2) Canal de texto cuyo nombre contenga la pista (caché → fetch completo).
+  const cachedMatches = [...guild.channels.cache.values()].filter(
+    (channel): channel is TextChannel =>
+      channel.type === ChannelType.GuildText && norm(channel.name).includes(CHAT_CHANNEL_NAME_HINT),
+  );
+  if (cachedMatches.length > 0) return cachedMatches[0] ?? null;
+
+  const fetched = await guild.channels.fetch().catch(() => null);
+  if (!fetched) return null;
+  for (const channel of fetched.values()) {
+    if (
+      channel &&
+      channel.type === ChannelType.GuildText &&
+      norm(channel.name).includes(CHAT_CHANNEL_NAME_HINT)
+    ) {
+      return channel;
+    }
+  }
+  return null;
+}
+
+/**
+ * Publica la tarjeta del grupo activo en #chat-ligoleyen (líder, modo,
+ * integrantes, cupos + botón `🙋 Pedir unirme` enrutado por `stacks_join`) y
+ * guarda `announcement_channel_id`/`announcement_message_id` en `stack_rooms`.
+ */
+async function publishStackAnnouncement(
+  context: BotContext,
+  guild: Guild,
+  voiceChannelId: string,
+): Promise<void> {
+  try {
+    const room = await context.database.getStackRoom(voiceChannelId);
+    if (!room) return;
+    const chatChannel = await resolveChatChannel(context, guild);
+    if (!chatChannel) {
+      logger.warn('No se encontró el canal #chat-ligoleyen para el anuncio del stack', {
+        guildId: guild.id,
+      });
+      return;
+    }
+    const voice =
+      guild.channels.cache.get(voiceChannelId) ??
+      (await guild.channels.fetch(voiceChannelId).catch(() => null));
+    if (!voice || voice.type !== ChannelType.GuildVoice) return;
+
+    const memberIds = [...voice.members.values()]
+      .filter((m) => !m.user.bot)
+      .map((m) => m.id);
+    const leaderName = await resolveDisplayName(guild, room.leaderId);
+
+    const message = await chatChannel.send({
+      embeds: [buildStackAnnouncementEmbed(room, memberIds, leaderName)],
+      components: buildStackAnnouncementComponents(room, memberIds),
+    });
+    await context.database.setStackRoomAnnouncement(voiceChannelId, chatChannel.id, message.id);
+    logger.info('Anuncio de stack publicado en #chat-ligoleyen', {
+      voiceChannelId,
+      announcementChannelId: chatChannel.id,
+      announcementMessageId: message.id,
+    });
+  } catch (error) {
+    logger.warn('No se pudo publicar el anuncio del stack', { voiceChannelId, error });
+  }
+}
+
+/** Actualiza el anuncio de #chat-ligoleyen (configuración o conteo cambiaron). */
+async function refreshStackAnnouncement(context: BotContext, room: StackRoom): Promise<void> {
+  if (!room.announcementChannelId || !room.announcementMessageId) return;
+  try {
+    const channel = await context.client.channels
+      .fetch(room.announcementChannelId)
+      .catch(() => null);
+    if (!channel || !channel.isSendable()) return;
+    const message = await channel.messages
+      .fetch(room.announcementMessageId)
+      .catch(() => null);
+    if (!message) return; // 10008: ya no existe; el sweeper limpiará el registro
+
+    const guild = context.client.guilds.cache.get(room.guildId);
+    if (!guild) return;
+    const voice =
+      guild.channels.cache.get(room.channelId) ??
+      (await guild.channels.fetch(room.channelId).catch(() => null));
+    if (!voice || voice.type !== ChannelType.GuildVoice) return;
+
+    const memberIds = [...voice.members.values()]
+      .filter((m) => !m.user.bot)
+      .map((m) => m.id);
+    const leaderName = await resolveDisplayName(guild, room.leaderId);
+
+    await message.edit({
+      embeds: [buildStackAnnouncementEmbed(room, memberIds, leaderName)],
+      components: buildStackAnnouncementComponents(room, memberIds),
+    });
+  } catch (error) {
+    logger.warn('No se pudo actualizar el anuncio del stack', {
+      voiceChannelId: room.channelId,
+      error,
+    });
+  }
+}
+
+/** Lee la sala y actualiza su anuncio (cambio de conteo de miembros). */
+async function refreshStackAnnouncementById(
+  context: BotContext,
+  channelId: string,
+): Promise<void> {
+  try {
+    const room = await context.database.getStackRoom(channelId);
+    if (!room) return;
+    await refreshStackAnnouncement(context, room);
+  } catch (error) {
+    logger.warn('No se pudo refrescar el anuncio del stack', { channelId, error });
+  }
+}
+
+/** Embed + selects + botón 🚪 del panel de configuración del stack. */
 function buildStackRoomPanel(room: StackRoom): {
   embeds: EmbedBuilder[];
-  components: ActionRowBuilder<StringSelectMenuBuilder>[];
+  components: ActionRowBuilder<MessageActionRowComponentBuilder>[];
 } {
   const recruiting = room.status === 'open' && room.lookingForPlayers;
   const embed = new EmbedBuilder()
@@ -453,21 +736,21 @@ function buildStackRoomPanel(room: StackRoom): {
         `🔍 ¿Busca gente?: **${room.lookingForPlayers ? 'Sí' : 'No'}**`,
         '',
         recruiting
-          ? 'Mientras busques gente, la sala aparece en `/stacks` con 🔒: los demás piden unirse y tú apruebas.'
-          : 'La sala no aparece en `/stacks` mientras no busque gente.',
+          ? 'Mientras busques gente, la sala aparece en `/stacks` con 🔒 y su tarjeta se publica en #chat-ligoleyen: los demás piden unirse y tú apruebas.'
+          : 'La sala no aparece en `/stacks` ni se publica en el chat mientras no busque gente.',
       ].join('\n'),
     )
     .setFooter({ text: 'Solo el líder puede configurar esta sala' })
     .setTimestamp(new Date());
 
-  const components: ActionRowBuilder<StringSelectMenuBuilder>[] = [
-    new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+  const components: ActionRowBuilder<MessageActionRowComponentBuilder>[] = [
+    new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
       new StringSelectMenuBuilder()
         .setCustomId(`stackroom_mode:${room.channelId}`)
         .setPlaceholder('Modo de juego…')
         .addOptions(STACK_ROOM_MODES.map((mode) => ({ label: mode, value: mode }))),
     ),
-    new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+    new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
       new StringSelectMenuBuilder()
         .setCustomId(`stackroom_slots:${room.channelId}`)
         .setPlaceholder('Cupos buscados…')
@@ -479,7 +762,7 @@ function buildStackRoomPanel(room: StackRoom): {
           { label: 'Cerrado', value: 'closed' },
         ]),
     ),
-    new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+    new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
       new StringSelectMenuBuilder()
         .setCustomId(`stackroom_looking:${room.channelId}`)
         .setPlaceholder('¿Busca gente?…')
@@ -488,9 +771,67 @@ function buildStackRoomPanel(room: StackRoom): {
           { label: 'No', value: 'no' },
         ]),
     ),
+    new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`stackroom_close:${room.channelId}`)
+        .setLabel('Cerrar sala')
+        .setEmoji('🚪')
+        .setStyle(ButtonStyle.Danger),
+    ),
   ];
 
   return { embeds: [embed], components };
+}
+
+/** Tarjeta del grupo activo publicada en #chat-ligoleyen. */
+function buildStackAnnouncementEmbed(
+  room: StackRoom,
+  memberIds: readonly string[],
+  leaderName: string,
+): EmbedBuilder {
+  const recruiting = room.status === 'open' && room.lookingForPlayers;
+  const openSlots = Math.max(0, room.maxSlots - memberIds.length);
+  const memberList =
+    memberIds.length > 0
+      ? memberIds.map((id) => `<@${id}>`).join(' ')
+      : '_Nadie aún. ¡Sé el primero!_';
+  return new EmbedBuilder()
+    .setColor(COLORS.brand)
+    .setTitle(`🔒 Stack activo · ${room.mode}`)
+    .setDescription(
+      [
+        `🔊 Sala: <#${room.channelId}>`,
+        `👑 Líder: **${leaderName}** (<@${room.leaderId}>)`,
+        `👥 Integrantes (${memberIds.length}/${room.maxSlots}): ${memberList}`,
+        `🎯 Cupos libres: **${recruiting ? openSlots : 0}**`,
+        `🔍 Busca gente: **${room.lookingForPlayers ? 'Sí' : 'No'}**`,
+        '',
+        recruiting
+          ? '¿Te quieres unir? Pulsa **🙋 Pedir unirme**; el líder aprobará con ✅/❌.'
+          : 'La sala no acepta nuevas solicitudes en este momento.',
+      ].join('\n'),
+    )
+    .setFooter({ text: 'LOLSITO · stacks del servidor' })
+    .setTimestamp(new Date());
+}
+
+/** Botón `🙋 Pedir unirme` (solo si la sala recluta y tiene cupos libres). */
+function buildStackAnnouncementComponents(
+  room: StackRoom,
+  memberIds: readonly string[],
+): ActionRowBuilder<ButtonBuilder>[] {
+  const recruiting = room.status === 'open' && room.lookingForPlayers;
+  const openSlots = Math.max(0, room.maxSlots - memberIds.length);
+  if (!recruiting || openSlots <= 0) return [];
+  return [
+    new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`stacks_join:voice:${room.channelId}`)
+        .setLabel('Pedir unirme')
+        .setEmoji('🙋')
+        .setStyle(ButtonStyle.Primary),
+    ),
+  ];
 }
 
 /** Aplica la configuración a la sala de voz: nombre y userLimit. */

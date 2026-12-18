@@ -255,4 +255,8 @@ export interface StackRoom {
   status: StackRoomStatus;
   emptySince: string | null;
   createdAt: string;
+  /** Canal donde se publicó la tarjeta del grupo (#chat-ligoleyen). */
+  announcementChannelId: string | null;
+  /** Mensaje de anuncio publicado (para actualizarlo/borrarlo). */
+  announcementMessageId: string | null;
 }

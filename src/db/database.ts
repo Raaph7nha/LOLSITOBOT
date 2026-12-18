@@ -232,7 +232,9 @@ CREATE TABLE IF NOT EXISTS stack_rooms (
   max_slots INTEGER NOT NULL DEFAULT 2,
   status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
   empty_since TIMESTAMPTZ,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  announcement_channel_id TEXT,
+  announcement_message_id TEXT
 );
 
 -- Migraciones idempotentes (columnas añadidas a tablas ya existentes en Neon;
@@ -244,6 +246,8 @@ ALTER TABLE tournaments ADD COLUMN IF NOT EXISTS discord_event_id TEXT;
 -- de perfil (linkNotificationService).
 ALTER TABLE linked_users ADD COLUMN IF NOT EXISTS linked_by_discord_id TEXT;
 ALTER TABLE linked_users ADD COLUMN IF NOT EXISTS link_dm_notified_at TIMESTAMPTZ;
+ALTER TABLE stack_rooms ADD COLUMN IF NOT EXISTS announcement_channel_id TEXT;
+ALTER TABLE stack_rooms ADD COLUMN IF NOT EXISTS announcement_message_id TEXT;
 `;
 
 const LINKED_USER_INSERT_SQL = `
@@ -417,6 +421,8 @@ interface StackRoomRecord {
   status: string;
   empty_since: Date | string | null;
   created_at: Date | string;
+  announcement_channel_id: string | null;
+  announcement_message_id: string | null;
 }
 
 interface TempVoiceChannelRecord {
@@ -1028,6 +1034,20 @@ export class BotDatabase {
     );
   }
 
+  /** Guarda dónde se publicó la tarjeta del grupo (canal + mensaje de anuncio). */
+  async setStackRoomAnnouncement(
+    channelId: string,
+    announcementChannelId: string,
+    announcementMessageId: string,
+  ): Promise<void> {
+    await this.pool.query(
+      `UPDATE stack_rooms
+       SET announcement_channel_id = $1, announcement_message_id = $2
+       WHERE channel_id = $3`,
+      [announcementChannelId, announcementMessageId, channelId],
+    );
+  }
+
   /** La sala quedó vacía: empieza a contar la inactividad. */
   async markStackRoomEmpty(channelId: string): Promise<void> {
     await this.pool.query(
@@ -1633,6 +1653,8 @@ export class BotDatabase {
         row.empty_since instanceof Date ? row.empty_since.toISOString() : row.empty_since ?? null,
       createdAt:
         row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at,
+      announcementChannelId: row.announcement_channel_id,
+      announcementMessageId: row.announcement_message_id,
     };
   }
 }
