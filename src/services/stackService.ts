@@ -11,7 +11,9 @@ import {
   type VoiceChannel,
 } from 'discord.js';
 import { COLORS, FIXED_LOL_CHANNEL_IDS } from '../config/constants.js';
+import type { LinkedUser } from '../types/app.js';
 import type { BotContext } from '../types/bot.js';
+import type { ActiveGame } from '../types/riot.js';
 import { queueLabel, truncate } from '../utils/format.js';
 import { logger } from '../utils/logger.js';
 import { escapeMarkdown } from '../utils/text.js';
@@ -24,10 +26,13 @@ import type { ActiveGameStackSnapshot } from '../workers/teamMatchWorker.js';
  * Cruza dos fuentes SIN llamadas extra masivas a Riot:
  * a) Salas de voz activas dentro de la categoría fija de LoL (ignorando AFK y
  *    el canal base `CREAR`) con ≥ 2 miembros humanos conectados.
- * b) Partidas activas detectadas por el worker de scouting (TeamMatchWorker),
- *    donde ≥ 2 usuarios de `linked_users` comparten `gameId` (snapshot en
- *    memoria, refrescado en cada tick). Si el grupo ya está en la misma sala
- *    de voz, se fusiona en un solo stack para no duplicarlo.
+ * b) Partidas activas (Spectator-V5) donde ≥ 2 usuarios de `linked_users`
+ *    comparten `gameId` **y `teamId`** (mismo equipo aliado; no se mezclan
+ *    rivales). Fuente primaria: el snapshot del worker de scouting; si está
+ *    viejo o ausente, un fallback bajo demanda con caché/cooldown de 30 s.
+ *    Estar en voz NO es requisito: si el grupo aliado no comparte sala de voz
+ *    se marca como «🎧 Sin voz (jugando en LoL)»; si comparten sala, se
+ *    fusiona en un solo stack para no duplicarlo.
  */
 
 /** Categoría fija de voz de LoL donde se buscan los stacks. */
@@ -43,13 +48,18 @@ const REQUEST_COOLDOWN_MS = 60_000;
 /** TTL de una solicitud pendiente (si el líder nunca responde). */
 const PENDING_REQUEST_TTL_MS = 10 * 60_000;
 
+/** El snapshot del worker se considera vivo si se refrescó hace menos de esto. */
+const WORKER_SNAPSHOT_FRESH_MS = 120_000;
+/** Caché/cooldown del fallback Spectator-V5 bajo demanda de /stacks (30 s). */
+const FALLBACK_CACHE_MS = 30_000;
+
 export interface StackMember {
   discordId: string;
   displayName: string;
 }
 
 export interface ActiveStack {
-  /** Id estable: `voice:<channelId>` o `game:<gameId>`. */
+  /** Id estable: `voice:<channelId>` o `game:<gameId>:<teamId>`. */
   id: string;
   name: string;
   voiceChannelId: string | null;
@@ -88,6 +98,8 @@ interface PendingJoinRequest {
   textChannelId: string | null;
   leaderId: string | null;
   memberIds: string[];
+  /** Canal donde se ejecutó /stacks (fallback si el líder cierra DMs). */
+  sourceChannelId: string;
   createdAt: number;
 }
 
@@ -122,7 +134,8 @@ export async function listActiveStacks(
 ): Promise<ActiveStack[]> {
   try {
     const drafts = await collectVoiceStackDrafts(context, guild);
-    applyGameSnapshots(context, guild, drafts);
+    const snapshots = await getGameSnapshots(context);
+    applyGameSnapshots(guild, snapshots, drafts);
     return drafts
       .map(finalizeDraft)
       .filter((stack) => stack.currentCount >= 2)
@@ -181,15 +194,117 @@ async function collectVoiceStackDrafts(
   return drafts;
 }
 
-/** b) Grupos en partida desde el snapshot del worker (sin Riot adicional). */
-function applyGameSnapshots(
+// ── Snapshots de partidas (worker de scouting + fallback bajo demanda) ───────
+
+/** Resultado del último fallback Spectator-V5 (caché de 30 s). */
+let fallbackCache: { takenAtMs: number; snapshots: ActiveGameStackSnapshot[] } | null = null;
+/** Barrido del fallback en curso (evita solaparse entre llamadas concurrentes). */
+let fallbackInFlight: Promise<ActiveGameStackSnapshot[]> | null = null;
+
+/**
+ * Snapshots de partidas activas: primero el del worker de scouting (si su
+ * último refresco es reciente); si el worker está muerto o el snapshot quedó
+ * viejo, un barrido bajo demanda de Spectator-V5 con caché/cooldown de 30 s
+ * para no saturar la Riot API.
+ */
+async function getGameSnapshots(context: BotContext): Promise<ActiveGameStackSnapshot[]> {
+  const worker = context.teamWorker;
+  if (worker) {
+    const ageMs = Date.now() - worker.getActiveGameStacksUpdatedAtMs();
+    if (ageMs < WORKER_SNAPSHOT_FRESH_MS) return worker.getActiveGameStacks();
+  }
+  return getFallbackSnapshots(context);
+}
+
+/** Fallback con caché de 30 s + dedupe de barridos concurrentes. */
+async function getFallbackSnapshots(
   context: BotContext,
+): Promise<ActiveGameStackSnapshot[]> {
+  const nowMs = Date.now();
+  if (fallbackCache && nowMs - fallbackCache.takenAtMs < FALLBACK_CACHE_MS) {
+    return fallbackCache.snapshots;
+  }
+  if (fallbackInFlight) return fallbackInFlight;
+
+  fallbackInFlight = (async () => {
+    try {
+      const snapshots = await sweepActiveGameSnapshots(context);
+      fallbackCache = { takenAtMs: Date.now(), snapshots };
+      return snapshots;
+    } catch (error) {
+      logger.warn('Fallback Spectator-V5 de /stacks falló', { error });
+      return fallbackCache?.snapshots ?? [];
+    } finally {
+      fallbackInFlight = null;
+    }
+  })();
+  return fallbackInFlight;
+}
+
+/**
+ * Barrido bajo demanda: Spectator-V5 de cada vinculado (throttled por el
+ * RiotClient y cacheado 30 s), agrupado por gameId + teamId (aliados).
+ */
+async function sweepActiveGameSnapshots(
+  context: BotContext,
+): Promise<ActiveGameStackSnapshot[]> {
+  const linkedUsers = await context.database.listLinkedUsers();
+  if (linkedUsers.length < 2) return [];
+
+  const byGameTeam = new Map<
+    string,
+    { game: ActiveGame; teamId: number; users: LinkedUser[] }
+  >();
+  for (const user of linkedUsers) {
+    try {
+      const game = await context.riot.getActiveGame(user.puuid);
+      if (!game) continue;
+      const participant = game.participants.find((p) => p.puuid === user.puuid);
+      if (!participant) continue;
+      const key = `${game.gameId}:${participant.teamId}`;
+      const entry = byGameTeam.get(key);
+      if (entry) {
+        entry.users.push(user);
+      } else {
+        byGameTeam.set(key, { game, teamId: participant.teamId, users: [user] });
+      }
+    } catch (error) {
+      logger.warn('Fallback /stacks: no se pudo consultar la partida activa de un vinculado', {
+        discordId: user.discordId,
+        error,
+      });
+    }
+  }
+
+  const snapshots: ActiveGameStackSnapshot[] = [];
+  for (const entry of byGameTeam.values()) {
+    if (entry.users.length < 2) continue;
+    snapshots.push({
+      gameId: String(entry.game.gameId),
+      teamId: entry.teamId,
+      gameQueueConfigId: entry.game.gameQueueConfigId ?? null,
+      gameMode: entry.game.gameMode ?? null,
+      gameStartMs:
+        typeof entry.game.gameStartTime === 'number' &&
+        Number.isFinite(entry.game.gameStartTime)
+          ? entry.game.gameStartTime
+          : null,
+      linkedDiscordIds: entry.users.map((u) => u.discordId),
+    });
+  }
+  return snapshots;
+}
+
+/**
+ * b) Grupos aliados en partida (≥ 2 vinculados por gameId + teamId). Sin voz
+ * compartida → stack «🎧 Sin voz (jugando en LoL)»; si ≥ 2 comparten sala de
+ * voz → se fusiona en ella (un solo stack, sin duplicar integrantes).
+ */
+function applyGameSnapshots(
   guild: Guild,
+  snapshots: ActiveGameStackSnapshot[],
   drafts: StackDraft[],
 ): void {
-  const snapshots: ActiveGameStackSnapshot[] =
-    context.teamWorker?.getActiveGameStacks() ?? [];
-
   for (const snapshot of snapshots) {
     if (snapshot.linkedDiscordIds.length < 2) continue;
     const memberSet = new Set(snapshot.linkedDiscordIds);
@@ -223,13 +338,13 @@ function applyGameSnapshots(
       continue;
     }
 
-    // Grupo en partida suelto (no comparte sala de voz con ningún stack).
+    // Grupo aliado sin sala de voz compartida: «🎧 Sin voz (jugando en LoL)».
     const displayNames = new Map<string, string>();
     for (const id of memberSet) {
       displayNames.set(id, guild.members.cache.get(id)?.displayName ?? 'Miembro');
     }
     drafts.push({
-      id: `game:${snapshot.gameId}`,
+      id: `game:${snapshot.gameId}:${snapshot.teamId}`,
       name: `Stack ${mode}`,
       voiceChannelId: null,
       textChannelId: null,
@@ -285,7 +400,7 @@ type StackButtonAction =
 
 /**
  * Parsea los customId del flujo de stacks:
- * - `stacks_join:<stackId>` (p. ej. `stacks_join:voice:123` / `stacks_join:game:456`)
+ * - `stacks_join:<stackId>` (p. ej. `stacks_join:voice:123` / `stacks_join:game:456:200`)
  * - `stacks_accept:<requesterId>:<stackId>`
  * - `stacks_reject:<requesterId>:<stackId>`
  */
@@ -395,6 +510,7 @@ async function handleJoinRequest(
     textChannelId: stack.textChannelId,
     leaderId: stack.leaderId,
     memberIds: stack.members.map((member) => member.discordId),
+    sourceChannelId: interaction.channelId,
     createdAt: nowMs,
   });
   requestCooldowns.set(key, nowMs);
@@ -408,8 +524,12 @@ async function handleJoinRequest(
 }
 
 /**
- * Notifica al líder con los botones ✅/❌: en el canal de texto del lobby
- * (si el stack es un lobby de /buscar-team) o por DM al líder.
+ * Notifica al líder con los botones ✅/❌:
+ * 1) En el chat del canal de voz del stack (canal de texto del lobby de
+ *    /buscar-team, si existe), mencionando al líder.
+ * 2) Si no, por DM al líder.
+ * 3) Si el líder tiene los DMs cerrados (o no hay líder conocido), en el canal
+ *    donde se ejecutó /stacks, mencionando `<@leaderId>`.
  */
 async function notifyLeaderOfRequest(
   context: BotContext,
@@ -488,6 +608,30 @@ async function notifyLeaderOfRequest(
     }
   }
 
+  // 3) Fallback: el canal donde se ejecutó /stacks (donde se pulsó 🙋),
+  //    mencionando al líder.
+  try {
+    const channel = await guild.channels.fetch(request.sourceChannelId);
+    if (channel && channel.isSendable()) {
+      await channel.send({
+        content: request.leaderId ? `<@${request.leaderId}>` : undefined,
+        embeds: [embed],
+        components,
+        allowedMentions: request.leaderId ? { users: [request.leaderId] } : undefined,
+      });
+      logger.info('Solicitud de stack publicada en el canal de /stacks (fallback)', {
+        stackId: request.stackId,
+        channelId: request.sourceChannelId,
+      });
+      return;
+    }
+  } catch (error) {
+    logger.warn('No se pudo publicar la solicitud de stack en el canal de origen', {
+      stackId: request.stackId,
+      error,
+    });
+  }
+
   logger.warn('No se pudo notificar al líder de un stack', {
     stackId: request.stackId,
     leaderId: request.leaderId,
@@ -537,19 +681,21 @@ async function handleJoinDecision(
     if (fetched && fetched.type === ChannelType.GuildVoice) voiceChannel = fetched;
   }
 
+  const stackNameText = liveStack?.name ?? request?.stackName ?? null;
+
   if (decision === 'reject') {
     await interaction.update({
       embeds: [
         decisionEmbed(
           COLORS.neutral,
-          `❌ <@${userId}> rechazó la solicitud de <@${requesterId}> para el stack **${escapeMarkdown(
-            liveStack?.name ?? request?.stackName ?? '',
-          )}**.`,
+          `❌ <@${userId}> rechazó la solicitud de <@${requesterId}> para el stack${
+            stackNameText ? ` **${escapeMarkdown(stackNameText)}**` : ''
+          }.`,
         ),
       ],
       components: [],
     });
-    await notifyRequesterDecision(context, requesterId, 'reject', voiceChannel);
+    await notifyRequesterDecision(context, requesterId, 'reject', voiceChannel, stackNameText);
     logger.info('Solicitud de stack rechazada', {
       stackId,
       requesterId,
@@ -589,13 +735,30 @@ async function handleJoinDecision(
       decisionEmbed(
         COLORS.win,
         `✅ <@${userId}> aceptó a <@${requesterId}>${
-          voiceChannel ? ` — que entre directo: <#${voiceChannel.id}>` : ''
+          voiceChannel
+            ? ` — que entre directo: <#${voiceChannel.id}>`
+            : ' para la próxima partida'
         }.`,
       ),
     ],
     components: [],
   });
-  await notifyRequesterDecision(context, requesterId, 'accept', voiceChannel);
+  await notifyRequesterDecision(context, requesterId, 'accept', voiceChannel, stackNameText);
+
+  // Si aceptó un miembro (no el líder), avisarle por DM para la próxima partida.
+  if (leaderId !== null && userId !== leaderId) {
+    try {
+      const leader = await context.client.users.fetch(leaderId);
+      await leader.send(
+        `✅ <@${requesterId}> fue aceptado en tu stack${
+          stackNameText ? ` «${stackNameText}»` : ''
+        } para la próxima partida.`,
+      );
+    } catch (error) {
+      logger.warn('No se pudo avisar al líder de la aceptación', { leaderId, error });
+    }
+  }
+
   logger.info('Solicitud de stack aceptada', {
     stackId,
     requesterId,
@@ -609,16 +772,15 @@ async function notifyRequesterDecision(
   requesterId: string,
   decision: 'accept' | 'reject',
   voiceChannel: VoiceChannel | null,
+  stackName: string | null,
 ): Promise<void> {
+  const stackText = stackName ? ` «${stackName}»` : '';
   const text =
     decision === 'accept'
-      ? [
-          '✅ ¡Te aceptaron en el stack!',
-          voiceChannel
-            ? `Entra directo: <#${voiceChannel.id}>`
-            : 'Tu grupo te está esperando en la partida.',
-        ].join('\n')
-      : '❌ Tu solicitud para unirte a ese stack fue rechazada. No pasa nada: mira otros grupos con `/stacks`.';
+      ? voiceChannel
+        ? [`✅ ¡Te aceptaron en el stack!`, `Entra directo: <#${voiceChannel.id}>`].join('\n')
+        : `✅ ¡Te aceptaron en el stack${stackText}! Os uniréis en la próxima partida. 🎮`
+      : `❌ Tu solicitud para unirte al stack${stackText} fue rechazada. No pasa nada: mira otros grupos con \`/stacks\`.`;
 
   try {
     const user = await context.client.users.fetch(requesterId);

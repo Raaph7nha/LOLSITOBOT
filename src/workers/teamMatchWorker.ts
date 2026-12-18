@@ -22,12 +22,14 @@ const STACK_SPECTATOR_CACHE_SECONDS = 60;
  */
 export interface ActiveGameStackSnapshot {
   gameId: string;
+  /** Equipo aliado en la partida (p. ej. 100/200): no mezcla rivales. */
+  teamId: number;
   /** Cola configurada (420 = Solo/Dúo → 2 cupos; el resto → 5). */
   gameQueueConfigId: number | null;
   gameMode: string | null;
   /** Inicio de la partida (epoch ms); se usa para los minutos transcurridos. */
   gameStartMs: number | null;
-  /** Discord ids de los usuarios vinculados en la partida (≥ 2). */
+  /** Discord ids de los usuarios vinculados del MISMO equipo aliado (≥ 2). */
   linkedDiscordIds: string[];
 }
 
@@ -55,11 +57,19 @@ export class TeamMatchWorker {
    */
   private readonly activeGameStacks = new Map<string, ActiveGameStackSnapshot>();
 
+  /** Momento del último refresco del snapshot (detección de vivacidad en /stacks). */
+  private activeGameStacksUpdatedMs = 0;
+
   constructor(private readonly options: { context: BotContext; intervalMs: number }) {}
 
   /** Snapshot actual de partidas con ≥ 2 usuarios vinculados (lo lee /stacks). */
   getActiveGameStacks(): ActiveGameStackSnapshot[] {
     return [...this.activeGameStacks.values()];
+  }
+
+  /** Epoch ms del último refresco del snapshot (0 si nunca corrió el tick). */
+  getActiveGameStacksUpdatedAtMs(): number {
+    return this.activeGameStacksUpdatedMs;
   }
 
   start(): void {
@@ -222,6 +232,7 @@ export class TeamMatchWorker {
     const linkedUsers = await context.database.listLinkedUsers();
     if (linkedUsers.length < 2) {
       this.activeGameStacks.clear();
+      this.activeGameStacksUpdatedMs = Date.now();
       return;
     }
 
@@ -245,28 +256,40 @@ export class TeamMatchWorker {
     }
 
     // Snapshot para /stacks: partidas activas con ≥ 2 vinculados (reutiliza los
-    // gamesById ya obtenidos; ninguna llamada Riot adicional).
+    // gamesById ya obtenidos; ninguna llamada Riot adicional). Agrupa por
+    // gameId + teamId: solo aliados del mismo equipo (no mezcla rivales).
     const freshStacks = new Map<string, ActiveGameStackSnapshot>();
     for (const [gameId, game] of gamesById) {
       const linkedParticipants = game.participants.filter((p) => userByPuuid.has(p.puuid));
       if (linkedParticipants.length < 2) continue;
-      freshStacks.set(gameId, {
-        gameId,
-        gameQueueConfigId: game.gameQueueConfigId ?? null,
-        gameMode: game.gameMode ?? null,
-        gameStartMs:
-          typeof game.gameStartTime === 'number' && Number.isFinite(game.gameStartTime)
-            ? game.gameStartTime
-            : null,
-        linkedDiscordIds: linkedParticipants
-          .map((p) => userByPuuid.get(p.puuid)?.discordId)
-          .filter((id): id is string => id !== undefined),
-      });
+      const byTeam = new Map<number, LinkedUser[]>();
+      for (const participant of linkedParticipants) {
+        const user = userByPuuid.get(participant.puuid);
+        if (!user) continue;
+        const list = byTeam.get(participant.teamId);
+        if (list) list.push(user);
+        else byTeam.set(participant.teamId, [user]);
+      }
+      for (const [teamId, users] of byTeam) {
+        if (users.length < 2) continue;
+        freshStacks.set(`${gameId}:${teamId}`, {
+          gameId,
+          teamId,
+          gameQueueConfigId: game.gameQueueConfigId ?? null,
+          gameMode: game.gameMode ?? null,
+          gameStartMs:
+            typeof game.gameStartTime === 'number' && Number.isFinite(game.gameStartTime)
+              ? game.gameStartTime
+              : null,
+          linkedDiscordIds: users.map((u) => u.discordId),
+        });
+      }
     }
     this.activeGameStacks.clear();
     for (const [gameId, snapshot] of freshStacks) {
       this.activeGameStacks.set(gameId, snapshot);
     }
+    this.activeGameStacksUpdatedMs = Date.now();
 
     for (const [gameId, game] of gamesById) {
       if (this.announcedStackGameIds.has(gameId)) continue;

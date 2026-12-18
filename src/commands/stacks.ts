@@ -38,7 +38,10 @@ export async function execute(
     return;
   }
 
-  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  // Respuesta PÚBLICA en el canal: el panel de stacks (embed + botones 🙋) es
+  // visible para todos. Lo efímero queda solo para el feedback de los botones
+  // (solicitud enviada, cooldown, etc. — en stackService).
+  await interaction.deferReply();
 
   const stacks = await listActiveStacks(context, guild);
   if (stacks.length === 0) {
@@ -77,7 +80,10 @@ function formatStackLines(stack: ActiveStack): string {
     stack.openSlots > 0
       ? `${stack.openSlots} de ${stack.maxSlots} libres (${stack.currentCount}/${stack.maxSlots})`
       : 'Completo';
-  const voice = stack.voiceChannelId ? ` · 🔊 <#${stack.voiceChannelId}>` : '';
+  const voice = stack.voiceChannelId ? ` · 🔊 <#${stack.voiceChannelId}>`
+    : stack.status === 'in_game'
+      ? ' · 🎧 Sin voz (jugando en LoL)'
+      : '';
   return [
     `**${stack.name}**${voice}`,
     `└ Estado: ${status}`,
