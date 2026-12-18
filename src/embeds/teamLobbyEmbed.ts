@@ -57,7 +57,10 @@ export function buildTeamLobbyView(lobby: TeamLobby): TeamLobbyView {
       .setEmoji('🚪')
       .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
-      .setCustomId('team_close')
+      // El channelId del canal de voz viaja en el customId: permite cerrar la
+      // sala aunque el registro del team ya no exista (p. ej. tras un reinicio
+      // de Render), en vez de dejar el canal huérfano.
+      .setCustomId(`team_close:${lobby.voiceChannelId}`)
       .setLabel('Cerrar sala')
       .setEmoji('🗑️')
       .setStyle(ButtonStyle.Danger),
