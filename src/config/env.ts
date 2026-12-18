@@ -41,6 +41,8 @@ const envSchema = z.object({
   WELCOME_CHANNEL_ID: snowflake.optional(),
   RANK_ALERTS_CHANNEL_ID: snowflake.optional(),
   MATCH_REPORTS_CHANNEL_ID: snowflake.optional(),
+  EVENTS_HUB_CHANNEL_ID: snowflake.optional(),
+  WEEKLY_REPORT_CHANNEL_ID: snowflake.optional(),
   RIOT_API_KEY: z.string().trim().min(1, 'falta la API Key de Riot'),
   RIOT_PLATFORM: z.enum(RIOT_PLATFORMS).default('la1'),
   RIOT_REGION: z.enum(RIOT_REGIONS).default('americas'),
@@ -67,6 +69,10 @@ export interface AppConfig {
   welcomeChannelId: string;
   rankAlertsChannelId: string;
   matchReportsChannelId: string;
+  /** Hub de eventos fijo (Clash, skins, torneos); override opcional por env. */
+  eventsHubChannelId: string;
+  /** Canal fijo de reportes semanales; override opcional por env. */
+  weeklyReportChannelId: string;
   riotApiKey: string;
   riotPlatform: RiotPlatform;
   riotRegion: RiotRegion;
@@ -88,6 +94,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     'WELCOME_CHANNEL_ID',
     'RANK_ALERTS_CHANNEL_ID',
     'MATCH_REPORTS_CHANNEL_ID',
+    'EVENTS_HUB_CHANNEL_ID',
+    'WEEKLY_REPORT_CHANNEL_ID',
   ] as const) {
     const value = normalized[key];
     if (value !== undefined && value.trim().length === 0) {
@@ -112,6 +120,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     welcomeChannelId: value.WELCOME_CHANNEL_ID ?? value.DISCORD_CHANNEL_ID,
     rankAlertsChannelId: value.RANK_ALERTS_CHANNEL_ID ?? '1557880079407906909',
     matchReportsChannelId: value.MATCH_REPORTS_CHANNEL_ID ?? value.DISCORD_CHANNEL_ID,
+    eventsHubChannelId: value.EVENTS_HUB_CHANNEL_ID ?? '1557904479213461615',
+    weeklyReportChannelId: value.WEEKLY_REPORT_CHANNEL_ID ?? '1557880079407906909',
     riotApiKey: value.RIOT_API_KEY,
     riotPlatform: value.RIOT_PLATFORM,
     riotRegion: value.RIOT_REGION,

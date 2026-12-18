@@ -79,3 +79,114 @@ export interface RankChange {
   kind: RankChangeKind;
   queueType: RankedQueueType;
 }
+
+// ── Scheduler persistente (scheduled_jobs) ─────────────────────────────────
+
+export type ScheduledJobType = 'clash' | 'skins' | 'weekly_report';
+export type ScheduledJobSchedule = 'weekly' | 'interval';
+
+export interface ScheduledJob {
+  jobKey: string;
+  jobType: ScheduledJobType;
+  name: string;
+  channelId: string;
+  scheduleKind: ScheduledJobSchedule;
+  /** 0 = domingo … 6 = sábado (solo jobs semanales). */
+  dayOfWeek: number | null;
+  /** Hora (America/Bogota) y minuto del disparo. */
+  hour: number;
+  minute: number;
+  /** Periodo entre ejecuciones (solo jobs por intervalo). */
+  intervalMinutes: number | null;
+  enabled: boolean;
+  lastRunAt: string | null;
+}
+
+export interface DefaultScheduledJob {
+  jobKey: string;
+  jobType: ScheduledJobType;
+  name: string;
+  channelId: string;
+  scheduleKind: ScheduledJobSchedule;
+  dayOfWeek: number | null;
+  hour: number;
+  minute: number;
+  intervalMinutes: number | null;
+}
+
+// ── Ofertas de skins (skin_deals) ──────────────────────────────────────────
+
+export interface SkinDeal {
+  id: number;
+  championName: string;
+  skinName: string;
+  discountPct: number;
+  originalPrice: string | null;
+  discountPrice: string | null;
+  expiresAt: string | null;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface NewSkinDeal {
+  championName: string;
+  skinName: string;
+  discountPct: number;
+  originalPrice?: string | null;
+  discountPrice?: string | null;
+  expiresAt?: string | null;
+  createdBy: string;
+}
+
+// ── Clash (clash_events + clash_signups) ───────────────────────────────────
+
+export type ClashEventStatus = 'abierto' | 'cerrado';
+export type ClashSignupRole = 'voy' | 'suplente';
+
+export interface ClashEvent {
+  id: number;
+  title: string;
+  description: string | null;
+  channelId: string;
+  messageId: string | null;
+  startsAt: string;
+  createdBy: string;
+  status: ClashEventStatus;
+  reminder24hSent: boolean;
+  reminder1hSent: boolean;
+  createdAt: string;
+}
+
+export interface ClashSignup {
+  eventId: number;
+  discordId: string;
+  role: ClashSignupRole;
+}
+
+// ── Torneos 1v1 ARAM ───────────────────────────────────────────────────────
+
+export type TournamentStatus = 'abierto' | 'en_curso' | 'cerrado';
+
+export interface Tournament {
+  id: number;
+  name: string;
+  channelId: string;
+  voiceCategoryId: string | null;
+  status: TournamentStatus;
+  createdBy: string;
+  createdAt: string;
+  closedAt: string | null;
+  winnerDiscordId: string | null;
+}
+
+export interface TournamentMatch {
+  id: number;
+  tournamentId: number;
+  roundNum: number;
+  slot: number;
+  player1Id: string | null;
+  player2Id: string | null;
+  voiceChannelId: string | null;
+  winnerId: string | null;
+  reportedBy: string | null;
+}

@@ -1,6 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import { Client, Events, GatewayIntentBits, Partials } from 'discord.js';
 import { commandCollection } from './commands/index.js';
+import { handleClashButton } from './commands/clash-aviso.js';
 import { handleInviteAll, handleSelectInvite } from './commands/sin-vincular.js';
 import { loadConfig } from './config/env.js';
 import { buildWelcomeEmbed } from './embeds/welcomeEmbed.js';
@@ -14,6 +15,7 @@ import { toUserMessage } from './utils/errors.js';
 import { logger, setLogLevel } from './utils/logger.js';
 import { ensureVerifiedRole } from './utils/roles.js';
 import { MatchWorker } from './workers/matchWorker.js';
+import { buildDefaultScheduledJobs, SchedulerWorker } from './workers/schedulerWorker.js';
 import {
   DEFAULT_TEAM_POLL_INTERVAL_MS,
   TeamMatchWorker,
@@ -63,6 +65,14 @@ async function main(): Promise<void> {
   // Crea el esquema (tablas) antes de iniciar el cliente de Discord y el worker.
   await services.database.init();
 
+  // Siembra idempotente de la agenda persistente (ON CONFLICT DO NOTHING: los
+  // overrides hechos en la BD sobreviven a reinicios de Render).
+  await services.database
+    .ensureDefaultScheduledJobs(buildDefaultScheduledJobs(config))
+    .catch((error: unknown) => {
+      logger.error('No se pudo sembrar la agenda persistente', { error });
+    });
+
   const client = new Client({
     intents: [
       GatewayIntentBits.Guilds,
@@ -97,6 +107,9 @@ async function main(): Promise<void> {
       try {
         if (interaction.customId.startsWith('team_')) {
           await teamLobbies.handleButton(interaction);
+        } else if (interaction.customId.startsWith('clash:')) {
+          // Botones de los avisos de Clash: clash:voy:<id>, clash:suplente:<id>, clash:paso:<id>
+          await handleClashButton(interaction, context);
         } else if (interaction.customId === 'sinvin_invite_all') {
           await handleInviteAll(interaction, context);
         }
@@ -230,10 +243,16 @@ async function main(): Promise<void> {
   });
   teamWorker.start();
 
+  // Scheduler persistente (scheduled_jobs en Neon): reportes semanales,
+  // resumen de skins y recordatorios de Clash, con deduplicación tras reinicios.
+  const schedulerWorker = new SchedulerWorker({ context });
+  schedulerWorker.start();
+
   const shutdown = (signal: string): void => {
     logger.info(`Recibida señal ${signal}; cerrando el bot`);
     worker.stop();
     teamWorker.stop();
+    schedulerWorker.stop();
     server.close();
     void (async () => {
       await services.database.close().catch(() => undefined);

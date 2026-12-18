@@ -1,5 +1,22 @@
 import { Pool, types } from 'pg';
-import type { LinkedUser, MatchReportRow, MatchReportStatus } from '../types/app.js';
+import type {
+  ClashEvent,
+  ClashEventStatus,
+  ClashSignup,
+  ClashSignupRole,
+  DefaultScheduledJob,
+  LinkedUser,
+  MatchReportRow,
+  MatchReportStatus,
+  NewSkinDeal,
+  ScheduledJob,
+  ScheduledJobSchedule,
+  ScheduledJobType,
+  SkinDeal,
+  Tournament,
+  TournamentMatch,
+  TournamentStatus,
+} from '../types/app.js';
 import type { RankSnapshot } from '../types/riot.js';
 
 // node-postgres devuelve INT8 (BIGINT) como string para no perder precisión.
@@ -56,6 +73,94 @@ CREATE TABLE IF NOT EXISTS api_cache (
 );
 
 CREATE INDEX IF NOT EXISTS idx_api_cache_expires ON api_cache (expires_at);
+
+-- Scheduler persistente: sobrevive a reinicios de Render (last_run_at deduplica).
+CREATE TABLE IF NOT EXISTS scheduled_jobs (
+  job_key TEXT PRIMARY KEY,
+  job_type TEXT NOT NULL CHECK (job_type IN ('clash', 'skins', 'weekly_report')),
+  name TEXT NOT NULL,
+  channel_id TEXT NOT NULL,
+  schedule_kind TEXT NOT NULL CHECK (schedule_kind IN ('weekly', 'interval')),
+  day_of_week INTEGER,
+  hour INTEGER NOT NULL DEFAULT 0,
+  minute INTEGER NOT NULL DEFAULT 0,
+  interval_minutes INTEGER,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  last_run_at TEXT,
+  updated_at TEXT NOT NULL
+);
+
+-- Ofertas/descuentos de skins cargados manualmente (no hay endpoint oficial de
+-- Your Shop en la API de Riot; el admin registra las ofertas con /ofertas-skins).
+CREATE TABLE IF NOT EXISTS skin_deals (
+  id INTEGER PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+  champion_name TEXT NOT NULL,
+  skin_name TEXT NOT NULL,
+  discount_pct INTEGER NOT NULL,
+  original_price TEXT,
+  discount_price TEXT,
+  expires_at TEXT,
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+-- Avisos de Clash con inscripción por botones (Voy / Suplente / Paso).
+CREATE TABLE IF NOT EXISTS clash_events (
+  id INTEGER PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+  title TEXT NOT NULL,
+  description TEXT,
+  channel_id TEXT NOT NULL,
+  message_id TEXT,
+  starts_at TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'abierto' CHECK (status IN ('abierto', 'cerrado')),
+  reminder_24h_sent INTEGER NOT NULL DEFAULT 0,
+  reminder_1h_sent INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS clash_signups (
+  event_id INTEGER NOT NULL REFERENCES clash_events(id) ON DELETE CASCADE,
+  discord_id TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('voy', 'suplente')),
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (event_id, discord_id)
+);
+
+-- Torneos 1v1 ARAM: inscripción, llaves (single-elimination) y
+-- canales de voz temporales creados bajo una categoría fija.
+CREATE TABLE IF NOT EXISTS tournaments (
+  id INTEGER PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+  name TEXT NOT NULL,
+  channel_id TEXT NOT NULL,
+  voice_category_id TEXT,
+  status TEXT NOT NULL DEFAULT 'abierto' CHECK (status IN ('abierto', 'en_curso', 'cerrado')),
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  closed_at TEXT,
+  winner_discord_id TEXT
+);
+
+CREATE TABLE IF NOT EXISTS tournament_signups (
+  tournament_id INTEGER NOT NULL REFERENCES tournaments(id) ON DELETE CASCADE,
+  discord_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (tournament_id, discord_id)
+);
+
+CREATE TABLE IF NOT EXISTS tournament_matches (
+  id INTEGER PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+  tournament_id INTEGER NOT NULL REFERENCES tournaments(id) ON DELETE CASCADE,
+  round_num INTEGER NOT NULL,
+  slot INTEGER NOT NULL,
+  player1_id TEXT,
+  player2_id TEXT,
+  voice_channel_id TEXT,
+  winner_id TEXT,
+  reported_by TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE (tournament_id, round_num, slot)
+);
 `;
 
 const LINKED_USER_INSERT_SQL = `
@@ -123,6 +228,94 @@ interface MatchReportRecord {
 interface CacheEntryRecord {
   value_json: string;
   expires_at: number;
+}
+
+interface ScheduledJobRecord {
+  job_key: string;
+  job_type: ScheduledJobType;
+  name: string;
+  channel_id: string;
+  schedule_kind: ScheduledJobSchedule;
+  day_of_week: number | null;
+  hour: number;
+  minute: number;
+  interval_minutes: number | null;
+  enabled: number;
+  last_run_at: string | null;
+}
+
+interface SkinDealRecord {
+  id: number;
+  champion_name: string;
+  skin_name: string;
+  discount_pct: number;
+  original_price: string | null;
+  discount_price: string | null;
+  expires_at: string | null;
+  created_by: string;
+  created_at: string;
+}
+
+interface ClashEventRecord {
+  id: number;
+  title: string;
+  description: string | null;
+  channel_id: string;
+  message_id: string | null;
+  starts_at: string;
+  created_by: string;
+  status: ClashEventStatus;
+  reminder_24h_sent: number;
+  reminder_1h_sent: number;
+  created_at: string;
+}
+
+interface ClashSignupRecord {
+  event_id: number;
+  discord_id: string;
+  role: ClashSignupRole;
+}
+
+interface TournamentRecord {
+  id: number;
+  name: string;
+  channel_id: string;
+  voice_category_id: string | null;
+  status: TournamentStatus;
+  created_by: string;
+  created_at: string;
+  closed_at: string | null;
+  winner_discord_id: string | null;
+}
+
+interface TournamentMatchRecord {
+  id: number;
+  tournament_id: number;
+  round_num: number;
+  slot: number;
+  player1_id: string | null;
+  player2_id: string | null;
+  voice_channel_id: string | null;
+  winner_id: string | null;
+  reported_by: string | null;
+}
+
+interface IdRecord {
+  id: number;
+}
+
+/** Extrae el id de un RETURNING; lanza si la consulta no devolvió filas. */
+function firstReturningId(rows: readonly IdRecord[]): number {
+  const row = rows[0];
+  if (!row) throw new Error('La consulta RETURNING id no devolvió ninguna fila');
+  return row.id;
+}
+
+export interface WeeklyMatchRow {
+  discordId: string;
+  win: boolean | null;
+  playedAt: number | null;
+  payloadJson: string | null;
 }
 
 export interface NewMatchReport {
@@ -454,6 +647,335 @@ export class BotDatabase {
     return result.rowCount ?? 0;
   }
 
+  // ── Scheduler persistente (scheduled_jobs) ───────────────────────────────
+
+  /**
+   * Siembra los jobs por defecto de forma idempotente: inserta solo los que no
+   * existen (ON CONFLICT DO NOTHING), de modo que los overrides hechos en la BD
+   * (p. ej. channel_id) sobreviven a reinicios de Render sin ser pisados.
+   */
+  async ensureDefaultScheduledJobs(jobs: readonly DefaultScheduledJob[]): Promise<void> {
+    const now = new Date().toISOString();
+    for (const job of jobs) {
+      await this.pool.query(
+        `INSERT INTO scheduled_jobs
+           (job_key, job_type, name, channel_id, schedule_kind, day_of_week, hour, minute, interval_minutes, enabled, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, $10)
+         ON CONFLICT (job_key) DO NOTHING`,
+        [
+          job.jobKey,
+          job.jobType,
+          job.name,
+          job.channelId,
+          job.scheduleKind,
+          job.dayOfWeek,
+          job.hour,
+          job.minute,
+          job.intervalMinutes,
+          now,
+        ],
+      );
+    }
+  }
+
+  async listScheduledJobs(): Promise<ScheduledJob[]> {
+    const rows = await this.selectRows<ScheduledJobRecord>(
+      'SELECT * FROM scheduled_jobs ORDER BY job_key ASC',
+    );
+    return rows.map((row) => this.mapScheduledJob(row));
+  }
+
+  async getScheduledJob(jobKey: string): Promise<ScheduledJob | null> {
+    const rows = await this.selectRows<ScheduledJobRecord>(
+      'SELECT * FROM scheduled_jobs WHERE job_key = $1',
+      [jobKey],
+    );
+    return rows[0] ? this.mapScheduledJob(rows[0]) : null;
+  }
+
+  async setScheduledJobEnabled(jobKey: string, enabled: boolean): Promise<boolean> {
+    const result = await this.pool.query(
+      'UPDATE scheduled_jobs SET enabled = $1, updated_at = $2 WHERE job_key = $3',
+      [enabled ? 1 : 0, new Date().toISOString(), jobKey],
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  /** Marca la última ejecución (deduplicación tras reinicios: vive en la BD). */
+  async markScheduledJobRun(jobKey: string, atIso: string): Promise<void> {
+    await this.pool.query(
+      'UPDATE scheduled_jobs SET last_run_at = $1, updated_at = $1 WHERE job_key = $2',
+      [atIso, jobKey],
+    );
+  }
+
+  // ── Ofertas de skins (skin_deals) ────────────────────────────────────────
+
+  /** Ofertas vigentes; con `includeExpired` devuelve todas (histórico). */
+  async listSkinDeals(includeExpired = false): Promise<SkinDeal[]> {
+    const nowIso = new Date().toISOString();
+    const sql = includeExpired
+      ? 'SELECT * FROM skin_deals ORDER BY created_at DESC'
+      : 'SELECT * FROM skin_deals WHERE expires_at IS NULL OR expires_at > $1 ORDER BY created_at DESC';
+    const rows = await this.selectRows<SkinDealRecord>(sql, includeExpired ? [] : [nowIso]);
+    return rows.map((row) => this.mapSkinDeal(row));
+  }
+
+  async addSkinDeal(deal: NewSkinDeal): Promise<number> {
+    const rows = await this.selectRows<IdRecord>(
+      `INSERT INTO skin_deals
+         (champion_name, skin_name, discount_pct, original_price, discount_price, expires_at, created_by, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       RETURNING id`,
+      [
+        deal.championName,
+        deal.skinName,
+        deal.discountPct,
+        deal.originalPrice ?? null,
+        deal.discountPrice ?? null,
+        deal.expiresAt ?? null,
+        deal.createdBy,
+        new Date().toISOString(),
+      ],
+    );
+    return firstReturningId(rows);
+  }
+
+  async deleteExpiredSkinDeals(): Promise<number> {
+    const result = await this.pool.query(
+      'DELETE FROM skin_deals WHERE expires_at IS NOT NULL AND expires_at <= $1',
+      [new Date().toISOString()],
+    );
+    return result.rowCount ?? 0;
+  }
+
+  async clearSkinDeals(): Promise<number> {
+    const result = await this.pool.query('DELETE FROM skin_deals');
+    return result.rowCount ?? 0;
+  }
+
+  // ── Clash (clash_events + clash_signups) ─────────────────────────────────
+
+  async createClashEvent(event: {
+    title: string;
+    description: string | null;
+    channelId: string;
+    startsAt: string;
+    createdBy: string;
+  }): Promise<number> {
+    const rows = await this.selectRows<IdRecord>(
+      `INSERT INTO clash_events (title, description, channel_id, starts_at, created_by, status, created_at)
+       VALUES ($1, $2, $3, $4, $5, 'abierto', $6)
+       RETURNING id`,
+      [event.title, event.description, event.channelId, event.startsAt, event.createdBy, new Date().toISOString()],
+    );
+    return firstReturningId(rows);
+  }
+
+  async setClashEventMessageId(eventId: number, messageId: string): Promise<void> {
+    await this.pool.query('UPDATE clash_events SET message_id = $1 WHERE id = $2', [
+      messageId,
+      eventId,
+    ]);
+  }
+
+  async getClashEvent(id: number): Promise<ClashEvent | null> {
+    const rows = await this.selectRows<ClashEventRecord>(
+      'SELECT * FROM clash_events WHERE id = $1',
+      [id],
+    );
+    return rows[0] ? this.mapClashEvent(rows[0]) : null;
+  }
+
+  /** Eventos abiertos (aún no cerrados), del más próximo al más lejano. */
+  async listOpenClashEvents(): Promise<ClashEvent[]> {
+    const rows = await this.selectRows<ClashEventRecord>(
+      "SELECT * FROM clash_events WHERE status = 'abierto' ORDER BY starts_at ASC",
+    );
+    return rows.map((row) => this.mapClashEvent(row));
+  }
+
+  async closeClashEvent(id: number): Promise<void> {
+    await this.pool.query("UPDATE clash_events SET status = 'cerrado' WHERE id = $1", [id]);
+  }
+
+  async markClashReminder(eventId: number, level: '24h' | '1h'): Promise<void> {
+    const column = level === '24h' ? 'reminder_24h_sent' : 'reminder_1h_sent';
+    await this.pool.query(`UPDATE clash_events SET ${column} = 1 WHERE id = $1`, [eventId]);
+  }
+
+  async upsertClashSignup(
+    eventId: number,
+    discordId: string,
+    role: ClashSignupRole,
+  ): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO clash_signups (event_id, discord_id, role, created_at)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (event_id, discord_id) DO UPDATE SET role = EXCLUDED.role`,
+      [eventId, discordId, role, new Date().toISOString()],
+    );
+  }
+
+  async removeClashSignup(eventId: number, discordId: string): Promise<void> {
+    await this.pool.query('DELETE FROM clash_signups WHERE event_id = $1 AND discord_id = $2', [
+      eventId,
+      discordId,
+    ]);
+  }
+
+  async listClashSignups(eventId: number): Promise<ClashSignup[]> {
+    const rows = await this.selectRows<ClashSignupRecord>(
+      'SELECT * FROM clash_signups WHERE event_id = $1 ORDER BY created_at ASC',
+      [eventId],
+    );
+    return rows.map((row) => ({
+      eventId: row.event_id,
+      discordId: row.discord_id,
+      role: row.role,
+    }));
+  }
+
+  // ── Torneos 1v1 ARAM ─────────────────────────────────────────────────────
+
+  async createTournament(
+    name: string,
+    channelId: string,
+    voiceCategoryId: string | null,
+    createdBy: string,
+  ): Promise<number> {
+    const rows = await this.selectRows<IdRecord>(
+      `INSERT INTO tournaments (name, channel_id, voice_category_id, status, created_by, created_at)
+       VALUES ($1, $2, $3, 'abierto', $4, $5)
+       RETURNING id`,
+      [name, channelId, voiceCategoryId, createdBy, new Date().toISOString()],
+    );
+    return firstReturningId(rows);
+  }
+
+  async getTournament(id: number): Promise<Tournament | null> {
+    const rows = await this.selectRows<TournamentRecord>(
+      'SELECT * FROM tournaments WHERE id = $1',
+      [id],
+    );
+    return rows[0] ? this.mapTournament(rows[0]) : null;
+  }
+
+  /** Torneo activo (abierto o en_curso) más reciente, o null si no hay ninguno. */
+  async getLatestActiveTournament(): Promise<Tournament | null> {
+    const rows = await this.selectRows<TournamentRecord>(
+      "SELECT * FROM tournaments WHERE status <> 'cerrado' ORDER BY id DESC LIMIT 1",
+    );
+    return rows[0] ? this.mapTournament(rows[0]) : null;
+  }
+
+  /** Devuelve true si insertó la inscripción; false si ya estaba inscrito. */
+  async addTournamentSignup(tournamentId: number, discordId: string): Promise<boolean> {
+    const result = await this.pool.query(
+      `INSERT INTO tournament_signups (tournament_id, discord_id, created_at)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (tournament_id, discord_id) DO NOTHING`,
+      [tournamentId, discordId, new Date().toISOString()],
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  async listTournamentSignups(tournamentId: number): Promise<string[]> {
+    const rows = await this.selectRows<{ discord_id: string }>(
+      'SELECT discord_id FROM tournament_signups WHERE tournament_id = $1 ORDER BY created_at ASC',
+      [tournamentId],
+    );
+    return rows.map((row) => row.discord_id);
+  }
+
+  async setTournamentStatus(id: number, status: TournamentStatus): Promise<void> {
+    await this.pool.query('UPDATE tournaments SET status = $1 WHERE id = $2', [status, id]);
+  }
+
+  async closeTournament(id: number, winnerDiscordId: string): Promise<void> {
+    await this.pool.query(
+      "UPDATE tournaments SET status = 'cerrado', closed_at = $1, winner_discord_id = $2 WHERE id = $3",
+      [new Date().toISOString(), winnerDiscordId, id],
+    );
+  }
+
+  async createTournamentMatch(
+    tournamentId: number,
+    roundNum: number,
+    slot: number,
+    player1Id: string | null,
+    player2Id: string | null,
+  ): Promise<number> {
+    const rows = await this.selectRows<IdRecord>(
+      `INSERT INTO tournament_matches
+         (tournament_id, round_num, slot, player1_id, player2_id, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (tournament_id, round_num, slot) DO UPDATE SET
+         player1_id = EXCLUDED.player1_id,
+         player2_id = EXCLUDED.player2_id
+       RETURNING id`,
+      [tournamentId, roundNum, slot, player1Id, player2Id, new Date().toISOString()],
+    );
+    return firstReturningId(rows);
+  }
+
+  async listTournamentMatches(tournamentId: number): Promise<TournamentMatch[]> {
+    const rows = await this.selectRows<TournamentMatchRecord>(
+      'SELECT * FROM tournament_matches WHERE tournament_id = $1 ORDER BY round_num ASC, slot ASC',
+      [tournamentId],
+    );
+    return rows.map((row) => this.mapTournamentMatch(row));
+  }
+
+  async setTournamentMatchWinner(
+    matchId: number,
+    winnerId: string,
+    reportedBy: string,
+  ): Promise<void> {
+    await this.pool.query(
+      'UPDATE tournament_matches SET winner_id = $1, reported_by = $2 WHERE id = $3',
+      [winnerId, reportedBy, matchId],
+    );
+  }
+
+  async setTournamentMatchVoiceChannel(matchId: number, voiceChannelId: string): Promise<void> {
+    await this.pool.query(
+      'UPDATE tournament_matches SET voice_channel_id = $1 WHERE id = $2',
+      [voiceChannelId, matchId],
+    );
+  }
+
+  // ── Reporte semanal ──────────────────────────────────────────────────────
+
+  /** Partidas con resultado desde `sinceMs` (excluye baseline e ignoradas). */
+  async listWeeklyMatchRows(sinceMs: number): Promise<WeeklyMatchRow[]> {
+    const rows = await this.selectRows<{
+      discord_id: string;
+      win: number | null;
+      played_at: number | null;
+      payload_json: string | null;
+    }>(
+      `SELECT discord_id, win, played_at, payload_json
+       FROM match_reports
+       WHERE played_at >= $1 AND status IN ('pending', 'sent')`,
+      [sinceMs],
+    );
+    return rows.map((row) => ({
+      discordId: row.discord_id,
+      win: row.win === null ? null : row.win === 1,
+      playedAt: row.played_at,
+      payloadJson: row.payload_json,
+    }));
+  }
+
+  async listRankStates(queueType: string): Promise<RankSnapshot[]> {
+    const rows = await this.selectRows<RankStateRecord>(
+      'SELECT * FROM rank_state WHERE queue_type = $1',
+      [queueType],
+    );
+    return rows.map((row) => this.mapRankState(row));
+  }
+
   // ── Mappers ──────────────────────────────────────────────────────────────
 
   private mapLinkedUser(row: LinkedUserRecord): LinkedUser {
@@ -494,6 +1016,80 @@ export class BotDatabase {
       sentAt: row.sent_at,
       attempts: row.attempts,
       lastError: row.last_error,
+    };
+  }
+
+  private mapScheduledJob(row: ScheduledJobRecord): ScheduledJob {
+    return {
+      jobKey: row.job_key,
+      jobType: row.job_type,
+      name: row.name,
+      channelId: row.channel_id,
+      scheduleKind: row.schedule_kind,
+      dayOfWeek: row.day_of_week,
+      hour: row.hour,
+      minute: row.minute,
+      intervalMinutes: row.interval_minutes,
+      enabled: row.enabled === 1,
+      lastRunAt: row.last_run_at,
+    };
+  }
+
+  private mapSkinDeal(row: SkinDealRecord): SkinDeal {
+    return {
+      id: row.id,
+      championName: row.champion_name,
+      skinName: row.skin_name,
+      discountPct: row.discount_pct,
+      originalPrice: row.original_price,
+      discountPrice: row.discount_price,
+      expiresAt: row.expires_at,
+      createdBy: row.created_by,
+      createdAt: row.created_at,
+    };
+  }
+
+  private mapClashEvent(row: ClashEventRecord): ClashEvent {
+    return {
+      id: row.id,
+      title: row.title,
+      description: row.description,
+      channelId: row.channel_id,
+      messageId: row.message_id,
+      startsAt: row.starts_at,
+      createdBy: row.created_by,
+      status: row.status,
+      reminder24hSent: row.reminder_24h_sent === 1,
+      reminder1hSent: row.reminder_1h_sent === 1,
+      createdAt: row.created_at,
+    };
+  }
+
+  private mapTournament(row: TournamentRecord): Tournament {
+    return {
+      id: row.id,
+      name: row.name,
+      channelId: row.channel_id,
+      voiceCategoryId: row.voice_category_id,
+      status: row.status,
+      createdBy: row.created_by,
+      createdAt: row.created_at,
+      closedAt: row.closed_at,
+      winnerDiscordId: row.winner_discord_id,
+    };
+  }
+
+  private mapTournamentMatch(row: TournamentMatchRecord): TournamentMatch {
+    return {
+      id: row.id,
+      tournamentId: row.tournament_id,
+      roundNum: row.round_num,
+      slot: row.slot,
+      player1Id: row.player1_id,
+      player2Id: row.player2_id,
+      voiceChannelId: row.voice_channel_id,
+      winnerId: row.winner_id,
+      reportedBy: row.reported_by,
     };
   }
 }
