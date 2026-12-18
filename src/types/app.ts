@@ -14,6 +14,13 @@ export interface LinkedUser {
   tagLine: string;
   historyInitialized: boolean;
   linkedAt: string;
+  /** Discord id de quien ejecutó la vinculación (null = histórica/desconocida). */
+  linkedByDiscordId: string | null;
+  /**
+   * Momento (ISO) en que se intentó por UNA única vez notificar por DM la
+   * confirmación de vinculación con carta de perfil; null = pendiente.
+   */
+  linkDmNotifiedAt: string | null;
 }
 
 export type MatchReportStatus = 'pending' | 'sent' | 'ignored' | 'baseline';

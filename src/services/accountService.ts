@@ -44,8 +44,15 @@ export class AccountService {
   /**
    * Valida la cuenta con Riot, guarda el rango inicial y marca las últimas partidas
    * como línea base para que el worker no spamee reportes de partidas anteriores.
+   *
+   * `linkedByDiscordId` registra quién ejecutó la vinculación (el propio
+   * miembro o un administrador) para la atribución del DM de confirmación.
    */
-  async linkAccount(discordId: string, rawRiotId: string): Promise<LinkResult> {
+  async linkAccount(
+    discordId: string,
+    rawRiotId: string,
+    linkedByDiscordId: string | null = null,
+  ): Promise<LinkResult> {
     const { gameName, tagLine } = parseRiotId(rawRiotId);
 
     let account: RiotAccount;
@@ -70,7 +77,12 @@ export class AccountService {
     ]);
 
     if (sameAccount) {
-      await this.database.updateLinkedUserIdentity(discordId, account.gameName, account.tagLine);
+      await this.database.updateLinkedUserIdentity(
+        discordId,
+        account.gameName,
+        account.tagLine,
+        linkedByDiscordId,
+      );
       for (const rank of [ranks.solo, ranks.flex]) {
         if (!(await this.database.getRankState(account.puuid, rank.queueType))) {
           await this.database.saveRankState(rank);
@@ -113,6 +125,7 @@ export class AccountService {
       [ranks.solo, ranks.flex],
       baselineMatchIds,
       historyReady,
+      linkedByDiscordId,
     );
 
     const user = await this.database.getLinkedUserByDiscordId(discordId);

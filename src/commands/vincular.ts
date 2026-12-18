@@ -7,6 +7,7 @@ import {
   type User,
 } from 'discord.js';
 import { buildLinkEmbed } from '../embeds/linkEmbed.js';
+import { sendLinkConfirmationDm } from '../services/linkNotificationService.js';
 import { syncUserRolesAsync } from '../services/roleSyncService.js';
 import type { BotContext, SlashCommand } from '../types/bot.js';
 import { logger } from '../utils/logger.js';
@@ -60,7 +61,11 @@ export async function execute(
   }
 
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-  const result = await context.accounts.linkAccount(interaction.user.id, riotId);
+  const result = await context.accounts.linkAccount(
+    interaction.user.id,
+    riotId,
+    interaction.user.id,
+  );
   const embed = await buildLinkEmbed(result, context.ddragon);
 
   // Roles automáticos de rango/main tras vincular (fire-and-forget, no bloquea).
@@ -81,6 +86,10 @@ export async function execute(
     }
   }
   await interaction.editReply({ embeds: [embed], content: roleNote || undefined });
+
+  // DM de confirmación con carta de perfil (se envía una sola vez; best
+  // effort: si tiene los DMs cerrados (50007) queda marcado como notificado).
+  void sendLinkConfirmationDm(context, interaction.user.id, interaction.user.id);
 }
 
 /**
@@ -125,7 +134,11 @@ async function linkForAnotherMember(
   // PUID ya pertenece a otro miembro, `linkAccount` lanza
   // `AccountAlreadyLinkedError` con el dueño actual y el manejador global lo
   // responde con el mensaje (incluye la mención al usuario que lo tiene).
-  const result = await context.accounts.linkAccount(targetUser.id, riotId);
+  const result = await context.accounts.linkAccount(
+    targetUser.id,
+    riotId,
+    interaction.user.id,
+  );
 
   // Roles automáticos de rango/main del objetivo (fire-and-forget, no bloquea).
   syncUserRolesAsync(context, targetUser.id, 'vinculación administrativa vía /vincular');
@@ -161,38 +174,9 @@ async function linkForAnotherMember(
     riotId: `${result.user.gameName}#${result.user.tagLine}`,
   });
 
-  // DM informativo al objetivo (best effort: si tiene los DMs cerrados o
-  // cualquier otro fallo, solo se loguea y el comando no se rompe).
-  await sendAdminLinkConfirmationDM(targetMember, riotIdText);
-}
-
-/**
- * Envía por DM al miembro objetivo el aviso de que un administrador vinculó
- * su cuenta de Riot. Nunca lanza: los fallos (p. ej. error 50007 por DMs
- * cerrados) quedan en WARN.
- */
-async function sendAdminLinkConfirmationDM(
-  member: GuildMember,
-  riotIdText: string,
-): Promise<void> {
-  try {
-    const dm = await member.createDM();
-    await dm.send(
-      [
-        `🔗 ¡Hola ${member.displayName}! 👋`,
-        '',
-        `Un administrador acaba de vincular la cuenta de Riot **${riotIdText}** a tu usuario de Discord.`,
-        'Ya tienes acceso al servidor y tus roles de rango/main se asignan en automático.',
-        '',
-        'Si no reconoces esta vinculación, habla con un administrador o usa `/desvincular`.',
-      ].join('\n'),
-    );
-  } catch (error) {
-    logger.warn('No se pudo enviar el DM de confirmación de vinculación administrativa', {
-      userId: member.id,
-      error,
-    });
-  }
+  // DM de confirmación con carta de perfil y atribución al administrador
+  // (se envía una sola vez; best effort: los fallos quedan en WARN).
+  void sendLinkConfirmationDm(context, targetUser.id, interaction.user.id);
 }
 
 export const command: SlashCommand = { data, execute };

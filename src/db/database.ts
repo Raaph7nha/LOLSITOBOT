@@ -209,12 +209,16 @@ CREATE TABLE IF NOT EXISTS server_info_state (
 ALTER TABLE clash_events ADD COLUMN IF NOT EXISTS discord_event_id TEXT;
 ALTER TABLE tournaments ADD COLUMN IF NOT EXISTS starts_at TEXT;
 ALTER TABLE tournaments ADD COLUMN IF NOT EXISTS discord_event_id TEXT;
+-- Atribución de la vinculación + marca única de DM de confirmación con carta
+-- de perfil (linkNotificationService).
+ALTER TABLE linked_users ADD COLUMN IF NOT EXISTS linked_by_discord_id TEXT;
+ALTER TABLE linked_users ADD COLUMN IF NOT EXISTS link_dm_notified_at TIMESTAMPTZ;
 `;
 
 const LINKED_USER_INSERT_SQL = `
   INSERT INTO linked_users
-    (discord_id, puuid, game_name, tag_line, history_initialized, linked_at)
-  VALUES ($1, $2, $3, $4, $5, $6)
+    (discord_id, puuid, game_name, tag_line, history_initialized, linked_at, linked_by_discord_id)
+  VALUES ($1, $2, $3, $4, $5, $6, $7)
 `;
 
 const RANK_UPSERT_SQL = `
@@ -244,6 +248,8 @@ interface LinkedUserRecord {
   tag_line: string;
   history_initialized: number;
   linked_at: string;
+  linked_by_discord_id: string | null;
+  link_dm_notified_at: Date | string | null;
 }
 
 interface RankStateRecord {
@@ -488,10 +494,14 @@ export class BotDatabase {
    * para no notificar partidas antiguas. Se ejecuta en una transacción.
    */
   async replaceLinkedAccount(
-    user: Omit<LinkedUser, 'historyInitialized' | 'linkedAt'>,
+    user: Omit<
+      LinkedUser,
+      'historyInitialized' | 'linkedAt' | 'linkedByDiscordId' | 'linkDmNotifiedAt'
+    >,
     ranks: RankSnapshot[],
     baselineMatchIds: string[],
     historyInitialized: boolean,
+    linkedByDiscordId: string | null = null,
   ): Promise<void> {
     const client = await this.pool.connect();
     try {
@@ -507,6 +517,7 @@ export class BotDatabase {
         user.tagLine,
         historyInitialized ? 1 : 0,
         now,
+        linkedByDiscordId,
       ]);
 
       for (const rank of ranks) {
@@ -530,10 +541,45 @@ export class BotDatabase {
     }
   }
 
-  async updateLinkedUserIdentity(discordId: string, gameName: string, tagLine: string): Promise<void> {
+  /**
+   * Actualiza la identidad (Riot ID) de un vínculo existente. Guarda quién
+   * re-vinculó y reinicia `link_dm_notified_at = NULL` para que el miembro
+   * reciba por DM su nueva carta de perfil actualizada.
+   */
+  async updateLinkedUserIdentity(
+    discordId: string,
+    gameName: string,
+    tagLine: string,
+    linkedByDiscordId: string | null = null,
+  ): Promise<void> {
     await this.pool.query(
-      'UPDATE linked_users SET game_name = $1, tag_line = $2 WHERE discord_id = $3',
-      [gameName, tagLine, discordId],
+      `UPDATE linked_users
+       SET game_name = $1, tag_line = $2, linked_by_discord_id = $3, link_dm_notified_at = NULL
+       WHERE discord_id = $4`,
+      [gameName, tagLine, linkedByDiscordId, discordId],
+    );
+  }
+
+  /**
+   * Usuarios vinculados a los que aún no se les ha intentado notificar por DM
+   * la confirmación (`link_dm_notified_at IS NULL`). Lo consume el backfill
+   * de arranque de linkNotificationService.
+   */
+  async listLinkedUsersPendingDmNotification(): Promise<LinkedUser[]> {
+    const rows = await this.selectRows<LinkedUserRecord>(
+      'SELECT * FROM linked_users WHERE link_dm_notified_at IS NULL ORDER BY linked_at ASC',
+    );
+    return rows.map((row) => this.mapLinkedUser(row));
+  }
+
+  /**
+   * Marca `link_dm_notified_at = NOW()`: el DM de confirmación de vinculación
+   * ya se intentó una vez (enviado o DMs cerrados) y no debe reintentarse.
+   */
+  async markLinkDmNotified(discordId: string): Promise<void> {
+    await this.pool.query(
+      'UPDATE linked_users SET link_dm_notified_at = NOW() WHERE discord_id = $1',
+      [discordId],
     );
   }
 
@@ -1263,6 +1309,11 @@ export class BotDatabase {
       tagLine: row.tag_line,
       historyInitialized: row.history_initialized === 1,
       linkedAt: row.linked_at,
+      linkedByDiscordId: row.linked_by_discord_id,
+      linkDmNotifiedAt:
+        row.link_dm_notified_at instanceof Date
+          ? row.link_dm_notified_at.toISOString()
+          : row.link_dm_notified_at ?? null,
     };
   }
 

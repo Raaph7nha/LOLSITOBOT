@@ -25,6 +25,10 @@ import {
 } from './services/channelSetupService.js';
 import { publishServerInfoBoard } from './services/infoBoardService.js';
 import { createAppServices } from './services/index.js';
+import {
+  backfillLinkConfirmationDms,
+  sendLinkConfirmationDm,
+} from './services/linkNotificationService.js';
 import { syncUserRolesAsync } from './services/roleSyncService.js';
 import { handleStacksButton } from './services/stackService.js';
 import { TeamLobbyService } from './services/teamLobbyService.js';
@@ -211,8 +215,14 @@ async function main(): Promise<void> {
     void ensureWelcomeChannelsOnReady(readyClient, services.database);
 
     // Sincronización única de miembros tras conectar (fire-and-forget con su
-    // propio try/catch: un fallo aquí jamás debe romper el arranque).
-    void syncGuildMembersOnReady(readyClient);
+    // propio try/catch: un fallo aquí jamás debe romper el arranque). Tras
+    // sincronizar, backfill de DMs de confirmación con carta de perfil a los
+    // ya vinculados que nunca han sido notificados (uno por uno, ~1.5 s).
+    void syncGuildMembersOnReady(readyClient)
+      .catch((error: unknown) =>
+        logger.warn('Falló la sincronización de miembros al conectar', { error }),
+      )
+      .then(() => backfillLinkConfirmationDms(context));
   });
 
   client.on(Events.Error, (error) => {
@@ -379,7 +389,11 @@ async function main(): Promise<void> {
     }
 
     try {
-      const result = await context.accounts.linkAccount(message.author.id, text);
+      const result = await context.accounts.linkAccount(
+        message.author.id,
+        text,
+        message.author.id,
+      );
 
       const roleId = config.verifiedRoleId;
       if (roleId) {
@@ -401,6 +415,10 @@ async function main(): Promise<void> {
       await message.reply(
         `✅ ¡Vinculación exitosa! **${result.user.gameName}#${result.user.tagLine}** ya quedó conectada a tu usuario de Discord.`,
       );
+
+      // DM de confirmación con carta de perfil (se envía una sola vez;
+      // best effort: si tiene los DMs cerrados (50007), queda marcado).
+      void sendLinkConfirmationDm(context, message.author.id, message.author.id);
     } catch (error) {
       await message.reply(`❌ No pude vincular tu cuenta. ${toUserMessage(error)}`);
     }
