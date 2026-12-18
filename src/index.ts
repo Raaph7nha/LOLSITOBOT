@@ -23,6 +23,7 @@ import {
   handleChannelSetupSelect,
   ensureWelcomeChannel,
 } from './services/channelSetupService.js';
+import { publishServerInfoBoard } from './services/infoBoardService.js';
 import { createAppServices } from './services/index.js';
 import { syncUserRolesAsync } from './services/roleSyncService.js';
 import { handleStacksButton } from './services/stackService.js';
@@ -196,6 +197,14 @@ async function main(): Promise<void> {
       await registerGuildCommands(config);
     } catch (error) {
       logger.error('No se pudieron registrar los Slash Commands al iniciar', { error });
+    }
+
+    // Guía del servidor + catálogo dinámico de comandos (canal de información):
+    // @everyone solo en la primera publicación; después, auto-edición
+    // silenciosa si cambian los comandos (nunca rompe el arranque).
+    const infoGuild = readyClient.guilds.cache.get(config.discordGuildId);
+    if (infoGuild) {
+      void publishServerInfoBoard(context, infoGuild);
     }
 
     // Canal de bienvenida idempotente (bot_channels -> `welcome`) tras conectar.

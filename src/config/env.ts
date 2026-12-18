@@ -39,6 +39,7 @@ const envSchema = z.object({
   DISCORD_CHANNEL_ID: snowflake,
   VERIFIED_ROLE_ID: snowflake.optional(),
   WELCOME_CHANNEL_ID: snowflake.optional(),
+  INFO_CHANNEL_ID: snowflake.optional(),
   RANK_ALERTS_CHANNEL_ID: snowflake.optional(),
   MATCH_REPORTS_CHANNEL_ID: snowflake.optional(),
   EVENTS_HUB_CHANNEL_ID: snowflake.optional(),
@@ -67,6 +68,8 @@ export interface AppConfig {
   discordChannelId: string;
   verifiedRoleId: string | null;
   welcomeChannelId: string;
+  /** Canal de información de la guía del servidor; override opcional por env. */
+  infoChannelId: string;
   rankAlertsChannelId: string;
   matchReportsChannelId: string;
   /** Hub de eventos fijo (Clash, skins, torneos); override opcional por env. */
@@ -92,6 +95,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   for (const key of [
     'VERIFIED_ROLE_ID',
     'WELCOME_CHANNEL_ID',
+    'INFO_CHANNEL_ID',
     'RANK_ALERTS_CHANNEL_ID',
     'MATCH_REPORTS_CHANNEL_ID',
     'EVENTS_HUB_CHANNEL_ID',
@@ -118,6 +122,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     discordChannelId: value.DISCORD_CHANNEL_ID,
     verifiedRoleId: value.VERIFIED_ROLE_ID ?? null,
     welcomeChannelId: value.WELCOME_CHANNEL_ID ?? value.DISCORD_CHANNEL_ID,
+    infoChannelId: value.INFO_CHANNEL_ID ?? '1557863302510411829',
     rankAlertsChannelId: value.RANK_ALERTS_CHANNEL_ID ?? '1557880079407906909',
     matchReportsChannelId: value.MATCH_REPORTS_CHANNEL_ID ?? value.DISCORD_CHANNEL_ID,
     eventsHubChannelId: value.EVENTS_HUB_CHANNEL_ID ?? '1557904479213461615',

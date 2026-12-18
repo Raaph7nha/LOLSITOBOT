@@ -193,3 +193,19 @@ export interface TempVoiceChannel {
   emptySince: Date | null;
   createdAt: Date;
 }
+
+// ── Estado del mensaje vivo de la guía del servidor (server_info_state) ─────
+
+/**
+ * Estado persistido del mensaje vivo de la guía del servidor: deduplica la
+ * mención `@everyone` de la primera publicación y guarda el hash del
+ * contenido publicado para auto-editar solo cuando cambia.
+ */
+export interface ServerInfoState {
+  guildId: string;
+  channelId: string;
+  messageId: string | null;
+  contentHash: string | null;
+  initialAnnounced: boolean;
+  updatedAt: string;
+}

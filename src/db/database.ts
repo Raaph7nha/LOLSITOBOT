@@ -13,6 +13,7 @@ import type {
   ScheduledJob,
   ScheduledJobSchedule,
   ScheduledJobType,
+  ServerInfoState,
   TempVoiceChannel,
   Tournament,
   TournamentMatch,
@@ -191,6 +192,18 @@ CREATE TABLE IF NOT EXISTS temp_voice_channels (
 
 CREATE INDEX IF NOT EXISTS idx_temp_voice_empty_since ON temp_voice_channels (empty_since);
 
+-- Estado del mensaje vivo de la guía del servidor (canal de información):
+-- dedupe de la mención @everyone de la primera publicación y hash SHA-256
+-- del contenido publicado para auto-editar solo cuando cambia.
+CREATE TABLE IF NOT EXISTS server_info_state (
+  guild_id TEXT PRIMARY KEY,
+  channel_id TEXT NOT NULL,
+  message_id TEXT,
+  content_hash TEXT,
+  initial_announced BOOLEAN NOT NULL DEFAULT FALSE,
+  updated_at TEXT NOT NULL
+);
+
 -- Migraciones idempotentes (columnas añadidas a tablas ya existentes en Neon;
 -- ADD COLUMN IF NOT EXISTS no-op en bases nuevas donde el CREATE ya las incluye).
 ALTER TABLE clash_events ADD COLUMN IF NOT EXISTS discord_event_id TEXT;
@@ -335,6 +348,15 @@ interface BotChannelRecord {
   guild_id: string;
   channel_id: string;
   read_only: number;
+  updated_at: string;
+}
+
+interface ServerInfoStateRecord {
+  guild_id: string;
+  channel_id: string;
+  message_id: string | null;
+  content_hash: string | null;
+  initial_announced: boolean;
   updated_at: string;
 }
 
@@ -744,6 +766,52 @@ export class BotDatabase {
          read_only = EXCLUDED.read_only,
          updated_at = EXCLUDED.updated_at`,
       [featureKey, guildId, channelId, readOnly ? 1 : 0, new Date().toISOString()],
+    );
+  }
+
+  // ── Estado del mensaje vivo de la guía (server_info_state) ────────────────
+
+  async getServerInfoState(guildId: string): Promise<ServerInfoState | null> {
+    const rows = await this.selectRows<ServerInfoStateRecord>(
+      'SELECT * FROM server_info_state WHERE guild_id = $1',
+      [guildId],
+    );
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      guildId: row.guild_id,
+      channelId: row.channel_id,
+      messageId: row.message_id,
+      contentHash: row.content_hash,
+      initialAnnounced: row.initial_announced === true,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  async setServerInfoState(state: {
+    guildId: string;
+    channelId: string;
+    messageId: string | null;
+    contentHash: string | null;
+    initialAnnounced: boolean;
+  }): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO server_info_state (guild_id, channel_id, message_id, content_hash, initial_announced, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (guild_id) DO UPDATE SET
+         channel_id = EXCLUDED.channel_id,
+         message_id = EXCLUDED.message_id,
+         content_hash = EXCLUDED.content_hash,
+         initial_announced = EXCLUDED.initial_announced,
+         updated_at = EXCLUDED.updated_at`,
+      [
+        state.guildId,
+        state.channelId,
+        state.messageId,
+        state.contentHash,
+        state.initialAnnounced,
+        new Date().toISOString(),
+      ],
     );
   }
 
