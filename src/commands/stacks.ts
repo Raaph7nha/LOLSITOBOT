@@ -80,7 +80,10 @@ function formatStackLines(stack: ActiveStack): string {
     stack.openSlots > 0
       ? `${stack.openSlots} de ${stack.maxSlots} libres (${stack.currentCount}/${stack.maxSlots})`
       : 'Completo';
-  const voice = stack.voiceChannelId ? ` · 🔊 <#${stack.voiceChannelId}>`
+  const voice = stack.voiceChannelId
+    ? stack.locked
+      ? ` · 🔒 <#${stack.voiceChannelId}> (requiere solicitud)`
+      : ` · 🔊 <#${stack.voiceChannelId}>`
     : stack.status === 'in_game'
       ? ' · 🎧 Sin voz (jugando en LoL)'
       : '';

@@ -31,6 +31,7 @@ import {
   sendLinkConfirmationDm,
 } from './services/linkNotificationService.js';
 import { syncUserRolesAsync } from './services/roleSyncService.js';
+import { StackRoomService, handleStackRoomSelect } from './services/stackRoomService.js';
 import { handleStacksButton } from './services/stackService.js';
 import { TeamLobbyService } from './services/teamLobbyService.js';
 import { registerGuildCommands } from './scripts/registerGuildCommands.js';
@@ -223,6 +224,8 @@ async function main(): Promise<void> {
   });
   const teamLobbies = new TeamLobbyService(client, services.database);
   const context: BotContext = { ...services, client, teamLobbies };
+  // Salas privadas por solicitud (CREAR -> sala bloqueada + panel de stack).
+  const stackRooms = new StackRoomService({ context });
 
   client.once(Events.ClientReady, async (readyClient) => {
     logger.info('Bot conectado a Discord', {
@@ -327,6 +330,16 @@ async function main(): Promise<void> {
           await handleEventosSelect(interaction, context);
         } catch (error) {
           logger.error('Falló la interacción del menú de eventos', {
+            customId: interaction.customId,
+            error,
+          });
+        }
+      } else if (interaction.customId.startsWith('stackroom_')) {
+        // Panel de configuración de salas privadas (stackroom_mode/slots/looking)
+        try {
+          await handleStackRoomSelect(interaction, context);
+        } catch (error) {
+          logger.error('Falló la interacción del panel de sala privada', {
             customId: interaction.customId,
             error,
           });
@@ -464,7 +477,13 @@ async function main(): Promise<void> {
     try {
       await teamLobbies.handleVoiceStateUpdate(oldState, newState);
     } catch (error) {
-      logger.error('Falló el manejo de voiceStateUpdate', { error });
+      logger.error('Falló el manejo de voiceStateUpdate (lobbies)', { error });
+    }
+    try {
+      // Salas privadas por solicitud: CREAR -> sala bloqueada + conteo de vacíos.
+      await stackRooms.handleVoiceStateUpdate(oldState, newState);
+    } catch (error) {
+      logger.error('Falló el manejo de voiceStateUpdate (salas privadas)', { error });
     }
   });
 
@@ -497,12 +516,16 @@ async function main(): Promise<void> {
   // iniciar + barrido cada 30 s (persistente en Neon, sobrevive a reinicios).
   teamLobbies.startSweeper();
 
+  // Sweeper de salas privadas de stack: pasada inmediata + barrido cada 30 s.
+  stackRooms.startSweeper();
+
   const shutdown = (signal: string): void => {
     logger.info(`Recibida señal ${signal}; cerrando el bot`);
     worker.stop();
     teamWorker.stop();
     schedulerWorker.stop();
     teamLobbies.stopSweeper();
+    stackRooms.stopSweeper();
     server.close();
     void (async () => {
       await services.database.close().catch(() => undefined);

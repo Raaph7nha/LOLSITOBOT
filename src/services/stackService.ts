@@ -11,7 +11,7 @@ import {
   type VoiceChannel,
 } from 'discord.js';
 import { COLORS, FIXED_LOL_CHANNEL_IDS } from '../config/constants.js';
-import type { LinkedUser } from '../types/app.js';
+import type { LinkedUser, StackRoom } from '../types/app.js';
 import type { BotContext } from '../types/bot.js';
 import type { ActiveGame } from '../types/riot.js';
 import { queueLabel, truncate } from '../utils/format.js';
@@ -73,6 +73,8 @@ export interface ActiveStack {
   maxSlots: number;
   currentCount: number;
   openSlots: number;
+  /** Sala privada de `CREAR` (🔒): join solo por solicitud aprobada. */
+  locked: boolean;
 }
 
 interface StackDraft {
@@ -88,6 +90,9 @@ interface StackDraft {
     mode: string;
     startMs: number | null;
   } | null;
+  locked: boolean;
+  /** Capacity override for private rooms (`stack_rooms.max_slots`). */
+  slotOverride: number | null;
 }
 
 interface PendingJoinRequest {
@@ -100,6 +105,8 @@ interface PendingJoinRequest {
   memberIds: string[];
   /** Canal donde se ejecutó /stacks (fallback si el líder cierra DMs). */
   sourceChannelId: string;
+  /** Locked rooms do not raise userLimit upon acceptance (configured capacity). */
+  locked: boolean;
   createdAt: number;
 }
 
@@ -138,7 +145,9 @@ export async function listActiveStacks(
     applyGameSnapshots(guild, snapshots, drafts);
     return drafts
       .map(finalizeDraft)
-      .filter((stack) => stack.currentCount >= 2)
+      // Salas privadas (🔒) se muestran aunque solo esté el líder; el resto de
+      // stacks requiere ≥ 2 miembros.
+      .filter((stack) => stack.locked || stack.currentCount >= 2)
       .sort((a, b) => b.openSlots - a.openSlots || a.name.localeCompare(b.name));
   } catch (error) {
     logger.warn('No se pudo listar los stacks activos', { guildId: guild.id, error });
@@ -146,7 +155,10 @@ export async function listActiveStacks(
   }
 }
 
-/** a) Salas de voz de la categoría fija con ≥ 2 miembros humanos. */
+/**
+ * a) Salas de voz de la categoría fija: las privadas de `CREAR` (stack_rooms,
+ * 🔒) se incluyen con ≥ 1 miembro; el resto requiere ≥ 2 miembros humanos.
+ */
 async function collectVoiceStackDrafts(
   context: BotContext,
   guild: Guild,
@@ -164,6 +176,17 @@ async function collectVoiceStackDrafts(
     }
   }
 
+  // Private stack rooms (CREAR) are shown with 🔒 even if they have only 1 member.
+  const stackRooms = new Map<string, StackRoom>();
+  try {
+    const rooms = await context.database.listStackRooms();
+    for (const room of rooms) {
+      if (room.status === 'open' && room.lookingForPlayers) stackRooms.set(room.channelId, room);
+    }
+  } catch (error) {
+    logger.warn('Could not read private stack rooms', { guildId: guild.id, error });
+  }
+
   const drafts: StackDraft[] = [];
   for (const channel of channels) {
     if (channel.type !== ChannelType.GuildVoice) continue;
@@ -173,6 +196,27 @@ async function collectVoiceStackDrafts(
     if (channel.name.trim().toLowerCase() === 'crear') continue;
 
     const humans = [...channel.members.values()].filter((member) => !member.user.bot);
+
+    // Private room (stack_rooms): shown even with only the leader, with 🔒 and
+    // the configured capacity.
+    const stackRoom = stackRooms.get(channel.id);
+    if (stackRoom) {
+      if (humans.length < 1) continue;
+      drafts.push({
+        id: `voice:${channel.id}`,
+        name: channel.name,
+        voiceChannelId: channel.id,
+        textChannelId: null,
+        leaderId: stackRoom.leaderId,
+        memberIds: new Set(humans.map((member) => member.id)),
+        displayNames: new Map(humans.map((member) => [member.id, member.displayName])),
+        game: null,
+        locked: true,
+        slotOverride: stackRoom.maxSlots,
+      });
+      continue;
+    }
+
     if (humans.length < 2) continue;
 
     // Líder: creador del lobby de /buscar-team (si el canal es suyo); en
@@ -189,6 +233,8 @@ async function collectVoiceStackDrafts(
       memberIds: new Set(humans.map((member) => member.id)),
       displayNames: new Map(humans.map((member) => [member.id, member.displayName])),
       game: null,
+      locked: false,
+      slotOverride: null,
     });
   }
   return drafts;
@@ -356,6 +402,8 @@ function applyGameSnapshots(
         mode,
         startMs: snapshot.gameStartMs,
       },
+      locked: false,
+      slotOverride: null,
     });
   }
 }
@@ -366,9 +414,10 @@ function finalizeDraft(draft: StackDraft): ActiveStack {
     displayName: draft.displayNames.get(discordId) ?? 'Miembro',
   }));
   const maxSlots =
-    draft.game && draft.game.queueId === SOLO_DUO_QUEUE_ID
+    draft.slotOverride ??
+    (draft.game && draft.game.queueId === SOLO_DUO_QUEUE_ID
       ? MAX_SLOTS_SOLO_DUO
-      : MAX_SLOTS_DEFAULT;
+      : MAX_SLOTS_DEFAULT);
   const currentCount = members.length;
   const startMs = draft.game?.startMs ?? null;
   const gameMinutes =
@@ -389,6 +438,7 @@ function finalizeDraft(draft: StackDraft): ActiveStack {
     maxSlots,
     currentCount,
     openSlots: Math.max(0, maxSlots - currentCount),
+    locked: draft.locked,
   };
 }
 
@@ -511,6 +561,7 @@ async function handleJoinRequest(
     leaderId: stack.leaderId,
     memberIds: stack.members.map((member) => member.discordId),
     sourceChannelId: interaction.channelId,
+    locked: stack.locked,
     createdAt: nowMs,
   });
   requestCooldowns.set(key, nowMs);
@@ -704,11 +755,14 @@ async function handleJoinDecision(
     return;
   }
 
-  // Aceptar: si el canal de voz tiene userLimit > 0 y está lleno, súbelo en
-  // +1 (hasta 5) y otorga Connect al solicitante.
+  // Aceptar: otorga Connect al solicitante. En salas privadas (🔒) se respeta
+  // la capacidad configurada (NO se sube userLimit); los lobbies de
+  // /buscar-team mantienen el comportamiento anterior (+1 hasta 5 si está lleno).
   if (voiceChannel) {
     try {
+      const respectsConfiguredLimit = liveStack?.locked ?? request?.locked ?? false;
       if (
+        !respectsConfiguredLimit &&
         voiceChannel.userLimit > 0 &&
         voiceChannel.members.size >= voiceChannel.userLimit
       ) {

@@ -15,6 +15,7 @@ import type {
   ScheduledJobSchedule,
   ScheduledJobType,
   ServerInfoState,
+  StackRoom,
   TempVoiceChannel,
   Tournament,
   TournamentMatch,
@@ -219,6 +220,21 @@ CREATE TABLE IF NOT EXISTS live_scout_alerts (
   PRIMARY KEY (guild_id, game_id, channel_id)
 );
 
+-- Salas de voz privadas creadas al entrar a CREAR (stacks con solicitud):
+-- configuracion del stack (modo, cupos, busqueda de gente) + lifecycle de
+-- vacios (empty_since + sweeper de 30 s, mismo patron que temp_voice_channels).
+CREATE TABLE IF NOT EXISTS stack_rooms (
+  channel_id TEXT PRIMARY KEY,
+  guild_id TEXT NOT NULL,
+  leader_id TEXT NOT NULL,
+  mode TEXT NOT NULL DEFAULT 'Clash / Custom',
+  looking_for_players INTEGER NOT NULL DEFAULT 1,
+  max_slots INTEGER NOT NULL DEFAULT 2,
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
+  empty_since TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 -- Migraciones idempotentes (columnas añadidas a tablas ya existentes en Neon;
 -- ADD COLUMN IF NOT EXISTS no-op en bases nuevas donde el CREATE ya las incluye).
 ALTER TABLE clash_events ADD COLUMN IF NOT EXISTS discord_event_id TEXT;
@@ -389,6 +405,18 @@ interface LiveScoutAlertRecord {
   members_hash: string | null;
   created_at: Date | string;
   ended_at: Date | null;
+}
+
+interface StackRoomRecord {
+  channel_id: string;
+  guild_id: string;
+  leader_id: string;
+  mode: string;
+  looking_for_players: number;
+  max_slots: number;
+  status: string;
+  empty_since: Date | string | null;
+  created_at: Date | string;
 }
 
 interface TempVoiceChannelRecord {
@@ -941,6 +969,93 @@ export class BotDatabase {
        WHERE guild_id = $1 AND game_id = $2 AND channel_id = $3 AND ended_at IS NULL`,
       [guildId, gameId, channelId],
     );
+  }
+
+  // ── Salas privadas de stack (stack_rooms) ─────────────────────────────────
+
+  async createStackRoom(room: {
+    channelId: string;
+    guildId: string;
+    leaderId: string;
+    mode: string;
+    lookingForPlayers: boolean;
+    maxSlots: number;
+  }): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO stack_rooms (channel_id, guild_id, leader_id, mode, looking_for_players, max_slots, status, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, 'open', NOW())
+       ON CONFLICT (channel_id) DO NOTHING`,
+      [
+        room.channelId,
+        room.guildId,
+        room.leaderId,
+        room.mode,
+        room.lookingForPlayers ? 1 : 0,
+        room.maxSlots,
+      ],
+    );
+  }
+
+  async getStackRoom(channelId: string): Promise<StackRoom | null> {
+    const rows = await this.selectRows<StackRoomRecord>(
+      'SELECT * FROM stack_rooms WHERE channel_id = $1',
+      [channelId],
+    );
+    const row = rows[0];
+    return row ? this.mapStackRoom(row) : null;
+  }
+
+  /** Todas las salas registradas (cualquier estado), para el registro en memoria. */
+  async listStackRooms(): Promise<StackRoom[]> {
+    const rows = await this.selectRows<StackRoomRecord>('SELECT * FROM stack_rooms');
+    return rows.map((row) => this.mapStackRoom(row));
+  }
+
+  async updateStackRoomConfig(
+    channelId: string,
+    config: {
+      mode: string;
+      lookingForPlayers: boolean;
+      maxSlots: number;
+      status: 'open' | 'closed';
+    },
+  ): Promise<void> {
+    await this.pool.query(
+      `UPDATE stack_rooms
+       SET mode = $1, looking_for_players = $2, max_slots = $3, status = $4
+       WHERE channel_id = $5`,
+      [config.mode, config.lookingForPlayers ? 1 : 0, config.maxSlots, config.status, channelId],
+    );
+  }
+
+  /** La sala quedó vacía: empieza a contar la inactividad. */
+  async markStackRoomEmpty(channelId: string): Promise<void> {
+    await this.pool.query(
+      'UPDATE stack_rooms SET empty_since = NOW() WHERE channel_id = $1',
+      [channelId],
+    );
+  }
+
+  /** Entró alguien: el contador de inactividad se reinicia. */
+  async clearStackRoomEmpty(channelId: string): Promise<void> {
+    await this.pool.query('UPDATE stack_rooms SET empty_since = NULL WHERE channel_id = $1', [
+      channelId,
+    ]);
+  }
+
+  /** Salas vacías durante al menos `idleMs` (para el sweeper de 30 s). */
+  async listStackRoomsIdle(idleMs: number): Promise<StackRoom[]> {
+    const rows = await this.selectRows<StackRoomRecord>(
+      `SELECT * FROM stack_rooms
+       WHERE empty_since IS NOT NULL
+         AND empty_since <= NOW() - ($1::bigint * INTERVAL '1 millisecond')`,
+      [idleMs],
+    );
+    return rows.map((row) => this.mapStackRoom(row));
+  }
+
+  async deleteStackRoom(channelId: string): Promise<void> {
+    await this.pool.query('DELETE FROM stack_rooms WHERE channel_id = $1', [channelId]);
   }
 
   // ── Canales de voz temporales (temp_voice_channels) ──────────────────────
@@ -1502,6 +1617,22 @@ export class BotDatabase {
       createdAt:
         row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at,
       endedAt: row.ended_at instanceof Date ? row.ended_at.toISOString() : row.ended_at ?? null,
+    };
+  }
+
+  private mapStackRoom(row: StackRoomRecord): StackRoom {
+    return {
+      channelId: row.channel_id,
+      guildId: row.guild_id,
+      leaderId: row.leader_id,
+      mode: row.mode as StackRoom['mode'],
+      lookingForPlayers: row.looking_for_players === 1,
+      maxSlots: row.max_slots,
+      status: row.status === 'closed' ? 'closed' : 'open',
+      emptySince:
+        row.empty_since instanceof Date ? row.empty_since.toISOString() : row.empty_since ?? null,
+      createdAt:
+        row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at,
     };
   }
 }

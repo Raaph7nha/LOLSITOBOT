@@ -234,3 +234,25 @@ export interface LiveScoutAlert {
   createdAt: string;
   endedAt: string | null;
 }
+
+// ── Salas privadas de stack (stack_rooms) ───────────────────────────────────
+
+export type StackRoomMode = 'Ranked Flex' | 'Solo/Dúo' | 'ARAM' | 'Clash / Custom';
+export type StackRoomStatus = 'open' | 'closed';
+
+/**
+ * Sala de voz privada creada al entrar a `CREAR`: visible pero bloqueada
+ * (`@everyone` sin Connect), con configuración del stack (modo, cupos,
+ * búsqueda de gente) y lifecycle de vacíos (`empty_since`, sweeper de 30 s).
+ */
+export interface StackRoom {
+  channelId: string;
+  guildId: string;
+  leaderId: string;
+  mode: StackRoomMode;
+  lookingForPlayers: boolean;
+  maxSlots: number;
+  status: StackRoomStatus;
+  emptySince: string | null;
+  createdAt: string;
+}
