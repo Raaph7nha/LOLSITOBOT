@@ -10,17 +10,24 @@ import {
   type Client,
   type VoiceState,
 } from 'discord.js';
-import { COLORS, ROLE_KEYS, ROLE_LABELS } from '../config/constants.js';
+import { COLORS, FIXED_LOL_CHANNEL_IDS, ROLE_KEYS, ROLE_LABELS } from '../config/constants.js';
+import type { BotDatabase } from '../db/database.js';
 import { buildTeamLobbyView } from '../embeds/teamLobbyEmbed.js';
-import type { LeagueRole } from '../types/app.js';
+import type { LeagueRole, TempVoiceChannel } from '../types/app.js';
 import { logger } from '../utils/logger.js';
 
 export const TEAM_QUEUES = ['Ranked Flex', 'Clash', 'Normales', 'ARAM'] as const;
 export type TeamQueue = (typeof TEAM_QUEUES)[number];
 export type TeamRole = LeagueRole;
 
-/** Milisegundos de gracia antes de borrar el canal de voz con 0 humanos. */
-const VOICE_GRACE_MS = 30_000;
+/** Inactividad mínima antes de borrar un canal de voz temporal (30 s). */
+const TEMP_VOICE_IDLE_MS = 30_000;
+/** Cada cuánto se ejecuta el barrido de canales temporales inactivos. */
+const TEMP_VOICE_SWEEP_MS = 30_000;
+/** IDs fijos que NUNCA se borran (canales base del servidor LoL). */
+const PROTECTED_CHANNEL_IDS = new Set<string>(Object.values(FIXED_LOL_CHANNEL_IDS));
+/** Nombres de canales base que tampoco se tocan. */
+const PROTECTED_CHANNEL_NAMES = /^(crear|general)$/i;
 
 /** Categoría fija donde /buscar-team crea los canales de voz (siempre públicos). */
 const TEAM_VOICE_CATEGORY_ID = process.env.TEAM_VOICE_CATEGORY_ID ?? '1557879624677990411';
@@ -35,7 +42,6 @@ export interface TeamLobby {
   embedMessageId: string | null;
   roles: Record<TeamRole, string | null>;
   notifiedMatchId: string | null;
-  cleanupTimer: NodeJS.Timeout | null;
 }
 
 function emptyRoles(): Record<TeamRole, string | null> {
@@ -45,11 +51,20 @@ function emptyRoles(): Record<TeamRole, string | null> {
 /**
  * Gestiona los lobbies de `/buscar-team`: estado de los cupos por rol, botones
  * (asignar/salir/cerrar), movimiento a voz y limpieza del canal temporal.
+ *
+ * Los canales temporales se registran en Neon (`temp_voice_channels`) y un
+ * sweeper cada 30 s los borra si siguen vacíos, incluso si nunca entró nadie
+ * o si Render se reinició (el estado de inactividad sobrevive en la BD).
  */
 export class TeamLobbyService {
   private readonly lobbies = new Map<string, TeamLobby>();
+  private sweeperTimer: NodeJS.Timeout | null = null;
+  private sweeping = false;
 
-  constructor(private readonly client: Client) {}
+  constructor(
+    private readonly client: Client,
+    private readonly database: BotDatabase,
+  ) {}
 
   list(): TeamLobby[] {
     return [...this.lobbies.values()];
@@ -105,6 +120,22 @@ export class TeamLobbyService {
       ],
     });
 
+    // Registro persistente en Neon con `empty_since = NOW()`: si nadie entra,
+    // el sweeper de 30 s lo borrará; si Render se reinicia, el estado sigue ahí.
+    await this.database
+      .registerTempVoiceChannel({
+        channelId: voice.id,
+        guildId: guild.id,
+        parentId,
+        ownerId: member.id,
+      })
+      .catch((error: unknown) =>
+        logger.warn('No se pudo registrar el canal de voz temporal', {
+          channelId: voice.id,
+          error,
+        }),
+      );
+
     // Si el creador ya está en voz, lo movemos al canal temporal.
     if (member.voice?.channel) {
       await member.voice.setChannel(voice).catch(() => undefined);
@@ -123,7 +154,6 @@ export class TeamLobbyService {
       embedMessageId: null,
       roles,
       notifiedMatchId: null,
-      cleanupTimer: null,
     };
 
     const view = buildTeamLobbyView(lobby);
@@ -230,10 +260,6 @@ export class TeamLobbyService {
 
   /** Borra el canal de voz, desactiva el embed y elimina el lobby del registro. */
   async closeLobby(lobby: TeamLobby): Promise<void> {
-    if (lobby.cleanupTimer) {
-      clearTimeout(lobby.cleanupTimer);
-      lobby.cleanupTimer = null;
-    }
     this.lobbies.delete(lobby.textChannelId);
 
     try {
@@ -259,43 +285,151 @@ export class TeamLobbyService {
     } catch (error) {
       logger.warn('No se pudo cerrar el lobby del team', { error });
     }
+
+    // El registro del canal temporal ya no es necesario (se borra siempre,
+    // aunque el canal sobreviviera por permisos).
+    await this.database
+      .deleteTempVoiceChannel(lobby.voiceChannelId)
+      .catch(() => undefined);
   }
 
-  /** Reacciona a cambios de voz: programa o cancela la limpieza tras 30 s de gracia. */
+  /**
+   * Reacciona a cambios de voz de los canales de los lobbies: si el canal
+   * temporal queda con 0 miembros empieza a contar inactividad (`empty_since`);
+   * si entra alguien, el contador se reinicia. La eliminación la hace el
+   * sweeper cada 30 s (persistente en Neon, sobrevive a reinicios).
+   */
   async handleVoiceStateUpdate(oldState: VoiceState, newState: VoiceState): Promise<void> {
     const channel = newState.channel ?? oldState.channel;
     if (!channel) return;
     const lobby = this.getByVoiceChannel(channel.id);
-    if (!lobby) return;
+    if (!lobby) return; // solo se gestionan los canales temporales de lobbies
 
-    const humans = [...channel.members.values()].filter((m) => !m.user.bot);
-    if (humans.length === 0) {
-      if (!lobby.cleanupTimer) {
-        lobby.cleanupTimer = setTimeout(() => {
-          lobby.cleanupTimer = null;
-          void this.cleanupIfEmpty(lobby);
-        }, VOICE_GRACE_MS);
+    try {
+      if (channel.members.size === 0) {
+        await this.database.markTempVoiceChannelEmpty(channel.id);
+      } else {
+        await this.database.clearTempVoiceChannelEmptySince(channel.id);
       }
-    } else if (lobby.cleanupTimer) {
-      clearTimeout(lobby.cleanupTimer);
-      lobby.cleanupTimer = null;
+    } catch (error) {
+      logger.warn('No se pudo actualizar empty_since del canal temporal', {
+        channelId: channel.id,
+        error,
+      });
     }
   }
 
-  private async cleanupIfEmpty(lobby: TeamLobby): Promise<void> {
-    try {
-      const guild = await this.client.guilds.fetch(lobby.guildId);
-      const channel =
-        guild.channels.cache.get(lobby.voiceChannelId) ??
-        (await guild.channels.fetch(lobby.voiceChannelId).catch(() => null));
-      if (channel instanceof VoiceChannel) {
-        const humans = [...channel.members.values()].filter((m) => !m.user.bot);
-        if (humans.length > 0) return; // volvió a entrar gente
-      }
-      await this.closeLobby(lobby);
-    } catch (error) {
-      logger.warn('No se pudo verificar el canal de voz del team', { error });
+  // ── Sweeper de canales temporales inactivos ──────────────────────────────
+
+  /** Inicia el barrido: una pasada inmediata al iniciar + cada 30 s. */
+  startSweeper(): void {
+    if (this.sweeperTimer) return;
+    void this.sweepIdleChannels();
+    this.sweeperTimer = setInterval(() => void this.sweepIdleChannels(), TEMP_VOICE_SWEEP_MS);
+    this.sweeperTimer.unref?.();
+    logger.info('Sweeper de canales de voz temporales iniciado', {
+      intervalMs: TEMP_VOICE_SWEEP_MS,
+      idleMs: TEMP_VOICE_IDLE_MS,
+    });
+  }
+
+  stopSweeper(): void {
+    if (this.sweeperTimer) {
+      clearInterval(this.sweeperTimer);
+      this.sweeperTimer = null;
     }
+  }
+
+  async sweepIdleChannels(): Promise<void> {
+    if (this.sweeping) return;
+    this.sweeping = true;
+    try {
+      const rows = await this.database.listIdleTempVoiceChannels(TEMP_VOICE_IDLE_MS);
+      for (const row of rows) {
+        try {
+          await this.sweepChannel(row);
+        } catch (error) {
+          logger.warn('Falló el barrido de un canal temporal; se reintentará', {
+            channelId: row.channelId,
+            error,
+          });
+        }
+      }
+    } catch (error) {
+      logger.error('Falló el barrido de canales temporales', { error });
+    } finally {
+      this.sweeping = false;
+    }
+  }
+
+  private async sweepChannel(row: TempVoiceChannel): Promise<void> {
+    // Defensa en profundidad: nunca tocar canales base ni IDs fijos.
+    if (PROTECTED_CHANNEL_IDS.has(row.channelId)) {
+      await this.database.deleteTempVoiceChannel(row.channelId).catch(() => undefined);
+      return;
+    }
+
+    const guild =
+      this.client.guilds.cache.get(row.guildId) ??
+      (await this.client.guilds.fetch(row.guildId).catch(() => null));
+    if (!guild) {
+      await this.database.deleteTempVoiceChannel(row.channelId).catch(() => undefined);
+      return;
+    }
+
+    const channel =
+      guild.channels.cache.get(row.channelId) ??
+      (await guild.channels.fetch(row.channelId).catch(() => null));
+
+    // Unknown Channel: el canal ya no existe → solo se limpia el registro.
+    if (!channel) {
+      await this.database.deleteTempVoiceChannel(row.channelId).catch(() => undefined);
+      return;
+    }
+    if (!(channel instanceof VoiceChannel) || PROTECTED_CHANNEL_NAMES.test(channel.name)) {
+      await this.database.deleteTempVoiceChannel(row.channelId).catch(() => undefined);
+      return;
+    }
+
+    // Verificación en Discord: si entró alguien mientras tanto, se reinicia el
+    // contador y el canal queda intacto.
+    if (channel.members.size > 0) {
+      await this.database
+        .clearTempVoiceChannelEmptySince(row.channelId)
+        .catch(() => undefined);
+      return;
+    }
+
+    // Vacío ≥ 30 s → borrar el canal y cerrar el lobby asociado (si existe).
+    const lobby = this.getByVoiceChannel(row.channelId);
+    if (lobby) {
+      await this.closeLobby(lobby);
+    } else {
+      try {
+        await channel.delete('LOLSITO: canal de voz temporal inactivo 30 s');
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const tolerable =
+          /Unknown (Channel|Guild)/i.test(message) || /Missing Permissions/i.test(message);
+        if (!tolerable) {
+          logger.warn('No se pudo borrar el canal temporal inactivo; se reintentará', {
+            channelId: row.channelId,
+            error,
+          });
+          return; // se conserva la fila para el próximo barrido
+        }
+        logger.warn('Canal temporal inactivo ya no existe o sin permisos para borrarlo', {
+          channelId: row.channelId,
+          error,
+        });
+      }
+    }
+
+    await this.database.deleteTempVoiceChannel(row.channelId).catch(() => undefined);
+    logger.info('Canal de voz temporal inactivo eliminado', {
+      channelId: row.channelId,
+      ownerId: row.ownerId,
+    });
   }
 
   /** Vuelve a pintar el embed interactivo tras un cambio de estado. */

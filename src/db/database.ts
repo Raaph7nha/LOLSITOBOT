@@ -13,6 +13,7 @@ import type {
   ScheduledJob,
   ScheduledJobSchedule,
   ScheduledJobType,
+  TempVoiceChannel,
   Tournament,
   TournamentMatch,
   TournamentStatus,
@@ -172,6 +173,20 @@ CREATE TABLE IF NOT EXISTS bot_channels (
   read_only INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL
 );
+
+-- Canales de voz temporales de /buscar-team: persisten en Neon para que el
+-- barrido de inactividad (30 s) sobreviva a reinicios de Render y borre también
+-- los canales que nunca recibieron visitantes.
+CREATE TABLE IF NOT EXISTS temp_voice_channels (
+  channel_id TEXT PRIMARY KEY,
+  guild_id TEXT NOT NULL,
+  parent_id TEXT,
+  owner_id TEXT NOT NULL,
+  empty_since TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_temp_voice_empty_since ON temp_voice_channels (empty_since);
 `;
 
 const LINKED_USER_INSERT_SQL = `
@@ -309,6 +324,15 @@ interface BotChannelRecord {
   channel_id: string;
   read_only: number;
   updated_at: string;
+}
+
+interface TempVoiceChannelRecord {
+  channel_id: string;
+  guild_id: string;
+  parent_id: string | null;
+  owner_id: string;
+  empty_since: Date | null;
+  created_at: Date;
 }
 
 /** Extrae el id de un RETURNING; lanza si la consulta no devolvió filas. */
@@ -709,6 +733,65 @@ export class BotDatabase {
          updated_at = EXCLUDED.updated_at`,
       [featureKey, guildId, channelId, readOnly ? 1 : 0, new Date().toISOString()],
     );
+  }
+
+  // ── Canales de voz temporales (temp_voice_channels) ──────────────────────
+
+  /** Registra un canal temporal de team con `empty_since = NOW()`. */
+  async registerTempVoiceChannel(channel: {
+    channelId: string;
+    guildId: string;
+    parentId: string | null;
+    ownerId: string;
+  }): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO temp_voice_channels (channel_id, guild_id, parent_id, owner_id, empty_since, created_at)
+       VALUES ($1, $2, $3, $4, NOW(), NOW())
+       ON CONFLICT (channel_id) DO UPDATE SET
+         guild_id = EXCLUDED.guild_id,
+         parent_id = EXCLUDED.parent_id,
+         owner_id = EXCLUDED.owner_id,
+         empty_since = NOW()`,
+      [channel.channelId, channel.guildId, channel.parentId, channel.ownerId],
+    );
+  }
+
+  /** El canal quedó vacío: empieza a contar la inactividad. */
+  async markTempVoiceChannelEmpty(channelId: string): Promise<void> {
+    await this.pool.query(
+      'UPDATE temp_voice_channels SET empty_since = NOW() WHERE channel_id = $1',
+      [channelId],
+    );
+  }
+
+  /** Entró alguien: el contador de inactividad se reinicia. */
+  async clearTempVoiceChannelEmptySince(channelId: string): Promise<void> {
+    await this.pool.query(
+      'UPDATE temp_voice_channels SET empty_since = NULL WHERE channel_id = $1',
+      [channelId],
+    );
+  }
+
+  async deleteTempVoiceChannel(channelId: string): Promise<void> {
+    await this.pool.query('DELETE FROM temp_voice_channels WHERE channel_id = $1', [channelId]);
+  }
+
+  /** Canales temporales vacíos durante al menos `idleMs` (para el sweeper). */
+  async listIdleTempVoiceChannels(idleMs: number): Promise<TempVoiceChannel[]> {
+    const rows = await this.selectRows<TempVoiceChannelRecord>(
+      `SELECT * FROM temp_voice_channels
+       WHERE empty_since IS NOT NULL
+         AND empty_since <= NOW() - ($1::bigint * INTERVAL '1 millisecond')`,
+      [idleMs],
+    );
+    return rows.map((row) => ({
+      channelId: row.channel_id,
+      guildId: row.guild_id,
+      parentId: row.parent_id,
+      ownerId: row.owner_id,
+      emptySince: row.empty_since,
+      createdAt: row.created_at,
+    }));
   }
 
   // ── Scheduler persistente (scheduled_jobs) ───────────────────────────────

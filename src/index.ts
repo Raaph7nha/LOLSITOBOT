@@ -110,7 +110,7 @@ async function main(): Promise<void> {
     ],
     partials: [Partials.Channel],
   });
-  const teamLobbies = new TeamLobbyService(client);
+  const teamLobbies = new TeamLobbyService(client, services.database);
   const context: BotContext = { ...services, client, teamLobbies };
 
   client.once(Events.ClientReady, async (readyClient) => {
@@ -325,16 +325,21 @@ async function main(): Promise<void> {
   });
   teamWorker.start();
 
-  // Scheduler persistente (scheduled_jobs en Neon): reportes semanales,
-  // resumen de skins y recordatorios de Clash, con deduplicación tras reinicios.
+  // Scheduler persistente (scheduled_jobs en Neon): reportes semanales y
+  // recordatorios de Clash, con deduplicación tras reinicios.
   const schedulerWorker = new SchedulerWorker({ context });
   schedulerWorker.start();
+
+  // Sweeper de canales de voz temporales de /buscar-team: pasada inmediata al
+  // iniciar + barrido cada 30 s (persistente en Neon, sobrevive a reinicios).
+  teamLobbies.startSweeper();
 
   const shutdown = (signal: string): void => {
     logger.info(`Recibida señal ${signal}; cerrando el bot`);
     worker.stop();
     teamWorker.stop();
     schedulerWorker.stop();
+    teamLobbies.stopSweeper();
     server.close();
     void (async () => {
       await services.database.close().catch(() => undefined);

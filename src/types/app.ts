@@ -175,3 +175,15 @@ export interface BotChannelConfig {
   channelId: string;
   readOnly: boolean;
 }
+
+// ── Canales de voz temporales (temp_voice_channels) ────────────────────────
+
+export interface TempVoiceChannel {
+  channelId: string;
+  guildId: string;
+  parentId: string | null;
+  ownerId: string;
+  /** Momento desde el cual el canal está vacío (NULL si hay gente). */
+  emptySince: Date | null;
+  createdAt: Date;
+}
