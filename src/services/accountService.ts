@@ -59,7 +59,7 @@ export class AccountService {
     }
 
     const owner = await this.database.getLinkedUserByPuuid(account.puuid);
-    if (owner && owner.discordId !== discordId) throw new AccountAlreadyLinkedError();
+    if (owner && owner.discordId !== discordId) throw new AccountAlreadyLinkedError(owner);
 
     const existingByDiscord = await this.database.getLinkedUserByDiscordId(discordId);
     const sameAccount = existingByDiscord?.puuid === account.puuid;

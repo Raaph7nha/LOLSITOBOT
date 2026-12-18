@@ -27,9 +27,19 @@ export class RiotAccountNotFoundError extends AppError {
 }
 
 export class AccountAlreadyLinkedError extends AppError {
-  constructor() {
+  /**
+   * @param owner Dueño actual del PUID en `linked_users` (opcional). Si se
+   *   pasa, el mensaje indica qué usuario de Discord lo tiene registrado,
+   *   algo clave cuando un administrador intenta vincular la cuenta a otro.
+   */
+  constructor(owner?: { discordId: string; gameName?: string; tagLine?: string } | null) {
+    const ownerNote = owner
+      ? ` Actualmente aparece registrada para <@${owner.discordId}>${
+          owner.gameName && owner.tagLine ? ` (**${owner.gameName}#${owner.tagLine}**)` : ''
+        }.`
+      : '';
     super(
-      'Esa cuenta de Riot ya está vinculada a otro miembro del servidor. Si cambió de dueño, primero hay que quitar el vínculo anterior de la base de datos.',
+      `Esa cuenta de Riot ya está vinculada a otro miembro del servidor.${ownerNote} Si cambió de dueño, primero hay que quitar el vínculo anterior (p. ej. con \`/desvincular\`).`,
     );
   }
 }
