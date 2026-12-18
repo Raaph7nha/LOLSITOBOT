@@ -4,6 +4,7 @@ import { commandCollection } from './commands/index.js';
 import { loadConfig } from './config/env.js';
 import { buildWelcomeEmbed } from './embeds/welcomeEmbed.js';
 import { createAppServices } from './services/index.js';
+import { registerGuildCommands } from './scripts/registerGuildCommands.js';
 import type { BotContext } from './types/bot.js';
 import { replyWithError } from './utils/discord.js';
 import { logger, setLogLevel } from './utils/logger.js';
@@ -55,11 +56,16 @@ async function main(): Promise<void> {
   });
   const context: BotContext = { ...services, client };
 
-  client.once(Events.ClientReady, (readyClient) => {
+  client.once(Events.ClientReady, async (readyClient) => {
     logger.info('Bot conectado a Discord', {
       user: readyClient.user.tag,
       guilds: readyClient.guilds.cache.size,
     });
+    try {
+      await registerGuildCommands(config);
+    } catch (error) {
+      logger.error('No se pudieron registrar los Slash Commands al iniciar', { error });
+    }
   });
 
   client.on(Events.Error, (error) => {

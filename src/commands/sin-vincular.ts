@@ -14,7 +14,7 @@ const MAX_DESCRIPTION_CHARS = 3_500;
 
 export const data = new SlashCommandBuilder()
   .setName('sin-vincular')
-  .setDescription('Lista a los miembros humanos sin cuenta de Riot vinculada (solo administradores)')
+  .setDescription('Muestra los miembros humanos del servidor que aún no han vinculado su cuenta de Riot')
   .setDefaultMemberPermissions(PermissionFlagsBits.Administrator);
 
 export async function execute(
@@ -52,16 +52,22 @@ export async function execute(
     return;
   }
 
+  const header = [
+    `Hay ${unlinked.size} ${unlinked.size === 1 ? 'miembro' : 'miembros'} sin cuenta de Riot registrada en la base de datos.`,
+    'Recuérdaselo: deben usar `/vincular Nombre#TAG` para desbloquear el resto del servidor.',
+  ].join('\n');
+
+  const lines = [...unlinked.values()].map(
+    (member) => `- <@${member.id}> · ${escapeMarkdown(member.displayName)}`,
+  );
+
+  // El primer embed lleva el encabezado del resumen; se le resta espacio al trocear.
+  const chunks = chunkLines(lines, MAX_DESCRIPTION_CHARS - header.length - 1);
+
   const summary = new EmbedBuilder()
     .setColor(COLORS.tilt)
     .setTitle('🔗 Miembros sin vincular')
-    .setDescription(
-      [
-        `Hay **${unlinked.size}** ${unlinked.size === 1 ? 'miembro' : 'miembros'} sin cuenta de Riot registrada en la base de datos.`,
-        '',
-        'Recuérdaselo: deben usar `/vincular Nombre#TAG` para desbloquear el resto del servidor.',
-      ].join('\n'),
-    )
+    .setDescription(`${header}\n${chunks[0] ?? ''}`)
     .setFooter({
       text: `Miembros humanos revisados: ${humans.size} · Base de datos: PostgreSQL`,
     })
@@ -69,10 +75,7 @@ export async function execute(
 
   await interaction.editReply({ embeds: [summary] });
 
-  const lines = [...unlinked.values()].map(
-    (member) => `• <@${member.id}> · \`${escapeMarkdown(member.displayName)}\``,
-  );
-  for (const chunk of chunkLines(lines)) {
+  for (const chunk of chunks.slice(1)) {
     await interaction.followUp({
       embeds: [new EmbedBuilder().setColor(COLORS.neutral).setDescription(chunk)],
       flags: MessageFlags.Ephemeral,
@@ -80,12 +83,12 @@ export async function execute(
   }
 }
 
-/** agrupa líneas en trozos que caben en la descripción de un embed */
-function chunkLines(lines: readonly string[]): string[] {
+/** agrupa líneas en trozos que caben en maxChars dentro de la descripción de un embed */
+function chunkLines(lines: readonly string[], maxChars: number): string[] {
   const chunks: string[] = [];
   let current = '';
   for (const line of lines) {
-    if (current.length > 0 && current.length + line.length + 1 > MAX_DESCRIPTION_CHARS) {
+    if (current.length > 0 && current.length + line.length + 1 > maxChars) {
       chunks.push(current);
       current = '';
     }
