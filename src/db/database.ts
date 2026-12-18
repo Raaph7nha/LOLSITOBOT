@@ -8,6 +8,7 @@ import type {
   ClashSignupRole,
   DefaultScheduledJob,
   LinkedUser,
+  LiveScoutAlert,
   MatchReportRow,
   MatchReportStatus,
   ScheduledJob,
@@ -204,6 +205,20 @@ CREATE TABLE IF NOT EXISTS server_info_state (
   updated_at TEXT NOT NULL
 );
 
+-- Dedupe persistente de los avisos de scouting/stack en vivo (¡Stack
+-- detectado! / Scouting en Vivo) por partida y canal: evita re-publicaciones
+-- cuando la partida sigue en curso (p. ej. tras un reinicio de Render).
+CREATE TABLE IF NOT EXISTS live_scout_alerts (
+  guild_id TEXT NOT NULL,
+  game_id TEXT NOT NULL,
+  channel_id TEXT NOT NULL,
+  message_id TEXT,
+  members_hash TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  ended_at TIMESTAMPTZ,
+  PRIMARY KEY (guild_id, game_id, channel_id)
+);
+
 -- Migraciones idempotentes (columnas añadidas a tablas ya existentes en Neon;
 -- ADD COLUMN IF NOT EXISTS no-op en bases nuevas donde el CREATE ya las incluye).
 ALTER TABLE clash_events ADD COLUMN IF NOT EXISTS discord_event_id TEXT;
@@ -364,6 +379,16 @@ interface ServerInfoStateRecord {
   content_hash: string | null;
   initial_announced: boolean;
   updated_at: string;
+}
+
+interface LiveScoutAlertRecord {
+  guild_id: string;
+  game_id: string;
+  channel_id: string;
+  message_id: string | null;
+  members_hash: string | null;
+  created_at: Date | string;
+  ended_at: Date | null;
 }
 
 interface TempVoiceChannelRecord {
@@ -858,6 +883,63 @@ export class BotDatabase {
         state.initialAnnounced,
         new Date().toISOString(),
       ],
+    );
+  }
+
+  // ── Avisos de scouting en vivo (live_scout_alerts) ────────────────────────
+
+  /** ¿Ya existe un aviso activo (`ended_at IS NULL`) para esta partida+canal? */
+  async findActiveLiveScoutAlert(
+    guildId: string,
+    gameId: string,
+    channelId: string,
+  ): Promise<LiveScoutAlert | null> {
+    const rows = await this.selectRows<LiveScoutAlertRecord>(
+      `SELECT * FROM live_scout_alerts
+       WHERE guild_id = $1 AND game_id = $2 AND channel_id = $3 AND ended_at IS NULL`,
+      [guildId, gameId, channelId],
+    );
+    const row = rows[0];
+    return row ? this.mapLiveScoutAlert(row) : null;
+  }
+
+  /**
+   * Registra el aviso publicado. Si el conflict de PK caía sobre un aviso
+   * cerrado (partida re-avistada), lo reactiva (`ended_at = NULL`).
+   */
+  async recordLiveScoutAlert(alert: {
+    guildId: string;
+    gameId: string;
+    channelId: string;
+    messageId: string | null;
+    membersHash: string;
+  }): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO live_scout_alerts (guild_id, game_id, channel_id, message_id, members_hash, created_at)
+       VALUES ($1, $2, $3, $4, $5, NOW())
+       ON CONFLICT (guild_id, game_id, channel_id) DO UPDATE SET
+         message_id = EXCLUDED.message_id,
+         members_hash = EXCLUDED.members_hash,
+         created_at = EXCLUDED.created_at,
+         ended_at = NULL`,
+      [alert.guildId, alert.gameId, alert.channelId, alert.messageId, alert.membersHash],
+    );
+  }
+
+  /** Todos los avisos activos (`ended_at IS NULL`), para el cierre del worker. */
+  async listActiveLiveScoutAlerts(): Promise<LiveScoutAlert[]> {
+    const rows = await this.selectRows<LiveScoutAlertRecord>(
+      'SELECT * FROM live_scout_alerts WHERE ended_at IS NULL',
+    );
+    return rows.map((row) => this.mapLiveScoutAlert(row));
+  }
+
+  /** Marca `ended_at = NOW()`: cierre limpio de la partida del aviso. */
+  async endLiveScoutAlert(guildId: string, gameId: string, channelId: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE live_scout_alerts SET ended_at = NOW()
+       WHERE guild_id = $1 AND game_id = $2 AND channel_id = $3 AND ended_at IS NULL`,
+      [guildId, gameId, channelId],
     );
   }
 
@@ -1407,6 +1489,19 @@ export class BotDatabase {
       voiceChannelId: row.voice_channel_id,
       winnerId: row.winner_id,
       reportedBy: row.reported_by,
+    };
+  }
+
+  private mapLiveScoutAlert(row: LiveScoutAlertRecord): LiveScoutAlert {
+    return {
+      guildId: row.guild_id,
+      gameId: row.game_id,
+      channelId: row.channel_id,
+      messageId: row.message_id,
+      membersHash: row.members_hash,
+      createdAt:
+        row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at,
+      endedAt: row.ended_at instanceof Date ? row.ended_at.toISOString() : row.ended_at ?? null,
     };
   }
 }

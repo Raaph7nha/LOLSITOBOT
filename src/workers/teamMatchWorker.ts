@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { EmbedBuilder, type SendableChannels } from 'discord.js';
 import { COLORS, ROLE_KEYS, ROLE_LABELS } from '../config/constants.js';
 import type { ScoutedEnemy } from '../services/scoutingService.js';
@@ -14,6 +15,9 @@ export const DEFAULT_TEAM_POLL_INTERVAL_MS = 50_000;
 
 /** TTL de la caché (api_cache) de las consultas a Spectator-V5 del detector global. */
 const STACK_SPECTATOR_CACHE_SECONDS = 60;
+
+/** TTL de la cache en memoria de avisos publicados (2 h). */
+const ALERT_CACHE_TTL_MS = 2 * 60 * 60 * 1000;
 
 /**
  * Snapshot de una partida activa con ≥ 2 usuarios vinculados. Lo consume
@@ -39,6 +43,13 @@ function formatEnemyLine(enemy: ScoutedEnemy): string {
   return `${mark}**${enemy.championName}** — \`${enemy.riotId}\`\n${enemy.rankLabel}`;
 }
 
+/** Hash estable de los miembros anunciados (`members_hash` en live_scout_alerts). */
+function hashMemberIds(discordIds: readonly string[]): string {
+  return createHash('sha256')
+    .update([...discordIds].sort().join(','))
+    .digest('hex');
+}
+
 /**
  * Worker que revisa los lobbies activos de `/buscar-team`. Cuando detecta que el
  * team entró a una partida (≥ 2 integrantes en el mismo gameId), publica un anuncio
@@ -50,6 +61,20 @@ export class TeamMatchWorker {
 
   /** gameIds ya anunciados (por lobby o por detector global) para no repetir alertas. */
   private readonly announcedStackGameIds = new Set<string>();
+
+  /**
+   * Cache en memoria de avisos publicados (`guild:game:channel` → epoch ms),
+   * con TTL de 2 h: defensa adicional ante errores de BD (si la consulta a
+   * Neon falla, el cache evita re-publicar el mismo aviso).
+   */
+  private readonly publishedAlertCache = new Map<string, number>();
+
+  /**
+   * Ciclos consecutivos sin la partida activa por aviso
+   * (`guild:game:channel` → conteo). Se exigen 2 para cerrar `ended_at`
+   * (los parpadeos temporales de Spectator-V5 no cierran el aviso).
+   */
+  private readonly scoutAlertMissCounts = new Map<string, number>();
 
   /**
    * Último snapshot de partidas activas con ≥ 2 vinculados: se refresca en cada
@@ -149,8 +174,16 @@ export class TeamMatchWorker {
     if (!found) return;
 
     const game = found; // alias const para usarlo sin problemas de narrowing en closures
-    lobby.notifiedMatchId = String(game.gameId);
-    this.announcedStackGameIds.add(lobby.notifiedMatchId);
+    const gameId = String(game.gameId);
+    lobby.notifiedMatchId = gameId;
+    this.announcedStackGameIds.add(gameId);
+
+    // Dedupe persistente (Neon + cache en memoria de 2 h): si ya hay aviso
+    // activo para esta partida en el canal del lobby (p. ej. tras un reinicio
+    // de Render con la partida en curso), no se envía un mensaje duplicado.
+    if (await this.isAlertPublished(lobby.guildId, gameId, lobby.textChannelId)) {
+      return;
+    }
 
     const lobbyParticipants = game.participants.filter((p) => lobbyPuuids.has(p.puuid));
     const allyTeamId = lobbyParticipants[0]?.teamId ?? -1;
@@ -213,10 +246,21 @@ export class TeamMatchWorker {
 
     const channel = await context.client.channels.fetch(lobby.textChannelId);
     if (channel && channel.isSendable()) {
-      await channel.send({ content, embeds: [embed], allowedMentions: { users: memberIds } });
+      const message = await channel.send({
+        content,
+        embeds: [embed],
+        allowedMentions: { users: memberIds },
+      });
+      await this.recordAlertSent(
+        lobby.guildId,
+        gameId,
+        lobby.textChannelId,
+        message.id,
+        hashMemberIds(memberIds),
+      );
       logger.info('Anuncio de scouting enviado', {
         textChannelId: lobby.textChannelId,
-        matchId: lobby.notifiedMatchId,
+        matchId: gameId,
       });
     }
   }
@@ -291,20 +335,65 @@ export class TeamMatchWorker {
     }
     this.activeGameStacksUpdatedMs = Date.now();
 
+    const activeGameIds = new Set(gamesById.keys());
+
+    // Candidatos a anunciar este tick (≥ 2 vinculados, aún no en el set en memoria).
+    const candidates: Array<{
+      gameId: string;
+      game: ActiveGame;
+      linked: ActiveGameParticipant[];
+    }> = [];
     for (const [gameId, game] of gamesById) {
       if (this.announcedStackGameIds.has(gameId)) continue;
       const linkedParticipants = game.participants.filter((p) => userByPuuid.has(p.puuid));
       if (linkedParticipants.length < 2) continue;
+      candidates.push({ gameId, game, linked: linkedParticipants });
+    }
 
-      try {
-        // Safety net: si el gameId ya figura en match_reports, no anunciar.
-        if (await context.database.existsMatchReportForGame(gameId)) continue;
-        await this.announceGlobalStack(game, linkedParticipants, userByPuuid);
-        this.announcedStackGameIds.add(gameId);
-      } catch (error) {
-        logger.error('Falló el anuncio de un stack global', { gameId, error });
+    if (candidates.length > 0) {
+      const channel = await this.getAlertChannel();
+      if (channel) {
+        const guildId =
+          'guild' in channel && channel.guild ? channel.guild.id : context.config.discordGuildId;
+        for (const candidate of candidates) {
+          try {
+            // Safety net: si el gameId ya figura en match_reports, no anunciar.
+            if (await context.database.existsMatchReportForGame(candidate.gameId)) continue;
+            // Dedupe persistente (Neon + cache 2 h): si ya hay aviso activo para
+            // esta partida en el canal, no se envía un mensaje duplicado.
+            if (await this.isAlertPublished(guildId, candidate.gameId, channel.id)) {
+              this.announcedStackGameIds.add(candidate.gameId);
+              continue;
+            }
+            const messageId = await this.announceGlobalStack(
+              candidate.game,
+              candidate.linked,
+              userByPuuid,
+              channel,
+            );
+            const announcedIds = candidate.linked
+              .map((p) => userByPuuid.get(p.puuid)?.discordId)
+              .filter((id): id is string => id !== undefined);
+            await this.recordAlertSent(
+              guildId,
+              candidate.gameId,
+              channel.id,
+              messageId,
+              hashMemberIds(announcedIds),
+            );
+            this.announcedStackGameIds.add(candidate.gameId);
+          } catch (error) {
+            logger.error('Falló el anuncio de un stack global', {
+              gameId: candidate.gameId,
+              error,
+            });
+          }
+        }
       }
     }
+
+    // Cierre limpio: 2 ciclos consecutivos sin la partida activa.
+    await this.closeEndedScoutAlerts(activeGameIds);
   }
 
   /** Spectator-V5 con caché en api_cache; la envolvente también cachea el «no en partida». */
@@ -322,7 +411,8 @@ export class TeamMatchWorker {
     game: ActiveGame,
     linkedParticipants: ActiveGameParticipant[],
     userByPuuid: Map<string, LinkedUser>,
-  ): Promise<void> {
+    channel: SendableChannels,
+  ): Promise<string | null> {
     const context = this.options.context;
 
     const allyTeamId = linkedParticipants[0]?.teamId ?? -1;
@@ -376,14 +466,16 @@ export class TeamMatchWorker {
       .map((id) => `<@${id}>`)
       .join(' ')}`;
 
-    const channel = await this.getAlertChannel();
-    if (channel) {
-      await channel.send({ content, embeds: [embed], allowedMentions: { users: mentionIds } });
-      logger.info('Anuncio de stack global enviado', {
-        gameId: game.gameId,
-        linkedCount: mentionIds.length,
-      });
-    }
+    const message = await channel.send({
+      content,
+      embeds: [embed],
+      allowedMentions: { users: mentionIds },
+    });
+    logger.info('Anuncio de stack global enviado', {
+      gameId: game.gameId,
+      linkedCount: mentionIds.length,
+    });
+    return message.id;
   }
 
   /** Canal de reportes/partidas en vivo: MATCH_REPORTS_CHANNEL_ID (fallback DISCORD_CHANNEL_ID). */
@@ -401,6 +493,130 @@ export class TeamMatchWorker {
     } catch (error) {
       logger.error('No se pudo acceder al canal de alertas', { error });
       return null;
+    }
+  }
+
+  // ── Dedupe de avisos de scouting (live_scout_alerts + cache en memoria) ───
+
+  private alertCacheKey(guildId: string, gameId: string, channelId: string): string {
+    return `${guildId}:${gameId}:${channelId}`;
+  }
+
+  private isCachedAlert(guildId: string, gameId: string, channelId: string): boolean {
+    const key = this.alertCacheKey(guildId, gameId, channelId);
+    const publishedAt = this.publishedAlertCache.get(key);
+    if (publishedAt === undefined) return false;
+    if (Date.now() - publishedAt > ALERT_CACHE_TTL_MS) {
+      this.publishedAlertCache.delete(key);
+      return false;
+    }
+    return true;
+  }
+
+  private cachePublishedAlert(guildId: string, gameId: string, channelId: string): void {
+    const now = Date.now();
+    this.publishedAlertCache.set(this.alertCacheKey(guildId, gameId, channelId), now);
+    // Purga perezosa de entradas expiradas.
+    for (const [key, timestamp] of this.publishedAlertCache) {
+      if (now - timestamp > ALERT_CACHE_TTL_MS) this.publishedAlertCache.delete(key);
+    }
+  }
+
+  /**
+   * ¿Ya existe un aviso para este (guild, gameId, canal)? Consulta primero la
+   * cache en memoria (TTL 2 h) y luego Neon (`ended_at IS NULL`). Si la BD
+   * falla, la cache es la defensa adicional: sin entrada fresca se permite
+   * publicar (el registro en BD fallará y quedará en WARN, pero el aviso no
+   * se pierde).
+   */
+  private async isAlertPublished(
+    guildId: string,
+    gameId: string,
+    channelId: string,
+  ): Promise<boolean> {
+    if (this.isCachedAlert(guildId, gameId, channelId)) return true;
+    try {
+      const existing = await this.options.context.database.findActiveLiveScoutAlert(
+        guildId,
+        gameId,
+        channelId,
+      );
+      if (existing) {
+        this.cachePublishedAlert(guildId, gameId, channelId); // re-hidrata la cache
+        return true;
+      }
+      return false;
+    } catch (error) {
+      logger.warn('No se pudo consultar live_scout_alerts; se usará la cache en memoria', {
+        guildId,
+        gameId,
+        channelId,
+        error,
+      });
+      return false;
+    }
+  }
+
+  /** Registra el aviso publicado en la cache (TTL 2 h) y en Neon. */
+  private async recordAlertSent(
+    guildId: string,
+    gameId: string,
+    channelId: string,
+    messageId: string | null,
+    membersHash: string,
+  ): Promise<void> {
+    this.cachePublishedAlert(guildId, gameId, channelId);
+    try {
+      await this.options.context.database.recordLiveScoutAlert({
+        guildId,
+        gameId,
+        channelId,
+        messageId,
+        membersHash,
+      });
+    } catch (error) {
+      logger.warn('No se pudo registrar el aviso en live_scout_alerts', {
+        guildId,
+        gameId,
+        channelId,
+        error,
+      });
+    }
+  }
+
+  /**
+   * Cierra los avisos activos (`ended_at IS NULL`) cuya partida ya no está
+   * activa. Exige 2 ciclos consecutivos sin `gameId` activo antes de marcar
+   * `ended_at = NOW()` (evita re-avisos por parpadeos de Spectator-V5).
+   */
+  private async closeEndedScoutAlerts(activeGameIds: Set<string>): Promise<void> {
+    try {
+      const activeAlerts = await this.options.context.database.listActiveLiveScoutAlerts();
+      for (const alert of activeAlerts) {
+        const key = this.alertCacheKey(alert.guildId, alert.gameId, alert.channelId);
+        if (activeGameIds.has(alert.gameId)) {
+          this.scoutAlertMissCounts.delete(key);
+          continue;
+        }
+        const misses = (this.scoutAlertMissCounts.get(key) ?? 0) + 1;
+        if (misses < 2) {
+          this.scoutAlertMissCounts.set(key, misses);
+          continue;
+        }
+        this.scoutAlertMissCounts.delete(key);
+        await this.options.context.database.endLiveScoutAlert(
+          alert.guildId,
+          alert.gameId,
+          alert.channelId,
+        );
+        logger.info('Aviso de scouting cerrado (partida finalizada)', {
+          guildId: alert.guildId,
+          gameId: alert.gameId,
+          channelId: alert.channelId,
+        });
+      }
+    } catch (error) {
+      logger.warn('No se pudo cerrar avisos de scouting finalizados', { error });
     }
   }
 }

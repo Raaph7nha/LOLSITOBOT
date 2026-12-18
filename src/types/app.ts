@@ -216,3 +216,21 @@ export interface ServerInfoState {
   initialAnnounced: boolean;
   updatedAt: string;
 }
+
+// ── Avisos de scouting en vivo (live_scout_alerts) ──────────────────────────
+
+/**
+ * Aviso de scouting/stack publicado para una partida en curso. La PK
+ * (guild, game, channel) garantiza un único aviso activo por partida y canal
+ * (dedupe persistente ante reinicios de Render). `endedAt` se marca cuando la
+ * partida finaliza (2 ciclos consecutivos sin `gameId` activo en el worker).
+ */
+export interface LiveScoutAlert {
+  guildId: string;
+  gameId: string;
+  channelId: string;
+  messageId: string | null;
+  membersHash: string | null;
+  createdAt: string;
+  endedAt: string | null;
+}
