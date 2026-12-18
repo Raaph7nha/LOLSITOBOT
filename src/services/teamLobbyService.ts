@@ -22,6 +22,9 @@ export type TeamRole = LeagueRole;
 /** Milisegundos de gracia antes de borrar el canal de voz con 0 humanos. */
 const VOICE_GRACE_MS = 30_000;
 
+/** Categoría fija donde /buscar-team crea los canales de voz (siempre públicos). */
+const TEAM_VOICE_CATEGORY_ID = process.env.TEAM_VOICE_CATEGORY_ID ?? '1557879624677990411';
+
 export interface TeamLobby {
   guildId: string;
   textChannelId: string;
@@ -82,9 +85,24 @@ export class TeamLobbyService {
       throw new Error('crear team requiere ejecutarse en un servidor con miembros en caché');
     }
 
+    // Valida la categoría fija; si no existe o no es una categoría, cae a null sin romper.
+    const category =
+      guild.channels.cache.get(TEAM_VOICE_CATEGORY_ID) ??
+      (await guild.channels.fetch(TEAM_VOICE_CATEGORY_ID).catch(() => null));
+    const parentId =
+      category && category.type === ChannelType.GuildCategory ? category.id : null;
+
     const voice = await guild.channels.create({
       name: `🎮 Team de ${member.displayName}`,
       type: ChannelType.GuildVoice,
+      parent: parentId,
+      // Público: @everyone puede ver y conectarse (sin deny); el resto hereda de la categoría.
+      permissionOverwrites: [
+        {
+          id: guild.roles.everyone.id,
+          allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect],
+        },
+      ],
     });
 
     // Si el creador ya está en voz, lo movemos al canal temporal.
