@@ -1,6 +1,7 @@
 import { Collection } from 'discord.js';
 import type { SlashCommand } from '../types/bot.js';
 import { command as build } from './build.js';
+import { command as deslink } from './desvincular.js';
 import { command as leaderboard } from './leaderboard.js';
 import { command as activeGame } from './partida-activa.js';
 import { command as profile } from './perfil.js';
@@ -10,6 +11,7 @@ import { command as duo } from './winrate-duo.js';
 
 export const commands: readonly SlashCommand[] = [
   link,
+  deslink,
   profile,
   duo,
   build,

@@ -286,6 +286,19 @@ export class BotDatabase {
     );
   }
 
+  /**
+   * Elimina el vínculo de un miembro: borra su historial de partidas y su registro
+   * en linked_users (rank_state se elimina en cascada por la FK ON DELETE CASCADE).
+   * Devuelve el usuario desvinculado, o null si no tenía vínculo.
+   */
+  async unlinkAccount(discordId: string): Promise<LinkedUser | null> {
+    const existing = await this.getLinkedUserByDiscordId(discordId);
+    if (!existing) return null;
+    await this.pool.query('DELETE FROM match_reports WHERE discord_id = $1', [discordId]);
+    await this.pool.query('DELETE FROM linked_users WHERE discord_id = $1', [discordId]);
+    return existing;
+  }
+
   // ── Rangos (estado confirmado por el worker) ─────────────────────────────
 
   async getRankState(puuid: string, queueType: string): Promise<RankSnapshot | null> {

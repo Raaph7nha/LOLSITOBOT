@@ -36,6 +36,11 @@ export class AccountService {
     return user;
   }
 
+  /** Desvincula la cuenta Riot de un miembro. Devuelve el usuario desvinculado o null. */
+  async unlinkAccount(discordId: string): Promise<LinkedUser | null> {
+    return this.database.unlinkAccount(discordId);
+  }
+
   /**
    * Valida la cuenta con Riot, guarda el rango inicial y marca las últimas partidas
    * como línea base para que el worker no spamee reportes de partidas anteriores.

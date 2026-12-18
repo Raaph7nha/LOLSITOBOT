@@ -1,14 +1,20 @@
 import { createServer, type Server } from 'node:http';
-import { Client, Events, GatewayIntentBits } from 'discord.js';
+import { Client, Events, GatewayIntentBits, Partials } from 'discord.js';
 import { commandCollection } from './commands/index.js';
 import { loadConfig } from './config/env.js';
 import { buildWelcomeEmbed } from './embeds/welcomeEmbed.js';
 import { createAppServices } from './services/index.js';
 import { registerGuildCommands } from './scripts/registerGuildCommands.js';
 import type { BotContext } from './types/bot.js';
+import { DM_FORMAT_HINT, sendLinkReminderDM } from './utils/dmReminder.js';
 import { replyWithError } from './utils/discord.js';
+import { toUserMessage } from './utils/errors.js';
 import { logger, setLogLevel } from './utils/logger.js';
+import { ensureVerifiedRole } from './utils/roles.js';
 import { MatchWorker } from './workers/matchWorker.js';
+
+/** Detecta un Riot ID (Nombre#TAG) dentro del texto de un DM. */
+const DM_RIOT_ID_REGEX = /^([^#\n]{3,16})#([a-zA-Z0-9]{2,5})$/;
 
 /**
  * Servidor HTTP ligero de healthcheck/keep-alive para Render.
@@ -52,7 +58,13 @@ async function main(): Promise<void> {
   await services.database.init();
 
   const client = new Client({
-    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
+    intents: [
+      GatewayIntentBits.Guilds,
+      GatewayIntentBits.GuildMembers,
+      GatewayIntentBits.DirectMessages,
+      GatewayIntentBits.MessageContent,
+    ],
+    partials: [Partials.Channel],
   });
   const context: BotContext = { ...services, client };
 
@@ -88,21 +100,73 @@ async function main(): Promise<void> {
   });
 
   client.on(Events.GuildMemberAdd, async (member) => {
+    // 1) Bienvenida en el canal configurado.
     try {
       const channel = await client.channels.fetch(config.welcomeChannelId);
       if (!channel || !channel.isSendable()) {
         logger.warn('Canal de bienvenida inválido; no se envió la bienvenida', {
           channelId: config.welcomeChannelId,
         });
-        return;
+      } else {
+        await channel.send({
+          embeds: [buildWelcomeEmbed(member)],
+          allowedMentions: { users: [member.id] },
+        });
+        logger.info('Bienvenida enviada', { userId: member.id, guildId: member.guild.id });
       }
-      await channel.send({
-        embeds: [buildWelcomeEmbed(member)],
-        allowedMentions: { users: [member.id] },
-      });
-      logger.info('Bienvenida enviada', { userId: member.id, guildId: member.guild.id });
     } catch (error) {
       logger.error('Falló el mensaje de bienvenida', { error });
+    }
+
+    // 2) Recordatorio por DM si aún no está vinculado (y no es un bot).
+    if (member.user.bot) return;
+    try {
+      const existing = await context.database.getLinkedUserByDiscordId(member.id);
+      if (!existing) {
+        const sent = await sendLinkReminderDM(member);
+        logger.info(sent ? 'DM de vinculación enviado' : 'DM de vinculación no enviado (DMs cerrados)', {
+          userId: member.id,
+        });
+      }
+    } catch (error) {
+      logger.warn('No se pudo enviar el DM de vinculación', { userId: member.id, error });
+    }
+  });
+
+  // Vinculación por DM: cuando un usuario manda su Riot ID por privado, se vincula
+  // reutilizando exactamente la misma lógica que /vincular (Account-V1 + Neon + rol).
+  client.on(Events.MessageCreate, async (message) => {
+    // Solo DMs (no servidor) y no bots.
+    if (message.guild !== null || message.author.bot) return;
+
+    const text = message.content.trim();
+    if (!DM_RIOT_ID_REGEX.test(text)) {
+      await message.reply(DM_FORMAT_HINT);
+      return;
+    }
+
+    try {
+      const result = await context.accounts.linkAccount(message.author.id, text);
+
+      const roleId = config.verifiedRoleId;
+      if (roleId) {
+        try {
+          const guild = await client.guilds.fetch(config.discordGuildId);
+          const member = await guild.members.fetch(message.author.id);
+          await ensureVerifiedRole(member, roleId, 'Cuenta de Riot vinculada vía DM');
+        } catch (error) {
+          logger.warn('No se pudo asignar el rol tras vincular por DM', {
+            userId: message.author.id,
+            error,
+          });
+        }
+      }
+
+      await message.reply(
+        `✅ ¡Vinculación exitosa! **${result.user.gameName}#${result.user.tagLine}** ya quedó conectada a tu usuario de Discord.`,
+      );
+    } catch (error) {
+      await message.reply(`❌ No pude vincular tu cuenta. ${toUserMessage(error)}`);
     }
   });
 

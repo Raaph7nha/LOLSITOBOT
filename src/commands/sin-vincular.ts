@@ -7,6 +7,7 @@ import {
 } from 'discord.js';
 import { COLORS } from '../config/constants.js';
 import type { BotContext, SlashCommand } from '../types/bot.js';
+import { sendLinkReminderDM } from '../utils/dmReminder.js';
 import { escapeMarkdown } from '../utils/text.js';
 
 /** Límite seguro por embed (el de Discord es 4096 caracteres). */
@@ -15,7 +16,13 @@ const MAX_DESCRIPTION_CHARS = 3_500;
 export const data = new SlashCommandBuilder()
   .setName('sin-vincular')
   .setDescription('Muestra los miembros humanos del servidor que aún no han vinculado su cuenta de Riot')
-  .setDefaultMemberPermissions(PermissionFlagsBits.Administrator);
+  .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+  .addBooleanOption((option) =>
+    option
+      .setName('notificar_dm')
+      .setDescription('Envía por DM un recordatorio de vinculación a los miembros pendientes')
+      .setRequired(false),
+  );
 
 export async function execute(
   interaction: ChatInputCommandInteraction,
@@ -52,10 +59,25 @@ export async function execute(
     return;
   }
 
-  const header = [
+  // Opcional: enviar por DM el recordatorio de vinculación a los miembros pendientes.
+  const notifyDm = interaction.options.getBoolean('notificar_dm') ?? false;
+  const headerLines = [
     `Hay ${unlinked.size} ${unlinked.size === 1 ? 'miembro' : 'miembros'} sin cuenta de Riot registrada en la base de datos.`,
     'Recuérdaselo: deben usar `/vincular Nombre#TAG` para desbloquear el resto del servidor.',
-  ].join('\n');
+  ];
+  if (notifyDm) {
+    let sent = 0;
+    let closed = 0;
+    for (const member of unlinked.values()) {
+      const ok = await sendLinkReminderDM(member);
+      if (ok) sent += 1;
+      else closed += 1;
+    }
+    headerLines.push(
+      `📩 Recordatorios por DM enviados: **${sent}** · con DMs cerrados: **${closed}**`,
+    );
+  }
+  const header = headerLines.join('\n');
 
   const lines = [...unlinked.values()].map(
     (member) => `- <@${member.id}> · ${escapeMarkdown(member.displayName)}`,

@@ -6,7 +6,7 @@ import {
 } from 'discord.js';
 import { buildLinkEmbed } from '../embeds/linkEmbed.js';
 import type { BotContext, SlashCommand } from '../types/bot.js';
-import { logger } from '../utils/logger.js';
+import { ensureVerifiedRole } from '../utils/roles.js';
 
 export const data = new SlashCommandBuilder()
   .setName('vincular')
@@ -28,38 +28,21 @@ export async function execute(
   const result = await context.accounts.linkAccount(interaction.user.id, riotId);
   const embed = await buildLinkEmbed(result, context.ddragon);
 
-  const roleNote = await assignVerifiedRole(interaction, context);
-  await interaction.editReply({ embeds: [embed], content: roleNote || undefined });
-}
-
-/**
- * Asigna el rol de verificado (si VERIFIED_ROLE_ID está configurado).
- * Un fallo aquí no deshace el vínculo: la cuenta ya quedó registrada en SQLite.
- */
-async function assignVerifiedRole(
-  interaction: ChatInputCommandInteraction,
-  context: BotContext,
-): Promise<string> {
-  const roleId = context.config.verifiedRoleId;
-  if (!roleId) return '';
-
+  let roleNote = '';
   const member = interaction.member;
-  if (!(member instanceof GuildMember)) return '';
-
-  try {
-    if (!member.roles.cache.has(roleId)) {
-      await member.roles.add(roleId, 'Cuenta de Riot vinculada vía /vincular');
-    }
-    return '';
-  } catch (error) {
-    logger.warn('No se pudo asignar el rol de verificado tras /vincular', {
-      userId: interaction.user.id,
-      guildId: interaction.guildId,
+  const roleId = context.config.verifiedRoleId;
+  if (roleId && member instanceof GuildMember) {
+    const assigned = await ensureVerifiedRole(
+      member,
       roleId,
-      error,
-    });
-    return '⚠️ Tu cuenta quedó vinculada, pero no pude asignarte el rol de verificado. Avisa a un administrador (revisa el permiso "Gestionar roles" y que el rol esté por debajo del rol más alto del bot).';
+      'Cuenta de Riot vinculada vía /vincular',
+    );
+    if (!assigned) {
+      roleNote =
+        '⚠️ Tu cuenta quedó vinculada, pero no pude asignarte el rol de verificado. Avisa a un administrador (revisa el permiso "Gestionar roles" y que el rol esté por debajo del rol más alto del bot).';
+    }
   }
+  await interaction.editReply({ embeds: [embed], content: roleNote || undefined });
 }
 
 export const command: SlashCommand = { data, execute };
