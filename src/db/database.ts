@@ -1,5 +1,7 @@
 import { Pool, types } from 'pg';
+import { FIXED_LOL_CHANNEL_IDS } from '../config/constants.js';
 import type {
+  BotChannelConfig,
   ClashEvent,
   ClashEventStatus,
   ClashSignup,
@@ -161,6 +163,17 @@ CREATE TABLE IF NOT EXISTS tournament_matches (
   created_at TEXT NOT NULL,
   UNIQUE (tournament_id, round_num, slot)
 );
+
+-- Configuración de canales del bot por función (feature_key). Los IDs fijos del
+-- servidor LoL se siembran al arrancar (ON CONFLICT DO NOTHING: los cambios
+-- hechos por /config-canal o /organizar-server-lol sobreviven a reinicios).
+CREATE TABLE IF NOT EXISTS bot_channels (
+  feature_key TEXT PRIMARY KEY,
+  guild_id TEXT NOT NULL,
+  channel_id TEXT NOT NULL,
+  read_only INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
 `;
 
 const LINKED_USER_INSERT_SQL = `
@@ -302,6 +315,14 @@ interface TournamentMatchRecord {
 
 interface IdRecord {
   id: number;
+}
+
+interface BotChannelRecord {
+  feature_key: string;
+  guild_id: string;
+  channel_id: string;
+  read_only: number;
+  updated_at: string;
 }
 
 /** Extrae el id de un RETURNING; lanza si la consulta no devolvió filas. */
@@ -645,6 +666,63 @@ export class BotDatabase {
   async deleteExpiredCache(nowMs: number = Date.now()): Promise<number> {
     const result = await this.pool.query('DELETE FROM api_cache WHERE expires_at <= $1', [nowMs]);
     return result.rowCount ?? 0;
+  }
+
+  // ── Canales del bot (bot_channels) ───────────────────────────────────────
+
+  /**
+   * Precarga los IDs fijos del servidor LoL de forma idempotente: solo inserta
+   * los feature_key que no existen, por lo que nunca pisa configuraciones
+   * hechas por el admin (overrides opcionales por env/DB).
+   */
+  async ensureDefaultBotChannels(guildId: string): Promise<void> {
+    const defaults: Array<[string, string]> = [
+      ['rank_alerts', FIXED_LOL_CHANNEL_IDS.rankAlerts],
+      ['events_hub', FIXED_LOL_CHANNEL_IDS.eventsHub],
+      ['voice_category', FIXED_LOL_CHANNEL_IDS.voiceCategory],
+    ];
+    const now = new Date().toISOString();
+    for (const [featureKey, channelId] of defaults) {
+      await this.pool.query(
+        `INSERT INTO bot_channels (feature_key, guild_id, channel_id, read_only, updated_at)
+         VALUES ($1, $2, $3, 0, $4)
+         ON CONFLICT (feature_key) DO NOTHING`,
+        [featureKey, guildId, channelId, now],
+      );
+    }
+  }
+
+  async getBotChannel(featureKey: string): Promise<BotChannelConfig | null> {
+    const rows = await this.selectRows<BotChannelRecord>(
+      'SELECT * FROM bot_channels WHERE feature_key = $1',
+      [featureKey],
+    );
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      featureKey: row.feature_key,
+      guildId: row.guild_id,
+      channelId: row.channel_id,
+      readOnly: row.read_only === 1,
+    };
+  }
+
+  async setBotChannel(
+    featureKey: string,
+    guildId: string,
+    channelId: string,
+    readOnly: boolean,
+  ): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO bot_channels (feature_key, guild_id, channel_id, read_only, updated_at)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (feature_key) DO UPDATE SET
+         guild_id = EXCLUDED.guild_id,
+         channel_id = EXCLUDED.channel_id,
+         read_only = EXCLUDED.read_only,
+         updated_at = EXCLUDED.updated_at`,
+      [featureKey, guildId, channelId, readOnly ? 1 : 0, new Date().toISOString()],
+    );
   }
 
   // ── Scheduler persistente (scheduled_jobs) ───────────────────────────────

@@ -1,4 +1,11 @@
-import type { Client, SendableChannels } from 'discord.js';
+import {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  EmbedBuilder,
+  type Client,
+  type SendableChannels,
+} from 'discord.js';
 import { RANKED_QUEUES } from '../config/constants.js';
 import {
   buildGroupMatchReportEmbed,
@@ -6,6 +13,7 @@ import {
   buildStreakEmbed,
 } from '../embeds/matchReportEmbed.js';
 import { buildRankChangeEmbed } from '../embeds/rankChangeEmbed.js';
+import { syncUserRolesAsync } from '../services/roleSyncService.js';
 import type { LinkedUser, MatchReportPayload } from '../types/app.js';
 import type { BotContext } from '../types/bot.js';
 import { logger } from '../utils/logger.js';
@@ -41,6 +49,8 @@ export class MatchWorker {
   private timer: NodeJS.Timeout | null = null;
   private running = false;
   private stopped = false;
+  /** Evita repetir la oferta de configuración del canal de reportes por proceso. */
+  private setupOfferSent = false;
 
   constructor(private readonly options: MatchWorkerOptions) {}
 
@@ -266,15 +276,21 @@ export class MatchWorker {
   private async checkRankChanges(user: LinkedUser): Promise<void> {
     const { context } = this.options;
     const ranks = await context.riot.getRankSet(user.puuid, { fresh: true });
+    let rankChanged = false;
 
     for (const queue of RANKED_QUEUES) {
       const current = ranks[queue.key];
       const previous = await context.database.getRankState(user.puuid, current.queueType);
       await context.database.saveRankState(current);
-      if (!previous) continue;
+      if (!previous) {
+        // Primer guardado de este queue: los roles aún pueden estar desactualizados.
+        rankChanged = true;
+        continue;
+      }
 
       const change = classifyRankChange(previous, current);
       if (!change) continue;
+      rankChanged = true;
 
       const channel = await this.getRankChannel();
       if (!channel) return;
@@ -297,14 +313,72 @@ export class MatchWorker {
         kind: change.kind,
       });
     }
+
+    // El rango guardado cambió (o se completó por primera vez): sincroniza los
+    // roles automáticos de rango/main sin bloquear el ciclo del worker.
+    if (rankChanged) {
+      syncUserRolesAsync(context, user.discordId, 'cambio de rango en el worker');
+    }
   }
 
   private async getMatchChannel(): Promise<SendableChannels | null> {
-    return this.getSendableChannel(this.options.context.config.matchReportsChannelId);
+    // `bot_channels` manda; si `match_reports` aún no está configurado, se usa
+    // el canal actual y se ofrece al admin el botón de configuración (una vez).
+    const configured = await this.options.context.database
+      .getBotChannel('match_reports')
+      .catch(() => null);
+    const channelId =
+      configured?.channelId ?? this.options.context.config.matchReportsChannelId;
+    const channel = await this.getSendableChannel(channelId);
+    if (channel && !configured) {
+      await this.offerMatchChannelSetup(channel);
+    }
+    return channel;
   }
 
   private async getRankChannel(): Promise<SendableChannels | null> {
-    return this.getSendableChannel(this.options.context.config.rankAlertsChannelId);
+    const configured = await this.options.context.database
+      .getBotChannel('rank_alerts')
+      .catch(() => null);
+    return this.getSendableChannel(
+      configured?.channelId ?? this.options.context.config.rankAlertsChannelId,
+    );
+  }
+
+  /** Ofrece (una vez por proceso) los botones de configuración al admin. */
+  private async offerMatchChannelSetup(channel: SendableChannels): Promise<void> {
+    if (this.setupOfferSent) return;
+    this.setupOfferSent = true;
+    try {
+      await channel.send({
+        embeds: [
+          new EmbedBuilder()
+            .setColor(0x3498db)
+            .setTitle('⚙️ Canal de reportes no configurado')
+            .setDescription(
+              'Los reportes post-partida se publican aquí porque `match_reports` no está ' +
+                'configurado en `bot_channels`. Un admin puede configurarlo con los botones.',
+            )
+            .setTimestamp(new Date()),
+        ],
+        components: [
+          new ActionRowBuilder<ButtonBuilder>().addComponents(
+            new ButtonBuilder()
+              .setCustomId('chan:pick:match_reports')
+              .setLabel('Usar canal existente')
+              .setEmoji('📌')
+              .setStyle(ButtonStyle.Primary),
+            new ButtonBuilder()
+              .setCustomId('chan:new:match_reports')
+              .setLabel('Crear canal nuevo con permisos')
+              .setEmoji('✨')
+              .setStyle(ButtonStyle.Success),
+          ),
+        ],
+      });
+    } catch (error) {
+      logger.warn('No se pudo ofrecer la configuración del canal de reportes', { error });
+    }
   }
 
   private async getSendableChannel(channelId: string): Promise<SendableChannels | null> {

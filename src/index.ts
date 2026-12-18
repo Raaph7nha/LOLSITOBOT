@@ -2,10 +2,17 @@ import { createServer, type Server } from 'node:http';
 import { Client, Events, GatewayIntentBits, Partials } from 'discord.js';
 import { commandCollection } from './commands/index.js';
 import { handleClashButton } from './commands/clash-aviso.js';
+import { handleOrganizarButton } from './commands/organizar-server-lol.js';
+import { handlePanelRoleButton } from './commands/panel-roles.js';
 import { handleInviteAll, handleSelectInvite } from './commands/sin-vincular.js';
 import { loadConfig } from './config/env.js';
 import { buildWelcomeEmbed } from './embeds/welcomeEmbed.js';
+import {
+  handleChannelSetupButton,
+  handleChannelSetupSelect,
+} from './services/channelSetupService.js';
 import { createAppServices } from './services/index.js';
+import { syncUserRolesAsync } from './services/roleSyncService.js';
 import { TeamLobbyService } from './services/teamLobbyService.js';
 import { registerGuildCommands } from './scripts/registerGuildCommands.js';
 import type { BotContext } from './types/bot.js';
@@ -65,6 +72,14 @@ async function main(): Promise<void> {
   // Crea el esquema (tablas) antes de iniciar el cliente de Discord y el worker.
   await services.database.init();
 
+  // Precarga idempotente de los canales fijos del servidor LoL en bot_channels
+  // (rank_alerts / events_hub / voice_category); nunca pisa overrides del admin.
+  await services.database
+    .ensureDefaultBotChannels(config.discordGuildId)
+    .catch((error: unknown) => {
+      logger.error('No se pudo sembrar bot_channels', { error });
+    });
+
   // Siembra idempotente de la agenda persistente (ON CONFLICT DO NOTHING: los
   // overrides hechos en la BD sobreviven a reinicios de Render).
   await services.database
@@ -107,6 +122,15 @@ async function main(): Promise<void> {
       try {
         if (interaction.customId.startsWith('team_')) {
           await teamLobbies.handleButton(interaction);
+        } else if (interaction.customId.startsWith('chan:')) {
+          // Setup de canales del bot: chan:new:<key> / chan:pick:<key>
+          await handleChannelSetupButton(interaction, context);
+        } else if (interaction.customId.startsWith('org_lol:')) {
+          // Confirmación/cancelación de /organizar-server-lol
+          await handleOrganizarButton(interaction, context);
+        } else if (interaction.customId.startsWith('panel_role:')) {
+          // Botones del panel de líneas de /panel-roles
+          await handlePanelRoleButton(interaction, context);
         } else if (interaction.customId.startsWith('clash:')) {
           // Botones de los avisos de Clash: clash:voy:<id>, clash:suplente:<id>, clash:paso:<id>
           await handleClashButton(interaction, context);
@@ -124,6 +148,20 @@ async function main(): Promise<void> {
           await handleSelectInvite(interaction, context);
         } catch (error) {
           logger.error('Falló la interacción del menú de usuarios', {
+            customId: interaction.customId,
+            error,
+          });
+        }
+      }
+      return;
+    }
+    if (interaction.isChannelSelectMenu()) {
+      // Selector de "usar canal existente" del setup de canales (chan_select:<key>)
+      if (interaction.customId.startsWith('chan_select:')) {
+        try {
+          await handleChannelSetupSelect(interaction, context);
+        } catch (error) {
+          logger.error('Falló la interacción del menú de canales', {
             customId: interaction.customId,
             error,
           });
@@ -207,6 +245,9 @@ async function main(): Promise<void> {
           });
         }
       }
+
+      // Roles automáticos de rango/main tras vincular por DM (fire-and-forget).
+      syncUserRolesAsync(context, message.author.id, 'vinculación vía DM');
 
       await message.reply(
         `✅ ¡Vinculación exitosa! **${result.user.gameName}#${result.user.tagLine}** ya quedó conectada a tu usuario de Discord.`,

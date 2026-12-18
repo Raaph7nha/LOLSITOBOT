@@ -190,3 +190,12 @@ export interface TournamentMatch {
   winnerId: string | null;
   reportedBy: string | null;
 }
+
+// ── Configuración de canales del bot (bot_channels) ────────────────────────
+
+export interface BotChannelConfig {
+  featureKey: string;
+  guildId: string;
+  channelId: string;
+  readOnly: boolean;
+}

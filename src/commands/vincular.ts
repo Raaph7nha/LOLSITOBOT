@@ -5,6 +5,7 @@ import {
   type ChatInputCommandInteraction,
 } from 'discord.js';
 import { buildLinkEmbed } from '../embeds/linkEmbed.js';
+import { syncUserRolesAsync } from '../services/roleSyncService.js';
 import type { BotContext, SlashCommand } from '../types/bot.js';
 import { ensureVerifiedRole } from '../utils/roles.js';
 
@@ -27,6 +28,9 @@ export async function execute(
   const riotId = interaction.options.getString('riot_id', true);
   const result = await context.accounts.linkAccount(interaction.user.id, riotId);
   const embed = await buildLinkEmbed(result, context.ddragon);
+
+  // Roles automáticos de rango/main tras vincular (fire-and-forget, no bloquea).
+  syncUserRolesAsync(context, interaction.user.id, 'vinculación vía /vincular');
 
   let roleNote = '';
   const member = interaction.member;
