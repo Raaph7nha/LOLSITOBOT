@@ -59,3 +59,32 @@ describe('loadConfig: base de datos PostgreSQL', () => {
     expect(() => loadConfig(sinDatabaseUrl as NodeJS.ProcessEnv)).toThrow(/DATABASE_URL/);
   });
 });
+
+describe('loadConfig: canal de anuncios de eventos', () => {
+  it('por defecto es 1557904479213461615 (#clash-torneos)', () => {
+    const config = loadConfig({ ...baseEnv } as NodeJS.ProcessEnv);
+    expect(config.eventsChannelId).toBe('1557904479213461615');
+  });
+
+  it('respeta el override EVENTS_CHANNEL_ID', () => {
+    const config = loadConfig({
+      ...baseEnv,
+      EVENTS_CHANNEL_ID: '444444444444444444',
+    } as NodeJS.ProcessEnv);
+    expect(config.eventsChannelId).toBe('444444444444444444');
+  });
+
+  it('trata EVENTS_CHANNEL_ID vacío o con espacios como no definido', () => {
+    const config = loadConfig({
+      ...baseEnv,
+      EVENTS_CHANNEL_ID: '   ',
+    } as NodeJS.ProcessEnv);
+    expect(config.eventsChannelId).toBe('1557904479213461615');
+  });
+
+  it('rechaza snowflakes inválidos en EVENTS_CHANNEL_ID', () => {
+    expect(() =>
+      loadConfig({ ...baseEnv, EVENTS_CHANNEL_ID: '123' } as NodeJS.ProcessEnv),
+    ).toThrow();
+  });
+});

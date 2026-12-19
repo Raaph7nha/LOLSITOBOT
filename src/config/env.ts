@@ -1,5 +1,6 @@
 import dotenv from 'dotenv';
 import { z } from 'zod';
+import { DEFAULT_EVENTS_CHANNEL_ID } from './constants.js';
 import type { LogLevel } from '../utils/logger.js';
 
 dotenv.config({ quiet: true });
@@ -42,7 +43,7 @@ const envSchema = z.object({
   INFO_CHANNEL_ID: snowflake.optional(),
   RANK_ALERTS_CHANNEL_ID: snowflake.optional(),
   MATCH_REPORTS_CHANNEL_ID: snowflake.optional(),
-  EVENTS_HUB_CHANNEL_ID: snowflake.optional(),
+  EVENTS_CHANNEL_ID: snowflake.optional(),
   WEEKLY_REPORT_CHANNEL_ID: snowflake.optional(),
   VOICE_CREATOR_CHANNEL_ID: snowflake.optional(),
   CHAT_CHANNEL_ID: snowflake.optional(),
@@ -77,8 +78,12 @@ export interface AppConfig {
   infoChannelId: string;
   rankAlertsChannelId: string;
   matchReportsChannelId: string;
-  /** Hub de eventos fijo (Clash, skins, torneos); override opcional por env. */
-  eventsHubChannelId: string;
+  /**
+   * Canal público por defecto para TODOS los anuncios de eventos, Clash y
+   * torneos y sus recordatorios (#clash-torneos); override SOLO por
+   * `EVENTS_CHANNEL_ID` (default `DEFAULT_EVENTS_CHANNEL_ID`).
+   */
+  eventsChannelId: string;
   /** Canal fijo de reportes semanales; override opcional por env. */
   weeklyReportChannelId: string;
   /** Canal disparador fijo de creación de salas; override opcional por env. */
@@ -113,7 +118,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     'INFO_CHANNEL_ID',
     'RANK_ALERTS_CHANNEL_ID',
     'MATCH_REPORTS_CHANNEL_ID',
-    'EVENTS_HUB_CHANNEL_ID',
+    'EVENTS_CHANNEL_ID',
     'WEEKLY_REPORT_CHANNEL_ID',
     'VOICE_CREATOR_CHANNEL_ID',
     'CHAT_CHANNEL_ID',
@@ -145,7 +150,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     infoChannelId: value.INFO_CHANNEL_ID ?? '1557863302510411829',
     rankAlertsChannelId: value.RANK_ALERTS_CHANNEL_ID ?? '1557880079407906909',
     matchReportsChannelId: value.MATCH_REPORTS_CHANNEL_ID ?? value.DISCORD_CHANNEL_ID,
-    eventsHubChannelId: value.EVENTS_HUB_CHANNEL_ID ?? '1557904479213461615',
+    eventsChannelId: value.EVENTS_CHANNEL_ID ?? DEFAULT_EVENTS_CHANNEL_ID,
     weeklyReportChannelId: value.WEEKLY_REPORT_CHANNEL_ID ?? '1557880079407906909',
     voiceCreatorChannelId: value.VOICE_CREATOR_CHANNEL_ID ?? '1557891661445603428',
     chatChannelId: value.CHAT_CHANNEL_ID ?? null,

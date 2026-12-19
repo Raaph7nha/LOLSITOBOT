@@ -1,12 +1,10 @@
 import {
   AttachmentBuilder,
-  ChannelType,
   MessageFlags,
   PermissionFlagsBits,
   SlashCommandBuilder,
   type ChatInputCommandInteraction,
 } from 'discord.js';
-import { FIXED_LOL_CHANNEL_IDS } from '../config/constants.js';
 import { createGuildScheduledEvent } from '../services/discordEventService.js';
 import {
   buildCustomEventComponents,
@@ -18,6 +16,7 @@ import {
 import { getOrCreateEventBanner } from '../services/eventBannerService.js';
 import type { BotContext, SlashCommand } from '../types/bot.js';
 import type { CustomEvent } from '../types/app.js';
+import { messageLink } from '../utils/discord.js';
 import { formatBogotaDateTime, parseBogotaDateTime } from '../utils/time.js';
 import { logger } from '../utils/logger.js';
 
@@ -32,8 +31,12 @@ const TIME_PATTERN = /^(\d{1,2}):(\d{2})$/;
  * `/crear-evento` (admins/mods): evento personalizado de cualquier tipo (ARAM
  * con amigos, personalizadas, otros juegos, watch party…). Crea el evento
  * nativo de Discord (`External`, 2 h, ubicación «Discord LIGOLEYEN») y publica
- * en el canal elegido el anuncio con botones ✅ Voy / 🤔 Tal vez / ❌ Paso. El
- * scheduler avisa 1 hora antes y al iniciar.
+ * el anuncio con botones ✅ Voy / 🤔 Tal vez / ❌ Paso SIEMPRE en el canal
+ * público de eventos (#clash-torneos, `DEFAULT_EVENTS_CHANNEL_ID`; override
+ * solo por env `EVENTS_CHANNEL_ID`), aunque el comando se invoque desde otro
+ * canal. El `channel_id` guardado en Neon hace que los recordatorios (1 h
+ * antes y al inicio) salgan por ahí también. La confirmación al admin es
+ * efímera e incluye el enlace al mensaje publicado y al evento nativo.
  *
  * Con Google AI Studio configurado (`GEMINI_API_KEY`) además genera una
  * descripción corta y épica cuando `descripcion` viene vacía y un banner
@@ -74,13 +77,6 @@ export const data = new SlashCommandBuilder()
       .setName('descripcion')
       .setDescription('Detalles: formato, notas, otro juego…')
       .setMaxLength(500),
-  )
-  .addChannelOption((option) =>
-    option
-      .setName('canal')
-      .setDescription('Canal del anuncio (por defecto, el hub de eventos)')
-      .addChannelTypes(ChannelType.GuildText)
-      .setRequired(false),
   );
 
 export async function execute(
@@ -132,9 +128,11 @@ export async function execute(
     return;
   }
 
-  // Canal del anuncio: el indicado u, por defecto, el hub de eventos fijo.
-  const channelOption = interaction.options.getChannel('canal');
-  const channelId = channelOption?.id ?? FIXED_LOL_CHANNEL_IDS.eventsHub;
+  // Canal del anuncio: SIEMPRE el canal público fijo de eventos
+  // (#clash-torneos, DEFAULT_EVENTS_CHANNEL_ID; override solo por env
+  // EVENTS_CHANNEL_ID), aunque el comando se invoque desde un canal privado.
+  // El mismo channel_id se guarda en Neon para los recordatorios.
+  const channelId = context.config.eventsChannelId;
   const channel = await context.client.channels.fetch(channelId).catch(() => null);
   if (!channel || !channel.isSendable()) {
     await interaction.editReply({
@@ -249,6 +247,7 @@ export async function execute(
   await interaction.editReply({
     content: [
       `✅ Evento **${title}** creado en <#${channelId}>. Inicio: **${formatBogotaDateTime(startsMs)}** (hora Colombia).`,
+      `📣 Anuncio publicado en <#${channelId}>: ${messageLink(guild.id, channelId, message.id)}`,
       '⏰ Avisos automáticos 1 hora antes y al iniciar.',
       eventResult ? `📅 Evento nativo de Discord: ${eventResult.url}` : null,
       aiCopy ? '✍️ Descripción épica generada con IA (Google AI Studio).' : null,

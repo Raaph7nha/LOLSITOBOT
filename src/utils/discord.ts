@@ -5,6 +5,11 @@ import {
 import { logger } from './logger.js';
 import { toUserMessage } from './errors.js';
 
+/** Enlace permanente a un mensaje publicado en un canal del guild. */
+export function messageLink(guildId: string, channelId: string, messageId: string): string {
+  return `https://discord.com/channels/${guildId}/${channelId}/${messageId}`;
+}
+
 export async function replyWithError(
   interaction: ChatInputCommandInteraction,
   error: unknown,

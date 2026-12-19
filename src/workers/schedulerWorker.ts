@@ -43,7 +43,7 @@ export function buildDefaultScheduledJobs(config: AppConfig): DefaultScheduledJo
       jobKey: 'clash',
       jobType: 'clash',
       name: 'Recordatorios de Clash (24 h y 1 h antes)',
-      channelId: config.eventsHubChannelId,
+      channelId: config.eventsChannelId,
       scheduleKind: 'interval',
       dayOfWeek: null,
       hour: 0,

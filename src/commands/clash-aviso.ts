@@ -24,6 +24,7 @@ import {
 } from '../services/geminiService.js';
 import { getOrCreateEventBanner } from '../services/eventBannerService.js';
 import { logger } from '../utils/logger.js';
+import { messageLink } from '../utils/discord.js';
 import { formatBogotaDateTime, parseBogotaDateTime } from '../utils/time.js';
 import { escapeMarkdown } from '../utils/text.js';
 
@@ -31,6 +32,11 @@ import { escapeMarkdown } from '../utils/text.js';
  * `/clash-aviso`: aviso de Clash en el hub de eventos (canal fijo) con botones
  * **Voy** / **Suplente** / **Paso**. Los recordatorios (24 h y 1 h antes, hora
  * America/Bogota) los envía el worker scheduler (job `clash`).
+ * El aviso se publica SIEMPRE en el canal público de eventos
+ * (#clash-torneos, `DEFAULT_EVENTS_CHANNEL_ID`; override solo por env
+ * `EVENTS_CHANNEL_ID`) y ese `channel_id` se guarda en Neon, por lo que los
+ * recordatorios salen por ahí también. La confirmación al admin es efímera e
+ * incluye el enlace al mensaje publicado y al evento nativo.
  *
  * Con Google AI Studio configurado (`GEMINI_API_KEY`) además genera una
  * descripción corta y épica cuando `descripcion` viene vacía y un banner
@@ -113,7 +119,11 @@ export async function execute(
     return;
   }
 
-  const hubChannelId = context.config.eventsHubChannelId;
+  // Canal del aviso: SIEMPRE el canal público fijo de eventos
+  // (#clash-torneos, DEFAULT_EVENTS_CHANNEL_ID; override solo por env
+  // EVENTS_CHANNEL_ID). Ese mismo channel_id se guarda en clash_events para
+  // los recordatorios 24 h / 1 h del scheduler.
+  const hubChannelId = context.config.eventsChannelId;
   const channel = await context.client.channels.fetch(hubChannelId).catch(() => null);
   if (!channel || !channel.isSendable()) {
     await interaction.editReply({
@@ -212,6 +222,7 @@ export async function execute(
   await interaction.editReply({
     content: [
       `✅ Aviso de Clash creado en <#${hubChannelId}>. Inicio: **${formatBogotaDateTime(startsMs)}** (hora Colombia). Recordatorios automáticos 24 h y 1 h antes.`,
+      `📣 Anuncio publicado en <#${hubChannelId}>: ${messageLink(guild.id, hubChannelId, message.id)}`,
       eventResult
         ? `📅 Evento nativo de Discord: ${eventResult.url}`
         : null,

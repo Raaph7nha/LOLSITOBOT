@@ -18,6 +18,7 @@ import {
 } from '../services/discordEventService.js';
 import { getOrCreateEventBanner } from '../services/eventBannerService.js';
 import { truncate } from '../utils/format.js';
+import { messageLink } from '../utils/discord.js';
 import { logger } from '../utils/logger.js';
 import { formatBogotaDateTime, parseBogotaDateTime } from '../utils/time.js';
 import { escapeMarkdown } from '../utils/text.js';
@@ -33,6 +34,10 @@ export const TOURNAMENT_VOICE_CATEGORY_ID = '1557879624677990411';
  *   temporales bajo la categoría fija; los byes avanzan automáticamente.
  * - `reportar` (admin o jugadores): registra el ganador de un encuentro; al
  *   decidirse la final el torneo se cierra y se limpian los canales de voz.
+ * El anuncio de `crear` se publica SIEMPRE en el canal público de eventos
+ * (#clash-torneos, `DEFAULT_EVENTS_CHANNEL_ID`; override solo por env
+ * `EVENTS_CHANNEL_ID`); la confirmación al admin es efímera e incluye el
+ * enlace al mensaje publicado y al evento nativo de Discord.
  */
 export const data = new SlashCommandBuilder()
   .setName('torneo-1v1')
@@ -152,7 +157,10 @@ async function handleCrear(
     }
   }
 
-  const hubChannelId = context.config.eventsHubChannelId;
+  // Canal del anuncio: SIEMPRE el canal público fijo de eventos
+  // (#clash-torneos, DEFAULT_EVENTS_CHANNEL_ID; override solo por env
+  // EVENTS_CHANNEL_ID).
+  const hubChannelId = context.config.eventsChannelId;
   const id = await context.database.createTournament(
     name,
     hubChannelId,
@@ -211,6 +219,7 @@ async function handleCrear(
     .setTimestamp(new Date());
 
   const channel = await context.client.channels.fetch(hubChannelId).catch(() => null);
+  let announcementMessageId: string | null = null;
   if (channel && channel.isSendable()) {
     const files: AttachmentBuilder[] = [];
     if (bannerOutcome.kind === 'url') {
@@ -220,10 +229,11 @@ async function handleCrear(
       files.push(new AttachmentBuilder(bannerOutcome.buffer, { name: 'banner.png' }));
       embed.setImage('attachment://banner.png');
     }
-    await channel.send({
+    const announced = await channel.send({
       embeds: [embed],
       ...(files.length > 0 ? { files } : {}),
     });
+    announcementMessageId = announced.id;
   } else {
     logger.warn('No se pudo anunciar el torneo en el hub de eventos', { channelId: hubChannelId });
   }
@@ -231,6 +241,9 @@ async function handleCrear(
   await interaction.editReply({
     content: [
       `✅ Torneo **#${id}** creado e inscripciones abiertas. Anúncialo y espera inscritos con \`/torneo-1v1 inscribir\`.`,
+      announcementMessageId
+        ? `📣 Anuncio publicado en <#${hubChannelId}>: ${messageLink(guild.id, hubChannelId, announcementMessageId)}`
+        : null,
       startsMs !== null
         ? `🕘 Inicio previsto: **${formatBogotaDateTime(startsMs)}** (hora Colombia).`
         : null,
