@@ -1,5 +1,5 @@
 import { Pool, types } from 'pg';
-import { FIXED_LOL_CHANNEL_IDS } from '../config/constants.js';
+import { FIXED_LOL_CHANNEL_IDS, ROAST_COOLDOWN_MS } from '../config/constants.js';
 import type {
   BotChannelConfig,
   ClashEvent,
@@ -169,6 +169,24 @@ CREATE TABLE IF NOT EXISTS event_banners (
   public_id TEXT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Cooldown de 1 hora por persona de los comentarios sarcásticos de
+-- #chat-ligoleyen (roastService): un registro por comentario publicado.
+-- match_id deduplica por partida (una partida nunca se comenta dos veces).
+CREATE TABLE IF NOT EXISTS ai_roast_logs (
+  id SERIAL PRIMARY KEY,
+  discord_id TEXT NOT NULL,
+  trigger_type TEXT NOT NULL,
+  champion_name TEXT NULL,
+  match_id TEXT NULL,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_roast_logs_discord_created
+  ON ai_roast_logs (discord_id, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_ai_roast_logs_match
+  ON ai_roast_logs (match_id);
 
 -- Torneos 1v1 ARAM (tournaments / tournament_signups / tournament_matches):
 -- el flujo completo se eliminó del bot; las tablas ya no se crean ni se
@@ -1539,6 +1557,45 @@ export class BotDatabase {
   /** Invalida la caché de un banner dado su public_id (limpieza al borrar). */
   async deleteEventBannerByPublicId(publicId: string): Promise<void> {
     await this.pool.query('DELETE FROM event_banners WHERE public_id = $1', [publicId]);
+  }
+
+  // ── Cooldown de los roast de IA (ai_roast_logs) ───────────────────────────
+
+  /**
+   * True si existe algún registro de roast para `discordId` en los últimos
+   * `withinMs` (default 1 hora): el cooldown estricto por persona que el
+   * roastService comprueba ANTES de generar/publicar cualquier comentario.
+   */
+  async hasRecentRoast(discordId: string, withinMs: number = ROAST_COOLDOWN_MS): Promise<boolean> {
+    const rows = await this.selectRows<{ any_roast: boolean }>(
+      `SELECT COUNT(*) > 0 AS any_roast FROM ai_roast_logs
+       WHERE discord_id = $1 AND created_at > NOW() - ($2::bigint * INTERVAL '1 millisecond')`,
+      [discordId, withinMs],
+    );
+    return rows[0]?.any_roast === true;
+  }
+
+  /** True si esta partida (`match_id`) ya fue comentada antes (dedup por partida). */
+  async hasMatchIdRoasted(matchId: string): Promise<boolean> {
+    const rows = await this.selectRows<{ any_roast: boolean }>(
+      'SELECT COUNT(*) > 0 AS any_roast FROM ai_roast_logs WHERE match_id = $1',
+      [matchId],
+    );
+    return rows[0]?.any_roast === true;
+  }
+
+  /** Registra un comentario publicado (solo se llama tras un envío exitoso). */
+  async recordRoast(entry: {
+    discordId: string;
+    triggerType: string;
+    championName?: string | null;
+    matchId?: string | null;
+  }): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO ai_roast_logs (discord_id, trigger_type, champion_name, match_id)
+       VALUES ($1, $2, $3, $4)`,
+      [entry.discordId, entry.triggerType, entry.championName ?? null, entry.matchId ?? null],
+    );
   }
 
   /**

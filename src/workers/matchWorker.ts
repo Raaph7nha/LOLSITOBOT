@@ -13,6 +13,7 @@ import {
   buildStreakEmbed,
 } from '../embeds/matchReportEmbed.js';
 import { buildRankChangeEmbed } from '../embeds/rankChangeEmbed.js';
+import { maybeRoastPendingMatch } from '../services/roastService.js';
 import { syncUserRolesAsync } from '../services/roleSyncService.js';
 import type { LinkedUser, MatchReportPayload } from '../types/app.js';
 import type { BotContext } from '../types/bot.js';
@@ -207,11 +208,13 @@ export class MatchWorker {
     const channel = await this.getMatchChannel();
     if (!channel) return; // deja pending para reintentar en el próximo ciclo
 
+    let announced = false;
     try {
       await this.sendMatchAnnouncement(channel, pending);
       for (const item of pending) {
         await context.database.markMatchReportSent(matchId, item.user.puuid);
       }
+      announced = true;
     } catch (error) {
       logger.error('No se pudo enviar el anuncio de partida', { matchId, error });
       for (const item of pending) {
@@ -221,6 +224,22 @@ export class MatchWorker {
           error instanceof Error ? error.message : String(error),
         );
       }
+    }
+    if (!announced) return;
+
+    // Comentarios sarcásticos en #chat-ligoleyen (cooldown estricto de 1 h por
+    // persona + dedup por match_id; solo tras un anuncio exitoso). Nunca
+    // bloquea el ciclo: cada evaluación captura sus propios errores.
+    const linkedPuuids = new Set(linkedByPuuid.keys());
+    for (const item of pending) {
+      await maybeRoastPendingMatch(context, item, match, linkedPuuids).catch(
+        (error: unknown) =>
+          logger.warn('[roast] falló la evaluación de un comentario', {
+            matchId,
+            discordId: item.user.discordId,
+            error,
+          }),
+      );
     }
   }
 

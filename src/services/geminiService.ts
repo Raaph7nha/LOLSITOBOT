@@ -26,6 +26,16 @@ const GEMINI_TIMEOUT_MS = 12_000;
 /** Longitud máxima del copy generado (coherente con la opción `descripcion`). */
 const MAX_COPY_LENGTH = 500;
 
+/**
+ * Modelo de respaldo para el texto de los roast: si `GEMINI_TEXT_MODEL`
+ * devuelve 404 (modelo inexistente en el despliegue), se intenta UNA vez con
+ * este antes de caer al fallback local aleatorio del roastService.
+ */
+const GEMINI_ROAST_FALLBACK_MODEL = 'gemini-3-flash-preview';
+
+/** Límite duro del comentario sarcástico (< 240 caracteres). */
+const MAX_ROAST_LENGTH = 239;
+
 export interface GeneratedBanner {
   /** Imagen en base64 (sin prefijo `data:`). */
   base64: string;
@@ -101,7 +111,7 @@ async function callGenerateContent(
 }
 
 /** WARN específico según el tipo de fallo (cuota/billing, timeout u otro). */
-function logGeminiFailure(kind: 'banner' | 'copy', model: string, error: unknown): void {
+function logGeminiFailure(kind: 'banner' | 'copy' | 'roast', model: string, error: unknown): void {
   if (error instanceof GeminiApiError && (error.status === 403 || error.status === 429)) {
     logger.warn(
       `Google AI Studio rechazó la generación del ${kind} (cuota/billing ${error.status}); se continúa sin IA`,
@@ -328,4 +338,93 @@ export async function generateEventCopy(
     logGeminiFailure('copy', config.geminiTextModel, error);
     return null;
   }
+}
+
+// ── Comentarios sarcásticos de #chat-ligoleyen (roastService) ───────────────
+
+export interface RoastTextRequest {
+  /** Discord id del jugador (se menciona como `<@discordId>` en el texto). */
+  discordId: string;
+  /** Campeón de la partida que disparó el roast. */
+  championName: string;
+  /** Trigger real detectado (`carry_mvp`, `lose_streak`, …). */
+  triggerType: string;
+  /** Datos reales de la partida/racha para el prompt (KDA, derrotas, etc.). */
+  facts: string;
+}
+
+/**
+ * Prompt del roast: humor sarcástico / bully AMISTOSO entre amigos de League
+ * of Legends. Prohibido explícitamente insultar de verdad o usar groserías
+ * pesadas; máximo 2 frases y menos de 240 caracteres.
+ */
+export function buildRoastPrompt(request: RoastTextRequest): string {
+  return [
+    'Eres el humorista sarcástico del servidor de Discord de League of Legends "LIGOLEYEN".',
+    'Escribe 1-2 frases CORTAS en español con humor sarcástico y bully amistoso para burlarte cariñosamente de un amigo gamer.',
+    `Jugador: <@${request.discordId}>. Campeon: ${request.championName}. Situacion real detectada (${request.triggerType}): ${truncate(request.facts.trim(), 300)}.`,
+    'Reglas: menciona al jugador con su mención <@...> y a su campeon; puedes mencionar su KDA, muertes o racha si aparecen en los datos; PROHIBIDO groserias pesadas, insultos reales, apodos crueles o toxicidad real (es humor entre amigos que se quieren); maximo 2 frases y menos de 240 caracteres en total; responde SOLO con el comentario, sin comillas, sin markdown, sin emojis al inicio y sin mencionar que fue generado por IA.',
+  ].join(' ');
+}
+
+/** Limpia el texto del roast: sin comillas, con la mención y < 240 caracteres. */
+function sanitizeRoastText(text: string, discordId: string): string | null {
+  let clean = text
+    .replace(/^["'«»“”]+|["'«»“”]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return null;
+  if (!clean.includes(`<@${discordId}>`)) {
+    clean = `<@${discordId}>, ${clean}`;
+  }
+  return truncate(clean, MAX_ROAST_LENGTH);
+}
+
+/**
+ * Redacta el comentario sarcástico con `GEMINI_TEXT_MODEL` (default
+ * `gemini-3.5-flash-lite`). Si el modelo configurado devuelve 404, intenta UNA
+ * vez con `gemini-3-flash-preview`; ante cualquier otro fallo loguea WARN y
+ * devuelve null (el roastService usa su fallback local aleatorio). Nunca usa
+ * endpoints de imagen de Gemini. Nunca lanza.
+ */
+export async function generateRoastText(
+  config: AppConfig,
+  request: RoastTextRequest,
+): Promise<string | null> {
+  if (!isGeminiEnabled(config)) return null;
+
+  const prompt = buildRoastPrompt(request);
+  const models =
+    config.geminiTextModel === GEMINI_ROAST_FALLBACK_MODEL
+      ? [config.geminiTextModel]
+      : [config.geminiTextModel, GEMINI_ROAST_FALLBACK_MODEL];
+
+  for (let index = 0; index < models.length; index += 1) {
+    const model = models[index] as string;
+    try {
+      const data = await callGenerateContent(config, model, {
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: { temperature: 1.0 },
+      });
+      const text = sanitizeRoastText(extractText(data), request.discordId);
+      if (text) return text;
+      logger.warn('Google AI Studio devolvió texto vacío para el roast', {
+        model,
+        blockReason: data.promptFeedback?.blockReason ?? null,
+      });
+      return null;
+    } catch (error) {
+      const isNotFound = error instanceof GeminiApiError && error.status === 404;
+      if (isNotFound && index < models.length - 1) {
+        logger.info(
+          `[roast] ${model} devolvió 404; reintentando una vez con ${models[index + 1]}`,
+          { model, fallback: models[index + 1] },
+        );
+        continue;
+      }
+      logGeminiFailure('roast', model, error);
+      return null;
+    }
+  }
+  return null;
 }

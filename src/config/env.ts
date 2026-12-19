@@ -62,7 +62,7 @@ const envSchema = z.object({
     .default('es_ES'),
   OPGG_MCP_URL: z.string().trim().url('debe ser una URL válida').default('https://mcp-api.op.gg/mcp'),
   GEMINI_API_KEY: z.string().trim().min(1).optional(),
-  GEMINI_TEXT_MODEL: z.string().trim().min(1).default('gemini-2.5-flash'),
+  GEMINI_TEXT_MODEL: z.string().trim().min(1).default('gemini-3.5-flash-lite'),
   GEMINI_IMAGE_MODEL: z.string().trim().min(1).default('gemini-2.5-flash-image'),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
 });
@@ -102,7 +102,10 @@ export interface AppConfig {
   opggMcpUrl: string;
   /** API key de Google AI Studio; null = IA desactivada silenciosamente. */
   geminiApiKey: string | null;
-  /** Modelo de texto para copy corto de anuncios (GEMINI_TEXT_MODEL). */
+  /**
+   * Modelo de texto para copy corto de anuncios y comentarios sarcásticos de
+   * #chat-ligoleyen (GEMINI_TEXT_MODEL, default `gemini-3.5-flash-lite`).
+   */
   geminiTextModel: string;
   /** Modelo de imagen para banners de eventos (GEMINI_IMAGE_MODEL). */
   geminiImageModel: string;

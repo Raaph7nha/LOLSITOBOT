@@ -46,7 +46,7 @@ describe('loadConfig: Google AI Studio (Gemini)', () => {
   it('sin GEMINI_API_KEY: IA desactivada y modelos por defecto', () => {
     const config = loadConfig({ ...baseEnv } as NodeJS.ProcessEnv);
     expect(config.geminiApiKey).toBeNull();
-    expect(config.geminiTextModel).toBe('gemini-2.5-flash');
+    expect(config.geminiTextModel).toBe('gemini-3.5-flash-lite');
     expect(config.geminiImageModel).toBe('gemini-2.5-flash-image');
     expect(isGeminiEnabled(config)).toBe(false);
   });

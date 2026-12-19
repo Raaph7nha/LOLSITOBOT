@@ -22,6 +22,9 @@ import { logger } from '../utils/logger.js';
 /** Carpeta fija de Cloudinary para los banners de eventos. */
 const BANNER_FOLDER = 'ligoleyen/events';
 
+/** Carpeta de Cloudinary para las imágenes de los roast de #chat-ligoleyen. */
+export const ROAST_IMAGE_FOLDER = 'ligoleyen/roasts';
+
 /** Presupuesto de tiempo de la subida del banner (ms). */
 const UPLOAD_TIMEOUT_MS = 20_000;
 
@@ -122,14 +125,16 @@ function buildCloudinarySignature(
 }
 
 /**
- * Sube el banner a Cloudinary (`image/upload`, carpeta `ligoleyen/events`) con
- * firma SHA-1. Devuelve `{ ok: true, result: { secureUrl, publicId } }` o
+ * Sube el banner a Cloudinary (`image/upload`) con firma SHA-1. La carpeta es
+ * `ligoleyen/events` por defecto; el roastService pasa `ligoleyen/roasts`.
+ * Devuelve `{ ok: true, result: { secureUrl, publicId } }` o
  * `{ ok: false, message }` si faltan credenciales o la subida falla (HTTP !=
- * 2xx, timeout o error de red — logged también como WARN). Nunca lanza.
+ * 2xx, timeout o error de red — logueado también como WARN). Nunca lanza.
  */
 export async function uploadEventBanner(
   buffer: Buffer,
   publicIdHint: string,
+  folder: string = BANNER_FOLDER,
 ): Promise<CloudinaryUploadOutcome> {
   const config = readCloudinaryConfig();
   if (!config) {
@@ -140,7 +145,7 @@ export async function uploadEventBanner(
   const publicId = buildBannerPublicId(publicIdHint, contentHash);
   const timestamp = Math.floor(Date.now() / 1000).toString();
   const signature = buildCloudinarySignature(
-    { folder: BANNER_FOLDER, public_id: publicId, timestamp },
+    { folder, public_id: publicId, timestamp },
     config.apiSecret,
   );
 
@@ -148,7 +153,7 @@ export async function uploadEventBanner(
   form.append('file', new Blob([new Uint8Array(buffer)], { type: 'image/png' }), 'banner.png');
   form.append('api_key', config.apiKey);
   form.append('timestamp', timestamp);
-  form.append('folder', BANNER_FOLDER);
+  form.append('folder', folder);
   form.append('public_id', publicId);
   form.append('signature', signature);
 
@@ -175,7 +180,7 @@ export async function uploadEventBanner(
     }
     logger.info('Banner del evento subido a Cloudinary', {
       publicId: data.public_id,
-      folder: BANNER_FOLDER,
+      folder,
     });
     return {
       ok: true,
