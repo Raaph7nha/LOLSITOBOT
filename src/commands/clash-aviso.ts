@@ -24,6 +24,7 @@ import {
   generateEventBanner,
   generateEventCopy,
 } from '../services/geminiService.js';
+import { resolveEventBannerUrl } from '../services/cloudinaryService.js';
 import { logger } from '../utils/logger.js';
 import { formatBogotaDateTime, parseBogotaDateTime } from '../utils/time.js';
 import { escapeMarkdown } from '../utils/text.js';
@@ -35,9 +36,10 @@ import { escapeMarkdown } from '../utils/text.js';
  *
  * Con Google AI Studio configurado (`GEMINI_API_KEY`) además genera una
  * descripción corta y épica cuando `descripcion` viene vacía y un banner
- * horizontal oscura/neón adjunto como `banner.png`. Todo es best effort: ante
- * cuota/billing (403/429) o timeout (>12 s) se loguea WARN y el aviso se
- * publica igual, sin imagen ni copy de IA.
+ * horizontal oscura/neón que se aloja en Cloudinary (guardando en Neon solo
+ * su URL en la caché `event_banners`). Todo es best effort: ante cuota/
+ * billing (403/429), timeout (>12 s) o falta de credenciales de Cloudinary
+ * (fallback: adjunto único) se loguea WARN y el aviso se publica igual.
  */
 export const data = new SlashCommandBuilder()
   .setName('clash-aviso')
@@ -181,11 +183,17 @@ export async function execute(
 
   const files: AttachmentBuilder[] = [];
   if (banner) {
-    // Banner adjunto referenciado desde el embed (`attachment://banner.png`).
-    files.push(
-      new AttachmentBuilder(Buffer.from(banner.base64, 'base64'), { name: 'banner.png' }),
-    );
-    clashEmbed.setImage('attachment://banner.png');
+    // El banner se aloja en Cloudinary y en Neon solo queda su URL (caché
+    // `event_banners` por hash). Sin credenciales o si la subida falla,
+    // fallback: adjuntar el buffer por única vez en Discord.
+    const bannerBuffer = Buffer.from(banner.base64, 'base64');
+    const resolved = await resolveEventBannerUrl(bannerBuffer, title, context.database);
+    if (resolved) {
+      clashEmbed.setImage(resolved.secureUrl);
+    } else {
+      files.push(new AttachmentBuilder(bannerBuffer, { name: 'banner.png' }));
+      clashEmbed.setImage('attachment://banner.png');
+    }
   }
   const message = await channel.send({
     embeds: [clashEmbed],

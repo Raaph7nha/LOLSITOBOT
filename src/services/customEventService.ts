@@ -9,6 +9,7 @@ import {
 import { COLORS } from '../config/constants.js';
 import type { BotContext } from '../types/bot.js';
 import type { CustomEvent } from '../types/app.js';
+import { deleteCloudinaryAsset } from './cloudinaryService.js';
 import { scheduledEventUrl } from './discordEventService.js';
 import { formatBogotaDateTime } from '../utils/time.js';
 import { logger } from '../utils/logger.js';
@@ -57,7 +58,7 @@ export function buildCustomEventEmbed(
       : '_Sin respuestas «tal vez» por ahora._',
   );
 
-  return new EmbedBuilder()
+  const embed = new EmbedBuilder()
     .setColor(started ? COLORS.neutral : COLORS.brand)
     .setTitle(started ? `🟢 ${event.title} — ¡EN CURSO!` : `🎉 ${event.title}`)
     .setDescription(lines.join('\n'))
@@ -67,6 +68,10 @@ export function buildCustomEventEmbed(
         : `Evento #${event.id} · Apúntate con los botones`,
     })
     .setTimestamp(new Date(event.startsAt));
+  // Banner IA hostado en Cloudinary (URL persistida en custom_events.banner_url):
+  // se reutiliza en el anuncio inicial y en cada repintado, sin nuevas llamadas.
+  if (event.bannerUrl) embed.setImage(event.bannerUrl);
+  return embed;
 }
 
 /**
@@ -252,6 +257,9 @@ async function sendCustomEventReminder(
         .join('\n'),
     )
     .setTimestamp(new Date(event.startsAt));
+  // Reutiliza la misma banner_url del evento (sin volver a llamar a Gemini ni
+  // a Cloudinary).
+  if (event.bannerUrl) embed.setImage(event.bannerUrl);
 
   try {
     const channel = await context.client.channels.fetch(event.channelId);
@@ -288,6 +296,9 @@ async function announceCustomEventStart(
       detailLines.length > 0 ? detailLines.join('\n') : 'El evento ha empezado. 🎉',
     )
     .setTimestamp(new Date(event.startsAt));
+  // Reutiliza la misma banner_url del evento (sin volver a llamar a Gemini ni
+  // a Cloudinary).
+  if (event.bannerUrl) embed.setImage(event.bannerUrl);
 
   try {
     const channel = await context.client.channels.fetch(event.channelId);
@@ -326,4 +337,36 @@ async function announceCustomEventStart(
   }
 
   logger.info('Evento personalizado anunciado como iniciado', { eventId: event.id });
+}
+
+// ── Limpieza del banner al eliminar el evento ────────────────────────────────
+
+/**
+ * Limpieza best effort tras eliminar un evento personalizado: si ningún otro
+ * evento referencia el mismo `banner_public_id` (el asset ya no está
+ * «cacheado»/en uso), invalida la fila de `event_banners` y elimina la imagen
+ * de Cloudinary. Nunca lanza: los fallos quedan en DEBUG.
+ */
+export async function cleanupEventBanner(
+  context: BotContext,
+  event: CustomEvent,
+): Promise<void> {
+  const publicId = event.bannerPublicId;
+  if (!publicId) return;
+  try {
+    const stillUsed = await context.database.countCustomEventsUsingBanner(publicId, event.id);
+    if (stillUsed > 0) return; // Otro evento sigue usando el mismo asset.
+    await context.database.deleteEventBannerByPublicId(publicId);
+    await deleteCloudinaryAsset(publicId);
+    logger.info('Banner del evento eliminado de Cloudinary tras borrar el evento', {
+      eventId: event.id,
+      publicId,
+    });
+  } catch (error) {
+    logger.debug('No se pudo limpiar el banner tras eliminar el evento (se ignora)', {
+      eventId: event.id,
+      publicId,
+      error,
+    });
+  }
 }

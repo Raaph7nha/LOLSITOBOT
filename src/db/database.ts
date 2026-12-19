@@ -144,6 +144,8 @@ CREATE TABLE IF NOT EXISTS custom_events (
   channel_id TEXT NOT NULL,
   message_id TEXT,
   discord_event_id TEXT,
+  banner_url TEXT,
+  banner_public_id TEXT,
   title TEXT NOT NULL,
   description TEXT,
   starts_at TIMESTAMPTZ NOT NULL,
@@ -158,6 +160,16 @@ CREATE TABLE IF NOT EXISTS custom_events (
 
 CREATE INDEX IF NOT EXISTS idx_custom_events_pending
   ON custom_events (status, starts_at);
+
+-- Caché de banners IA alojados en Cloudinary: SHA-256 del contenido de la
+-- imagen → URL pública y public_id. Solo se guardan URLs: NUNCA base64 ni
+-- BYTEA en PostgreSQL. La tabla es idempotente (CREATE IF NOT EXISTS).
+CREATE TABLE IF NOT EXISTS event_banners (
+  banner_hash TEXT PRIMARY KEY,
+  secure_url TEXT NOT NULL,
+  public_id TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 
 -- Torneos 1v1 ARAM: inscripción, llaves (single-elimination) y
 -- canales de voz temporales creados bajo una categoría fija.
@@ -275,6 +287,10 @@ ALTER TABLE linked_users ADD COLUMN IF NOT EXISTS linked_by_discord_id TEXT;
 ALTER TABLE linked_users ADD COLUMN IF NOT EXISTS link_dm_notified_at TIMESTAMPTZ;
 ALTER TABLE stack_rooms ADD COLUMN IF NOT EXISTS announcement_channel_id TEXT;
 ALTER TABLE stack_rooms ADD COLUMN IF NOT EXISTS announcement_message_id TEXT;
+-- Banner IA de cada evento personalizado (Cloudinary): solo URLs, nunca el
+-- binario. banner_public_id permite limpiar el asset al eliminar el evento.
+ALTER TABLE custom_events ADD COLUMN IF NOT EXISTS banner_url TEXT;
+ALTER TABLE custom_events ADD COLUMN IF NOT EXISTS banner_public_id TEXT;
 `;
 
 const LINKED_USER_INSERT_SQL = `
@@ -468,6 +484,8 @@ interface CustomEventRecord {
   started_announced_at: Date | string | null;
   status: string;
   created_at: Date | string;
+  banner_url: string | null;
+  banner_public_id: string | null;
 }
 
 /** JSONB → string[] (descarta elementos que no sean strings). */
@@ -1406,10 +1424,12 @@ export class BotDatabase {
     description: string | null;
     startsAt: string;
     createdBy: string;
+    bannerUrl?: string | null;
+    bannerPublicId?: string | null;
   }): Promise<number> {
     const rows = await this.selectRows<IdRecord>(
-      `INSERT INTO custom_events (guild_id, channel_id, title, description, starts_at, created_by, status)
-       VALUES ($1, $2, $3, $4, $5, $6, 'scheduled')
+      `INSERT INTO custom_events (guild_id, channel_id, title, description, starts_at, created_by, banner_url, banner_public_id, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'scheduled')
        RETURNING id`,
       [
         event.guildId,
@@ -1418,6 +1438,8 @@ export class BotDatabase {
         event.description,
         event.startsAt,
         event.createdBy,
+        event.bannerUrl ?? null,
+        event.bannerPublicId ?? null,
       ],
     );
     return firstReturningId(rows);
@@ -1529,6 +1551,55 @@ export class BotDatabase {
   async deleteCustomEvent(id: number): Promise<boolean> {
     const result = await this.pool.query('DELETE FROM custom_events WHERE id = $1', [id]);
     return (result.rowCount ?? 0) > 0;
+  }
+
+  // ── Caché de banners IA (event_banners: solo URLs, nunca binarios) ────────
+
+  /** URL/public_id de un banner ya subido (clave = SHA-256 del contenido). */
+  async getEventBannerByHash(
+    bannerHash: string,
+  ): Promise<{ secureUrl: string; publicId: string } | null> {
+    const rows = await this.selectRows<{ secure_url: string; public_id: string }>(
+      'SELECT secure_url, public_id FROM event_banners WHERE banner_hash = $1',
+      [bannerHash],
+    );
+    const row = rows[0];
+    return row ? { secureUrl: row.secure_url, publicId: row.public_id } : null;
+  }
+
+  /** Registra la URL de un banner (idempotente por `banner_hash`). */
+  async saveEventBanner(entry: {
+    bannerHash: string;
+    secureUrl: string;
+    publicId: string;
+  }): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO event_banners (banner_hash, secure_url, public_id)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (banner_hash) DO NOTHING`,
+      [entry.bannerHash, entry.secureUrl, entry.publicId],
+    );
+  }
+
+  /** Invalida la caché de un banner dado su public_id (limpieza al borrar). */
+  async deleteEventBannerByPublicId(publicId: string): Promise<void> {
+    await this.pool.query('DELETE FROM event_banners WHERE public_id = $1', [publicId]);
+  }
+
+  /**
+   * Cuántos eventos personalizados (distinto de `excludeEventId`) referencian
+   * el mismo `banner_public_id`: permite saber si el asset de Cloudinary aún
+   * está «cacheado» (en uso) antes de borrarlo.
+   */
+  async countCustomEventsUsingBanner(
+    publicId: string,
+    excludeEventId: number,
+  ): Promise<number> {
+    const rows = await this.selectRows<{ total: number }>(
+      'SELECT COUNT(*)::int AS total FROM custom_events WHERE banner_public_id = $1 AND id <> $2',
+      [publicId, excludeEventId],
+    );
+    return rows[0]?.total ?? 0;
   }
 
   // ── Torneos 1v1 ARAM ─────────────────────────────────────────────────────
@@ -1868,6 +1939,8 @@ export class BotDatabase {
       status: row.status === 'started' ? 'started' : 'scheduled',
       createdAt:
         row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
+      bannerUrl: row.banner_url ?? null,
+      bannerPublicId: row.banner_public_id ?? null,
     };
   }
 }

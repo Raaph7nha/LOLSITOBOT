@@ -17,6 +17,7 @@ import {
   deleteGuildScheduledEvent,
 } from '../services/discordEventService.js';
 import { buildEventBannerPrompt, generateEventBanner } from '../services/geminiService.js';
+import { resolveEventBannerUrl } from '../services/cloudinaryService.js';
 import { truncate } from '../utils/format.js';
 import { logger } from '../utils/logger.js';
 import { formatBogotaDateTime, parseBogotaDateTime } from '../utils/time.js';
@@ -182,7 +183,8 @@ async function handleCrear(
 
   // Banner IA del anuncio (best effort: sin GEMINI_API_KEY, o ante errores de
   // cuota/billing 403/429 o timeout >12 s, se loguea WARN y el torneo se
-  // anuncia igual, sin imagen).
+  // anuncia igual, sin imagen). Se aloja en Cloudinary guardando en Neon solo
+  // la URL (caché `event_banners` por hash del contenido).
   const banner = await generateEventBanner(
     context.config,
     buildEventBannerPrompt(name, 'Torneo 1v1 ARAM, cuadro single elimination'),
@@ -212,11 +214,15 @@ async function handleCrear(
   if (channel && channel.isSendable()) {
     const files: AttachmentBuilder[] = [];
     if (banner) {
-      // Banner adjunto referenciado desde el embed (`attachment://banner.png`).
-      files.push(
-        new AttachmentBuilder(Buffer.from(banner.base64, 'base64'), { name: 'banner.png' }),
-      );
-      embed.setImage('attachment://banner.png');
+      const bannerBuffer = Buffer.from(banner.base64, 'base64');
+      const resolved = await resolveEventBannerUrl(bannerBuffer, name, context.database);
+      if (resolved) {
+        embed.setImage(resolved.secureUrl);
+      } else {
+        // Fallback (sin Cloudinary o con subida fallida): adjunto único.
+        files.push(new AttachmentBuilder(bannerBuffer, { name: 'banner.png' }));
+        embed.setImage('attachment://banner.png');
+      }
     }
     await channel.send({
       embeds: [embed],

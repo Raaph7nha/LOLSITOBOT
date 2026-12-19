@@ -31,6 +31,7 @@ import {
   getDiscordErrorCode,
   scheduledEventUrl,
 } from '../services/discordEventService.js';
+import { cleanupEventBanner } from '../services/customEventService.js';
 import { escapeMarkdown } from '../utils/text.js';
 import { formatBogotaDateTime, weekdayNameEs } from '../utils/time.js';
 import { logger } from '../utils/logger.js';
@@ -801,6 +802,12 @@ async function deleteClashOrTournament(
 
     // 3) Registro en Neon.
     const deleted = await context.database.deleteCustomEvent(event.id);
+
+    // 4) Limpieza del banner IA en Cloudinary (best effort, nunca bloquea ni
+    //    lanza): solo si ningún otro evento sigue usando el mismo public_id.
+    if (deleted && event.bannerPublicId) {
+      void cleanupEventBanner(context, event);
+    }
 
     logger.info('Evento personalizado eliminado desde /eventos', {
       eventId: event.id,

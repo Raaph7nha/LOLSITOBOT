@@ -299,4 +299,8 @@ export interface CustomEvent {
   startedAnnouncedAt: string | null;
   status: CustomEventStatus;
   createdAt: string;
+  /** URL del banner IA alojado en Cloudinary (NULL = sin banner hostado). */
+  bannerUrl: string | null;
+  /** public_id del banner en Cloudinary (NULL = no hostado o sin limpieza). */
+  bannerPublicId: string | null;
 }
