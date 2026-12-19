@@ -123,7 +123,9 @@ CREATE TABLE IF NOT EXISTS clash_events (
   reminder_24h_sent INTEGER NOT NULL DEFAULT 0,
   reminder_1h_sent INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
-  discord_event_id TEXT
+  discord_event_id TEXT,
+  banner_url TEXT,
+  banner_public_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS clash_signups (
@@ -291,6 +293,10 @@ ALTER TABLE stack_rooms ADD COLUMN IF NOT EXISTS announcement_message_id TEXT;
 -- binario. banner_public_id permite limpiar el asset al eliminar el evento.
 ALTER TABLE custom_events ADD COLUMN IF NOT EXISTS banner_url TEXT;
 ALTER TABLE custom_events ADD COLUMN IF NOT EXISTS banner_public_id TEXT;
+-- Banner IA de los avisos de Clash (Cloudinary): solo URLs, reutilizadas en los
+-- recordatorios 24 h / 1 h del scheduler. banner_public_id permite limpiar.
+ALTER TABLE clash_events ADD COLUMN IF NOT EXISTS banner_url TEXT;
+ALTER TABLE clash_events ADD COLUMN IF NOT EXISTS banner_public_id TEXT;
 `;
 
 const LINKED_USER_INSERT_SQL = `
@@ -389,6 +395,8 @@ interface ClashEventRecord {
   reminder_1h_sent: number;
   created_at: string;
   discord_event_id: string | null;
+  banner_url: string | null;
+  banner_public_id: string | null;
 }
 
 interface ClashSignupRecord {
@@ -1321,12 +1329,23 @@ export class BotDatabase {
     channelId: string;
     startsAt: string;
     createdBy: string;
+    bannerUrl?: string | null;
+    bannerPublicId?: string | null;
   }): Promise<number> {
     const rows = await this.selectRows<IdRecord>(
-      `INSERT INTO clash_events (title, description, channel_id, starts_at, created_by, status, created_at)
-       VALUES ($1, $2, $3, $4, $5, 'abierto', $6)
+      `INSERT INTO clash_events (title, description, channel_id, starts_at, created_by, banner_url, banner_public_id, status, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'abierto', $8)
        RETURNING id`,
-      [event.title, event.description, event.channelId, event.startsAt, event.createdBy, new Date().toISOString()],
+      [
+        event.title,
+        event.description,
+        event.channelId,
+        event.startsAt,
+        event.createdBy,
+        event.bannerUrl ?? null,
+        event.bannerPublicId ?? null,
+        new Date().toISOString(),
+      ],
     );
     return firstReturningId(rows);
   }
@@ -1856,6 +1875,8 @@ export class BotDatabase {
       reminder1hSent: row.reminder_1h_sent === 1,
       createdAt: row.created_at,
       discordEventId: row.discord_event_id,
+      bannerUrl: row.banner_url ?? null,
+      bannerPublicId: row.banner_public_id ?? null,
     };
   }
 

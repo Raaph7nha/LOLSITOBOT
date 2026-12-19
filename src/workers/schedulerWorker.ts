@@ -154,6 +154,9 @@ async function sendClashReminder(
       ].join('\n'),
     )
     .setTimestamp(new Date());
+  // Reutiliza la misma banner_url de clash_events (persistida al crear el
+  // aviso): sin nuevas llamadas a Gemini ni a Cloudinary.
+  if (event.bannerUrl) embed.setImage(event.bannerUrl);
 
   try {
     const channel = await context.client.channels.fetch(event.channelId);

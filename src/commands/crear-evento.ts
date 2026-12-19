@@ -13,11 +13,9 @@ import {
   buildCustomEventEmbed,
 } from '../services/customEventService.js';
 import {
-  buildEventBannerPrompt,
-  generateEventBanner,
   generateEventCopy,
 } from '../services/geminiService.js';
-import { resolveEventBannerUrl } from '../services/cloudinaryService.js';
+import { getOrCreateEventBanner } from '../services/eventBannerService.js';
 import type { BotContext, SlashCommand } from '../types/bot.js';
 import type { CustomEvent } from '../types/app.js';
 import { formatBogotaDateTime, parseBogotaDateTime } from '../utils/time.js';
@@ -39,12 +37,13 @@ const TIME_PATTERN = /^(\d{1,2}):(\d{2})$/;
  *
  * Con Google AI Studio configurado (`GEMINI_API_KEY`) además genera una
  * descripción corta y épica cuando `descripcion` viene vacía y un banner
- * horizontal oscura/neón que se aloja en Cloudinary (carpeta `ligoleyen/events`)
- * guardando en Neon únicamente su URL (`custom_events.banner_url`), reutilizada
- * en los recordatorios de 1 h antes y de inicio. Todo es best effort: sin API
- * key de IA, sin credenciales de Cloudinary (fallback: adjunto único en
- * Discord), o ante errores de cuota/billing (403/429) o timeout, se loguea WARN
- * y el evento se publica igual.
+ * horizontal oscura/neón vía el pipeline unificado `getOrCreateEventBanner`
+ * (Gemini → Cloudinary → caché `event_banners`), guardando en Neon únicamente
+ * su URL (`custom_events.banner_url`), reutilizada en los recordatorios de
+ * 1 h antes y de inicio. Todo es best effort, con logs `[banner] …` explícitos
+ * en consola: sin API key de IA, sin credenciales de Cloudinary (fallback:
+ * adjunto único en Discord), o ante errores de cuota/billing (403/429) o
+ * timeout, el evento se publica igual.
  */
 export const data = new SlashCommandBuilder()
   .setName('crear-evento')
@@ -146,10 +145,12 @@ export async function execute(
 
   // IA (Google AI Studio, opcional): descripción épica si el admin dejó
   // `descripcion` vacía y banner horizontal con estética oscura/neón de
-  // LIGOLEYEN. Ambas son best effort y corren en paralelo: sin
+  // LIGOLEYEN. El banner usa el pipeline unificado `getOrCreateEventBanner`
+  // (Gemini → Cloudinary → caché `event_banners`) con logs `[banner] …` de
+  // diagnóstico. Ambas son best effort y corren en paralelo: sin
   // GEMINI_API_KEY, o ante errores de cuota/billing (403/429) o timeout
-  // (>12 s), se loguea WARN y el evento se publica igual, sin IA.
-  const [aiCopy, banner] = await Promise.all([
+  // (>12 s), el evento se publica igual, sin IA.
+  const [aiCopy, bannerOutcome] = await Promise.all([
     description === null
       ? generateEventCopy(context.config, {
           title,
@@ -157,25 +158,19 @@ export async function execute(
           startsAtLabel: formatBogotaDateTime(startsMs),
         })
       : Promise.resolve(null),
-    generateEventBanner(context.config, buildEventBannerPrompt(title, description)),
+    getOrCreateEventBanner(context.config, { title, detail: description }, context.database),
   ]);
   const finalDescription = description ?? aiCopy;
 
-  // El banner IA se aloja en Cloudinary (`ligoleyen/events`) y en Neon solo se
-  // guarda su URL: caché `event_banners` por SHA-256 del contenido (nunca se
-  // sube dos veces la misma imagen) + `custom_events.banner_url` para
-  // reutilizarla en los recordatorios. Sin credenciales de Cloudinary o si la
-  // subida falla, fallback limpio: adjuntar el buffer por única vez en Discord.
+  // Pipeline unificado (Gemini → Cloudinary → caché Neon `event_banners`):
+  // `url` = persistir solo la URL en custom_events (reutilizada en los
+  // recordatorios); `attachment` = sin Cloudinary/subida fallida → adjunto
+  // único en Discord; `none` = sin IA → publicar sin imagen.
   let bannerUrl: string | null = null;
   let bannerPublicId: string | null = null;
-  let bannerBuffer: Buffer | null = null;
-  if (banner) {
-    bannerBuffer = Buffer.from(banner.base64, 'base64');
-    const resolved = await resolveEventBannerUrl(bannerBuffer, title, context.database);
-    if (resolved) {
-      bannerUrl = resolved.secureUrl;
-      bannerPublicId = resolved.publicId;
-    }
+  if (bannerOutcome.kind === 'url') {
+    bannerUrl = bannerOutcome.secureUrl;
+    bannerPublicId = bannerOutcome.publicId;
   }
 
   // 1) Registro en Neon (custom_events).
@@ -226,9 +221,9 @@ export async function execute(
   };
   const announcementEmbed = buildCustomEventEmbed(event, eventResult?.url ?? null);
   const files: AttachmentBuilder[] = [];
-  if (bannerBuffer && bannerUrl === null) {
+  if (bannerOutcome.kind === 'attachment') {
     // Fallback (sin Cloudinary o con subida fallida): adjunto único en Discord.
-    files.push(new AttachmentBuilder(bannerBuffer, { name: 'banner.png' }));
+    files.push(new AttachmentBuilder(bannerOutcome.buffer, { name: 'banner.png' }));
     announcementEmbed.setImage('attachment://banner.png');
   }
   const message = await channel.send({
@@ -246,7 +241,7 @@ export async function execute(
     creatorId: interaction.user.id,
     discordEventId: eventResult?.eventId ?? null,
     aiCopy: aiCopy !== null,
-    aiBanner: banner !== null,
+    aiBanner: bannerOutcome.kind !== 'none',
     bannerUrl,
     bannerPublicId,
   });
@@ -257,11 +252,11 @@ export async function execute(
       '⏰ Avisos automáticos 1 hora antes y al iniciar.',
       eventResult ? `📅 Evento nativo de Discord: ${eventResult.url}` : null,
       aiCopy ? '✍️ Descripción épica generada con IA (Google AI Studio).' : null,
-      banner
-        ? bannerUrl
+      bannerOutcome.kind === 'none'
+        ? null
+        : bannerUrl
           ? '🎨 Banner IA subido a Cloudinary (URL guardada en Neon).'
-          : '🎨 Banner del evento generado con IA (adjunto único en Discord).'
-        : null,
+          : '🎨 Banner del evento generado con IA (adjunto único en Discord).',
     ]
       .filter((line): line is string => line !== null)
       .join('\n'),

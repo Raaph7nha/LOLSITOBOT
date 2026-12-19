@@ -20,11 +20,9 @@ import {
   scheduledEventUrl,
 } from '../services/discordEventService.js';
 import {
-  buildEventBannerPrompt,
-  generateEventBanner,
   generateEventCopy,
 } from '../services/geminiService.js';
-import { resolveEventBannerUrl } from '../services/cloudinaryService.js';
+import { getOrCreateEventBanner } from '../services/eventBannerService.js';
 import { logger } from '../utils/logger.js';
 import { formatBogotaDateTime, parseBogotaDateTime } from '../utils/time.js';
 import { escapeMarkdown } from '../utils/text.js';
@@ -36,10 +34,12 @@ import { escapeMarkdown } from '../utils/text.js';
  *
  * Con Google AI Studio configurado (`GEMINI_API_KEY`) además genera una
  * descripción corta y épica cuando `descripcion` viene vacía y un banner
- * horizontal oscura/neón que se aloja en Cloudinary (guardando en Neon solo
- * su URL en la caché `event_banners`). Todo es best effort: ante cuota/
- * billing (403/429), timeout (>12 s) o falta de credenciales de Cloudinary
- * (fallback: adjunto único) se loguea WARN y el aviso se publica igual.
+ * horizontal oscura/neón vía el pipeline unificado `getOrCreateEventBanner`
+ * (Gemini → Cloudinary → caché `event_banners`). La URL queda en
+ * `clash_events.banner_url` y se reutiliza en los recordatorios 24 h / 1 h del
+ * scheduler. Todo es best effort y con logs `[banner] …` en consola: ante
+ * cuota/billing (403/429), timeout (>12 s) o falta de credenciales de
+ * Cloudinary (fallback: adjunto único) el aviso se publica igual.
  */
 export const data = new SlashCommandBuilder()
   .setName('clash-aviso')
@@ -123,10 +123,11 @@ export async function execute(
   }
 
   // IA (Google AI Studio, opcional): descripción épica si `descripcion` viene
-  // vacía y banner para el aviso del clash. Best effort y en paralelo: ante
-  // cualquier fallo (sin API key, cuota 403/429, timeout >12 s) se loguea WARN
-  // y el aviso se publica igual, sin IA.
-  const [aiCopy, banner] = await Promise.all([
+  // vacía y banner para el aviso del clash. El banner usa el pipeline unificado
+  // (Gemini → Cloudinary → caché `event_banners`) con logs `[banner] …` de
+  // diagnóstico. Best effort y en paralelo: ante cualquier fallo (sin API key,
+  // cuota 403/429, timeout >12 s) el aviso se publica igual, sin IA.
+  const [aiCopy, bannerOutcome] = await Promise.all([
     description === null
       ? generateEventCopy(context.config, {
           title,
@@ -134,9 +135,18 @@ export async function execute(
           startsAtLabel: formatBogotaDateTime(startsMs),
         })
       : Promise.resolve(null),
-    generateEventBanner(context.config, buildEventBannerPrompt(title, description)),
+    getOrCreateEventBanner(context.config, { title, detail: description }, context.database),
   ]);
   const finalDescription = description ?? aiCopy;
+
+  // URL del banner hostado: se persiste en clash_events para reutilizarla en
+  // los recordatorios 24 h / 1 h (sin nuevas llamadas a Gemini/Cloudinary).
+  let bannerUrl: string | null = null;
+  let bannerPublicId: string | null = null;
+  if (bannerOutcome.kind === 'url') {
+    bannerUrl = bannerOutcome.secureUrl;
+    bannerPublicId = bannerOutcome.publicId;
+  }
 
   const eventId = await context.database.createClashEvent({
     title,
@@ -144,6 +154,8 @@ export async function execute(
     channelId: hubChannelId,
     startsAt: new Date(startsMs).toISOString(),
     createdBy: interaction.user.id,
+    bannerUrl,
+    bannerPublicId,
   });
 
   // Evento nativo de Discord (best effort: 50013/10070 u otros fallos se
@@ -176,24 +188,19 @@ export async function execute(
       reminder1hSent: false,
       createdAt: new Date().toISOString(),
       discordEventId: eventResult?.eventId ?? null,
+      bannerUrl,
+      bannerPublicId,
     },
     [],
     eventResult?.url ?? null,
   );
 
   const files: AttachmentBuilder[] = [];
-  if (banner) {
-    // El banner se aloja en Cloudinary y en Neon solo queda su URL (caché
-    // `event_banners` por hash). Sin credenciales o si la subida falla,
-    // fallback: adjuntar el buffer por única vez en Discord.
-    const bannerBuffer = Buffer.from(banner.base64, 'base64');
-    const resolved = await resolveEventBannerUrl(bannerBuffer, title, context.database);
-    if (resolved) {
-      clashEmbed.setImage(resolved.secureUrl);
-    } else {
-      files.push(new AttachmentBuilder(bannerBuffer, { name: 'banner.png' }));
-      clashEmbed.setImage('attachment://banner.png');
-    }
+  if (bannerOutcome.kind === 'attachment') {
+    // Fallback (sin credenciales de Cloudinary o subida fallida): adjuntar el
+    // buffer por única vez en Discord.
+    files.push(new AttachmentBuilder(bannerOutcome.buffer, { name: 'banner.png' }));
+    clashEmbed.setImage('attachment://banner.png');
   }
   const message = await channel.send({
     embeds: [clashEmbed],
@@ -209,7 +216,11 @@ export async function execute(
         ? `📅 Evento nativo de Discord: ${eventResult.url}`
         : null,
       aiCopy ? '✍️ Descripción épica generada con IA (Google AI Studio).' : null,
-      banner ? '🎨 Banner del clash generado con IA.' : null,
+      bannerOutcome.kind !== 'none'
+        ? bannerUrl
+          ? '🎨 Banner del clash subido a Cloudinary (URL guardada en Neon).'
+          : '🎨 Banner del clash generado con IA (adjunto único en Discord).'
+        : null,
     ]
       .filter(Boolean)
       .join('\n'),
@@ -257,6 +268,9 @@ export function buildClashEmbed(
     .setFooter({ text: `Clash #${event.id} · Apúntate con los botones` })
     .setTimestamp(new Date(event.startsAt));
   if (event.status === 'cerrado') embed.setColor(COLORS.neutral);
+  // Banner IA hostado en Cloudinary (clash_events.banner_url): se reutiliza en
+  // el aviso inicial, en cada repintado por botones y en los recordatorios.
+  if (event.bannerUrl) embed.setImage(event.bannerUrl);
   return embed;
 }
 

@@ -100,8 +100,10 @@ describe('isCloudinaryConfigured', () => {
 });
 
 describe('uploadEventBanner', () => {
-  it('sin credenciales no llama a la red y devuelve null', async () => {
-    await expect(uploadEventBanner(buffer, 'evento')).resolves.toBeNull();
+  it('sin credenciales no llama a la red y devuelve ok:false', async () => {
+    const outcome = await uploadEventBanner(buffer, 'evento');
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.message).toContain('CLOUDINARY');
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -114,11 +116,14 @@ describe('uploadEventBanner', () => {
       }),
     );
 
-    const result = await uploadEventBanner(buffer, 'evento de prueba');
-    expect(result).toEqual({
-      secureUrl:
-        'https://res.cloudinary.com/ligoleyen-test/image/upload/v123/ligoleyen/events/banner.png',
-      publicId: 'ligoleyen/events/banner',
+    const outcome = await uploadEventBanner(buffer, 'evento de prueba');
+    expect(outcome).toEqual({
+      ok: true,
+      result: {
+        secureUrl:
+          'https://res.cloudinary.com/ligoleyen-test/image/upload/v123/ligoleyen/events/banner.png',
+        publicId: 'ligoleyen/events/banner',
+      },
     });
 
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
@@ -147,17 +152,21 @@ describe('uploadEventBanner', () => {
     expect(String(body.get('signature'))).toBe(expected);
   });
 
-  it('con HTTP 401 devuelve null y loguea WARN', async () => {
+  it('con HTTP 401 devuelve ok:false y loguea WARN', async () => {
     stubCloudinaryEnv();
     fetchMock.mockResolvedValueOnce(new Response('invalid credentials', { status: 401 }));
-    await expect(uploadEventBanner(buffer, 'evento')).resolves.toBeNull();
+    const outcome = await uploadEventBanner(buffer, 'evento');
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.message).toContain('HTTP 401');
     expect(logger.warn).toHaveBeenCalled();
   });
 
-  it('si fetch lanza (red/timeout) devuelve null sin propagar', async () => {
+  it('si fetch lanza (red/timeout) devuelve ok:false sin propagar', async () => {
     stubCloudinaryEnv();
     fetchMock.mockRejectedValueOnce(new Error('network down'));
-    await expect(uploadEventBanner(buffer, 'evento')).resolves.toBeNull();
+    const outcome = await uploadEventBanner(buffer, 'evento');
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.message).toContain('network down');
     expect(logger.warn).toHaveBeenCalled();
   });
 });
@@ -222,6 +231,7 @@ describe('resolveEventBannerUrl (caché event_banners)', () => {
 
     const resolved = await resolveEventBannerUrl(buffer, 'evento', store);
     expect(resolved).toEqual({
+      status: 'resolved',
       secureUrl: 'https://res.cloudinary.com/x/y.png',
       publicId: 'ligoleyen/events/y',
       fromCache: true,
@@ -242,6 +252,7 @@ describe('resolveEventBannerUrl (caché event_banners)', () => {
 
     const resolved = await resolveEventBannerUrl(buffer, 'evento', store);
     expect(resolved).toEqual({
+      status: 'resolved',
       secureUrl: 'https://res.cloudinary.com/x/nuevo.png',
       publicId: 'ligoleyen/events/nuevo',
       fromCache: false,
@@ -258,18 +269,22 @@ describe('resolveEventBannerUrl (caché event_banners)', () => {
     expect(serialized).not.toContain(buffer.toString('utf8'));
   });
 
-  it('sin credenciales de Cloudinary devuelve null (fallback del llamador)', async () => {
+  it('sin credenciales de Cloudinary devuelve not-configured (fallback del llamador)', async () => {
     const store = makeFakeStore();
-    await expect(resolveEventBannerUrl(buffer, 'evento', store)).resolves.toBeNull();
+    await expect(resolveEventBannerUrl(buffer, 'evento', store)).resolves.toEqual({
+      status: 'not-configured',
+    });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(store.saved).toHaveLength(0);
   });
 
-  it('si la subida falla devuelve null sin guardar nada', async () => {
+  it('si la subida falla devuelve failed con mensaje sin guardar nada', async () => {
     stubCloudinaryEnv();
     fetchMock.mockResolvedValueOnce(new Response('boom', { status: 500 }));
     const store = makeFakeStore();
-    await expect(resolveEventBannerUrl(buffer, 'evento', store)).resolves.toBeNull();
+    const resolution = await resolveEventBannerUrl(buffer, 'evento', store);
+    expect(resolution.status).toBe('failed');
+    if (resolution.status === 'failed') expect(resolution.message).toContain('HTTP 500');
     expect(store.saved).toHaveLength(0);
   });
 
@@ -279,6 +294,7 @@ describe('resolveEventBannerUrl (caché event_banners)', () => {
       jsonResponse({ secure_url: 'https://res.cloudinary.com/x/z.png', public_id: 'p/z' }),
     );
     await expect(resolveEventBannerUrl(buffer, 'evento', null)).resolves.toEqual({
+      status: 'resolved',
       secureUrl: 'https://res.cloudinary.com/x/z.png',
       publicId: 'p/z',
       fromCache: false,
@@ -299,6 +315,7 @@ describe('resolveEventBannerUrl (caché event_banners)', () => {
       jsonResponse({ secure_url: 'https://res.cloudinary.com/x/w.png', public_id: 'p/w' }),
     );
     await expect(resolveEventBannerUrl(buffer, 'evento', brokenStore)).resolves.toEqual({
+      status: 'resolved',
       secureUrl: 'https://res.cloudinary.com/x/w.png',
       publicId: 'p/w',
       fromCache: false,

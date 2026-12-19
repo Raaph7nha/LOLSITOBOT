@@ -140,6 +140,10 @@ export interface ClashEvent {
   createdAt: string;
   /** id del evento nativo de Discord (GuildScheduledEvent) asociado, o null. */
   discordEventId: string | null;
+  /** URL del banner IA alojado en Cloudinary (NULL = sin banner hostado). */
+  bannerUrl: string | null;
+  /** public_id del banner en Cloudinary (NULL = no hostado o sin limpieza). */
+  bannerPublicId: string | null;
 }
 
 export interface ClashSignup {

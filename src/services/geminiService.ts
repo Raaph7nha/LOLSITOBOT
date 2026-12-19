@@ -186,7 +186,60 @@ export async function generateEventBanner(
   config: AppConfig,
   prompt: string,
 ): Promise<GeneratedBanner | null> {
-  if (!isGeminiEnabled(config)) return null;
+  const outcome = await generateEventBannerOutcome(config, prompt);
+  if (outcome.ok) {
+    logger.info('Banner de evento generado con Google AI Studio', {
+      model: config.geminiImageModel,
+      mimeType: outcome.banner.mimeType,
+    });
+    return outcome.banner;
+  }
+  // Mismos WARN históricos del wrapper simple (el orquestador de alto nivel
+  // emite además sus propios logs `[banner]` vía console).
+  if (outcome.reason === 'disabled') return null;
+  if (outcome.reason === 'no-image') {
+    logger.warn('Google AI Studio no devolvió imagen (inlineData) para el banner', {
+      model: config.geminiImageModel,
+      blockReason: outcome.blockReason ?? null,
+    });
+    return null;
+  }
+  logGeminiFailure('banner', config.geminiImageModel, outcome.error);
+  return null;
+}
+
+/**
+ * Variante estructurada de `generateEventBanner`: devuelve el motivo del fallo
+ * (API key ausente, respuesta sin imagen, HTTP/status, timeout u otro error)
+ * para que los orquestadores emitan logs de diagnóstico explícitos
+ * (`[banner] gemini failed: <status/message>`) sin parsear mensajes.
+ */
+export type GeminiBannerOutcome =
+  | { ok: true; banner: GeneratedBanner }
+  | {
+      ok: false;
+      /** 'disabled' = sin GEMINI_API_KEY; 'no-image' = sin inlineData; 'error' = fallo API/red. */
+      reason: 'disabled' | 'no-image' | 'error';
+      status: number | null;
+      message: string;
+      blockReason?: string | null;
+      /** Error original (solo cuando reason = 'error'). */
+      error?: unknown;
+    };
+
+/**
+ * Genera el banner con `GEMINI_IMAGE_MODEL` (`generateContent` +
+ * `responseModalities: IMAGE` → parte `inlineData` con la imagen base64).
+ * Nunca lanza: devuelve el fallo estructurado (status, mensaje, error
+ * original) para diagnóstico.
+ */
+export async function generateEventBannerOutcome(
+  config: AppConfig,
+  prompt: string,
+): Promise<GeminiBannerOutcome> {
+  if (!isGeminiEnabled(config)) {
+    return { ok: false, reason: 'disabled', status: null, message: 'GEMINI_API_KEY no configurada' };
+  }
 
   try {
     const contents = [{ role: 'user', parts: [{ text: prompt }] }];
@@ -211,20 +264,38 @@ export async function generateEventBanner(
 
     const image = extractInlineImage(data);
     if (!image?.data) {
-      logger.warn('Google AI Studio no devolvió imagen (inlineData) para el banner', {
-        model: config.geminiImageModel,
+      return {
+        ok: false,
+        reason: 'no-image',
+        status: null,
+        message: 'la respuesta no trajo imagen inlineData',
         blockReason: data.promptFeedback?.blockReason ?? null,
-      });
-      return null;
+      };
     }
-    logger.info('Banner de evento generado con Google AI Studio', {
-      model: config.geminiImageModel,
-      mimeType: image.mimeType ?? 'image/png',
-    });
-    return { base64: image.data, mimeType: image.mimeType ?? 'image/png' };
+    return {
+      ok: true,
+      banner: { base64: image.data, mimeType: image.mimeType ?? 'image/png' },
+    };
   } catch (error) {
-    logGeminiFailure('banner', config.geminiImageModel, error);
-    return null;
+    if (error instanceof GeminiApiError) {
+      return { ok: false, reason: 'error', status: error.status, message: error.message, error };
+    }
+    if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+      return {
+        ok: false,
+        reason: 'error',
+        status: null,
+        message: `timeout tras ${Math.round(GEMINI_TIMEOUT_MS / 1000)}s`,
+        error,
+      };
+    }
+    return {
+      ok: false,
+      reason: 'error',
+      status: null,
+      message: error instanceof Error ? error.message : String(error),
+      error,
+    };
   }
 }
 

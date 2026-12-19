@@ -16,8 +16,7 @@ import {
   createGuildScheduledEvent,
   deleteGuildScheduledEvent,
 } from '../services/discordEventService.js';
-import { buildEventBannerPrompt, generateEventBanner } from '../services/geminiService.js';
-import { resolveEventBannerUrl } from '../services/cloudinaryService.js';
+import { getOrCreateEventBanner } from '../services/eventBannerService.js';
 import { truncate } from '../utils/format.js';
 import { logger } from '../utils/logger.js';
 import { formatBogotaDateTime, parseBogotaDateTime } from '../utils/time.js';
@@ -181,13 +180,14 @@ async function handleCrear(
     }
   }
 
-  // Banner IA del anuncio (best effort: sin GEMINI_API_KEY, o ante errores de
-  // cuota/billing 403/429 o timeout >12 s, se loguea WARN y el torneo se
-  // anuncia igual, sin imagen). Se aloja en Cloudinary guardando en Neon solo
-  // la URL (caché `event_banners` por hash del contenido).
-  const banner = await generateEventBanner(
+  // Banner IA del anuncio vía el pipeline unificado (Gemini → Cloudinary →
+  // caché `event_banners`), con logs `[banner] …` de diagnóstico. Best effort:
+  // sin GEMINI_API_KEY, o ante errores de cuota/billing 403/429 o timeout
+  // >12 s, el torneo se anuncia igual, sin imagen.
+  const bannerOutcome = await getOrCreateEventBanner(
     context.config,
-    buildEventBannerPrompt(name, 'Torneo 1v1 ARAM, cuadro single elimination'),
+    { title: name, detail: 'Torneo 1v1 ARAM, cuadro single elimination' },
+    context.database,
   );
 
   const embed = new EmbedBuilder()
@@ -213,16 +213,12 @@ async function handleCrear(
   const channel = await context.client.channels.fetch(hubChannelId).catch(() => null);
   if (channel && channel.isSendable()) {
     const files: AttachmentBuilder[] = [];
-    if (banner) {
-      const bannerBuffer = Buffer.from(banner.base64, 'base64');
-      const resolved = await resolveEventBannerUrl(bannerBuffer, name, context.database);
-      if (resolved) {
-        embed.setImage(resolved.secureUrl);
-      } else {
-        // Fallback (sin Cloudinary o con subida fallida): adjunto único.
-        files.push(new AttachmentBuilder(bannerBuffer, { name: 'banner.png' }));
-        embed.setImage('attachment://banner.png');
-      }
+    if (bannerOutcome.kind === 'url') {
+      embed.setImage(bannerOutcome.secureUrl);
+    } else if (bannerOutcome.kind === 'attachment') {
+      // Fallback (sin Cloudinary o con subida fallida): adjunto único.
+      files.push(new AttachmentBuilder(bannerOutcome.buffer, { name: 'banner.png' }));
+      embed.setImage('attachment://banner.png');
     }
     await channel.send({
       embeds: [embed],
@@ -239,7 +235,7 @@ async function handleCrear(
         ? `🕘 Inicio previsto: **${formatBogotaDateTime(startsMs)}** (hora Colombia).`
         : null,
       eventUrl ? `📅 Evento nativo de Discord: ${eventUrl}` : null,
-      banner ? '🎨 Banner del torneo generado con IA.' : null,
+      bannerOutcome.kind !== 'none' ? '🎨 Banner del torneo generado con IA.' : null,
     ]
       .filter((line): line is string => line !== null)
       .join('\n'),

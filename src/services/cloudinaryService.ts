@@ -33,6 +33,22 @@ export interface CloudinaryUploadResult {
   publicId: string;
 }
 
+/** Resultado estructurado de la subida: éxito con datos o fallo con mensaje. */
+export type CloudinaryUploadOutcome =
+  | { ok: true; result: CloudinaryUploadResult }
+  | { ok: false; message: string };
+
+/**
+ * Resultado del ciclo caché → subida:
+ * - `resolved`: URL disponible (de caché o recién subida).
+ * - `not-configured`: faltan credenciales CLOUDINARY_* (fallback del llamador).
+ * - `failed`: la subida falló (mensaje para logs de diagnóstico).
+ */
+export type EventBannerResolution =
+  | { status: 'resolved'; secureUrl: string; publicId: string; fromCache: boolean }
+  | { status: 'not-configured' }
+  | { status: 'failed'; message: string };
+
 /**
  * Almacén de caché de URLs de banners (lo implementa `BotDatabase` sobre la
  * tabla `event_banners`). Se define aquí como interfaz mínima para acoplar el
@@ -47,13 +63,6 @@ export interface EventBannerCacheStore {
     secureUrl: string;
     publicId: string;
   }): Promise<void>;
-}
-
-export interface ResolvedEventBanner {
-  secureUrl: string;
-  publicId: string;
-  /** true = la imagen ya estaba cachéada en Neon (no se subió nada nuevo). */
-  fromCache: boolean;
 }
 
 /** Lee la configuración de Cloudinary desde `process.env`; null si falta algo. */
@@ -114,16 +123,18 @@ function buildCloudinarySignature(
 
 /**
  * Sube el banner a Cloudinary (`image/upload`, carpeta `ligoleyen/events`) con
- * firma SHA-1. Devuelve `{ secureUrl, publicId }`; null si Cloudinary no está
- * configurado o la subida falla (HTTP != 2xx, timeout o error de red — logged
- * como WARN). Nunca lanza.
+ * firma SHA-1. Devuelve `{ ok: true, result: { secureUrl, publicId } }` o
+ * `{ ok: false, message }` si faltan credenciales o la subida falla (HTTP !=
+ * 2xx, timeout o error de red — logged también como WARN). Nunca lanza.
  */
 export async function uploadEventBanner(
   buffer: Buffer,
   publicIdHint: string,
-): Promise<CloudinaryUploadResult | null> {
+): Promise<CloudinaryUploadOutcome> {
   const config = readCloudinaryConfig();
-  if (!config) return null;
+  if (!config) {
+    return { ok: false, message: 'faltan CLOUDINARY_CLOUD_NAME / CLOUDINARY_API_KEY / CLOUDINARY_API_SECRET' };
+  }
 
   const contentHash = computeBannerHash(buffer);
   const publicId = buildBannerPublicId(publicIdHint, contentHash);
@@ -152,21 +163,30 @@ export async function uploadEventBanner(
         status: response.status,
         detail,
       });
-      return null;
+      return {
+        ok: false,
+        message: `HTTP ${response.status}${detail ? `: ${detail}` : ''}`,
+      };
     }
     const data = (await response.json()) as { secure_url?: string; public_id?: string };
     if (!data.secure_url || !data.public_id) {
       logger.warn('Cloudinary respondió sin secure_url/public_id', {});
-      return null;
+      return { ok: false, message: 'la respuesta no trajo secure_url/public_id' };
     }
     logger.info('Banner del evento subido a Cloudinary', {
       publicId: data.public_id,
       folder: BANNER_FOLDER,
     });
-    return { secureUrl: data.secure_url, publicId: data.public_id };
+    return {
+      ok: true,
+      result: { secureUrl: data.secure_url, publicId: data.public_id },
+    };
   } catch (error) {
     logger.warn('No se pudo subir el banner del evento a Cloudinary', { error });
-    return null;
+    return {
+      ok: false,
+      message: error instanceof Error ? error.message : String(error),
+    };
   }
 }
 
@@ -206,17 +226,19 @@ export async function deleteCloudinaryAsset(publicId: string): Promise<void> {
  * Orquesta el ciclo de vida del banner con caché en Neon:
  *
  * 1. SHA-256 del contenido → si `event_banners` ya tiene esa hash, reutiliza
- *    su `secure_url`/`public_id` (sin llamar a Cloudinary otra vez).
- * 2. Sin config de Cloudinary → null: el llamador decide el fallback limpio
- *    (adjuntar el buffer por única vez en Discord o publicar sin imagen).
- * 3. Sube a Cloudinary y guarda SOLO la URL y el public_id en la caché
- *    (nunca base64/BYTEA). Devuelve la URL resuelta.
+ *    su `secure_url`/`public_id` (`status: 'resolved'`, `fromCache: true`).
+ * 2. Sin config de Cloudinary → `status: 'not-configured'`: el llamador decide
+ *    el fallback limpio (adjuntar el buffer por única vez en Discord o
+ *    publicar sin imagen).
+ * 3. Sube a Cloudinary y guarda SOLO la URL y el public_id en la caché (nunca
+ *    base64/BYTEA): `status: 'resolved'` con la URL, o `status: 'failed'` con
+ *    el mensaje del error (para los logs `[banner] cloudinary upload failed`).
  */
 export async function resolveEventBannerUrl(
   buffer: Buffer,
   publicIdHint: string,
   cache: EventBannerCacheStore | null,
-): Promise<ResolvedEventBanner | null> {
+): Promise<EventBannerResolution> {
   const bannerHash = computeBannerHash(buffer);
 
   // 1) Caché: misma imagen ya alojada → reutilizar URL/public_id.
@@ -224,7 +246,12 @@ export async function resolveEventBannerUrl(
     try {
       const cached = await cache.getEventBannerByHash(bannerHash);
       if (cached) {
-        return { secureUrl: cached.secureUrl, publicId: cached.publicId, fromCache: true };
+        return {
+          status: 'resolved',
+          secureUrl: cached.secureUrl,
+          publicId: cached.publicId,
+          fromCache: true,
+        };
       }
     } catch (error) {
       logger.debug('Fallo al leer la caché de banners en Neon (se continúa)', { error });
@@ -232,22 +259,27 @@ export async function resolveEventBannerUrl(
   }
 
   // 2) Sin Cloudinary configurado → fallback del llamador (adjunto único).
-  if (!isCloudinaryConfigured()) return null;
+  if (!isCloudinaryConfigured()) return { status: 'not-configured' };
 
   // 3) Subida real + persistencia de la URL (best effort).
   const uploaded = await uploadEventBanner(buffer, publicIdHint);
-  if (!uploaded) return null;
+  if (!uploaded.ok) return { status: 'failed', message: uploaded.message };
 
   if (cache) {
     try {
       await cache.saveEventBanner({
         bannerHash,
-        secureUrl: uploaded.secureUrl,
-        publicId: uploaded.publicId,
+        secureUrl: uploaded.result.secureUrl,
+        publicId: uploaded.result.publicId,
       });
     } catch (error) {
       logger.debug('Fallo al cachear la URL del banner en Neon (se continúa)', { error });
     }
   }
-  return { secureUrl: uploaded.secureUrl, publicId: uploaded.publicId, fromCache: false };
+  return {
+    status: 'resolved',
+    secureUrl: uploaded.result.secureUrl,
+    publicId: uploaded.result.publicId,
+    fromCache: false,
+  };
 }
