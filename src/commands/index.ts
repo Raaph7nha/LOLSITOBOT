@@ -3,6 +3,7 @@ import type { SlashCommand } from '../types/bot.js';
 import { command as build } from './build.js';
 import { command as buscarTeam } from './buscar-team.js';
 import { command as clashAviso } from './clash-aviso.js';
+import { command as crearEvento } from './crear-evento.js';
 import { command as deslink } from './desvincular.js';
 import { command as eventos } from './eventos.js';
 import { command as leaderboard } from './leaderboard.js';
@@ -28,6 +29,7 @@ export const commands: readonly SlashCommand[] = [
   unlinked,
   buscarTeam,
   clashAviso,
+  crearEvento,
   torneo1v1,
   reporteSemanal,
   syncRoles,

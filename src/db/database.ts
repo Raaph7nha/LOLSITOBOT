@@ -6,6 +6,8 @@ import type {
   ClashEventStatus,
   ClashSignup,
   ClashSignupRole,
+  CustomEvent,
+  CustomEventRsvp,
   DefaultScheduledJob,
   LinkedUser,
   LiveScoutAlert,
@@ -131,6 +133,31 @@ CREATE TABLE IF NOT EXISTS clash_signups (
   created_at TEXT NOT NULL,
   PRIMARY KEY (event_id, discord_id)
 );
+
+-- Eventos personalizados (/crear-evento): ARAM con amigos, watch party, otros
+-- juegos… Asistencia por botones (going_ids/maybe_ids JSONB), evento nativo de
+-- Discord (discord_event_id) y avisos 1 h antes / al iniciar (el scheduler
+-- deduplica atómicamente con reminded_1h_at / started_announced_at).
+CREATE TABLE IF NOT EXISTS custom_events (
+  id SERIAL PRIMARY KEY,
+  guild_id TEXT NOT NULL,
+  channel_id TEXT NOT NULL,
+  message_id TEXT,
+  discord_event_id TEXT,
+  title TEXT NOT NULL,
+  description TEXT,
+  starts_at TIMESTAMPTZ NOT NULL,
+  created_by TEXT NOT NULL,
+  going_ids JSONB NOT NULL DEFAULT '[]',
+  maybe_ids JSONB NOT NULL DEFAULT '[]',
+  reminded_1h_at TIMESTAMPTZ NULL,
+  started_announced_at TIMESTAMPTZ NULL,
+  status TEXT NOT NULL DEFAULT 'scheduled',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_custom_events_pending
+  ON custom_events (status, starts_at);
 
 -- Torneos 1v1 ARAM: inscripción, llaves (single-elimination) y
 -- canales de voz temporales creados bajo una categoría fija.
@@ -423,6 +450,36 @@ interface StackRoomRecord {
   created_at: Date | string;
   announcement_channel_id: string | null;
   announcement_message_id: string | null;
+}
+
+interface CustomEventRecord {
+  id: number;
+  guild_id: string;
+  channel_id: string;
+  message_id: string | null;
+  discord_event_id: string | null;
+  title: string;
+  description: string | null;
+  starts_at: Date | string;
+  created_by: string;
+  going_ids: unknown;
+  maybe_ids: unknown;
+  reminded_1h_at: Date | string | null;
+  started_announced_at: Date | string | null;
+  status: string;
+  created_at: Date | string;
+}
+
+/** JSONB → string[] (descarta elementos que no sean strings). */
+function jsonbToStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === 'string');
+}
+
+/** TIMESTAMPTZ (Date | string | null) → ISO string | null. */
+function timestamptzToIsoOrNull(value: Date | string | null): string | null {
+  if (value === null) return null;
+  return value instanceof Date ? value.toISOString() : String(value);
 }
 
 interface TempVoiceChannelRecord {
@@ -1340,6 +1397,140 @@ export class BotDatabase {
     }));
   }
 
+  // ── Eventos personalizados (custom_events) ────────────────────────────────
+
+  async createCustomEvent(event: {
+    guildId: string;
+    channelId: string;
+    title: string;
+    description: string | null;
+    startsAt: string;
+    createdBy: string;
+  }): Promise<number> {
+    const rows = await this.selectRows<IdRecord>(
+      `INSERT INTO custom_events (guild_id, channel_id, title, description, starts_at, created_by, status)
+       VALUES ($1, $2, $3, $4, $5, $6, 'scheduled')
+       RETURNING id`,
+      [
+        event.guildId,
+        event.channelId,
+        event.title,
+        event.description,
+        event.startsAt,
+        event.createdBy,
+      ],
+    );
+    return firstReturningId(rows);
+  }
+
+  async setCustomEventMessageId(eventId: number, messageId: string): Promise<void> {
+    await this.pool.query('UPDATE custom_events SET message_id = $1 WHERE id = $2', [
+      messageId,
+      eventId,
+    ]);
+  }
+
+  /** Guarda (o limpia) el id del evento nativo de Discord del evento personalizado. */
+  async setCustomEventDiscordEventId(
+    eventId: number,
+    discordEventId: string | null,
+  ): Promise<void> {
+    await this.pool.query(
+      'UPDATE custom_events SET discord_event_id = $1 WHERE id = $2',
+      [discordEventId, eventId],
+    );
+  }
+
+  async getCustomEvent(id: number): Promise<CustomEvent | null> {
+    const rows = await this.selectRows<CustomEventRecord>(
+      'SELECT * FROM custom_events WHERE id = $1',
+      [id],
+    );
+    return rows[0] ? this.mapCustomEvent(rows[0]) : null;
+  }
+
+  /** Todos los eventos personalizados (panel /eventos), del inicio más próximo. */
+  async listCustomEvents(): Promise<CustomEvent[]> {
+    const rows = await this.selectRows<CustomEventRecord>(
+      'SELECT * FROM custom_events ORDER BY starts_at ASC',
+    );
+    return rows.map((row) => this.mapCustomEvent(row));
+  }
+
+  /** Eventos pendientes para el scheduler de recordatorios (`status = 'scheduled'`). */
+  async listPendingCustomEvents(): Promise<CustomEvent[]> {
+    const rows = await this.selectRows<CustomEventRecord>(
+      "SELECT * FROM custom_events WHERE status = 'scheduled' ORDER BY starts_at ASC",
+    );
+    return rows.map((row) => this.mapCustomEvent(row));
+  }
+
+  /**
+   * Marca atómicamente el aviso «1 hora antes»: devuelve false si
+   * `reminded_1h_at` ya estaba marcado (o el evento dejó de estar
+   * 'scheduled'). Marcar antes de enviar evita duplicados tras reinicios o
+   * ticks concurrentes.
+   */
+  async claimCustomEventReminder1h(eventId: number): Promise<boolean> {
+    const result = await this.pool.query(
+      `UPDATE custom_events SET reminded_1h_at = NOW()
+       WHERE id = $1 AND reminded_1h_at IS NULL AND status = 'scheduled'`,
+      [eventId],
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  /**
+   * Marca atómicamente el inicio: fija `started_announced_at = NOW()` y pasa
+   * `status = 'started'` en la misma consulta (solo si aún no se había
+   * anunciado y sigue 'scheduled'). Devuelve false si otro tick lo ganó.
+   */
+  async claimCustomEventStarted(eventId: number): Promise<boolean> {
+    const result = await this.pool.query(
+      `UPDATE custom_events SET started_announced_at = NOW(), status = 'started'
+       WHERE id = $1 AND started_announced_at IS NULL AND status = 'scheduled'`,
+      [eventId],
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  /**
+   * Asistencia (JSONB atómico): 'going'/'maybe' agregan al usuario a su lista
+   * y lo quitan de la contraria; 'remove' (❌ Paso) lo quita de ambas.
+   */
+  async setCustomEventRsvp(
+    eventId: number,
+    discordId: string,
+    rsvp: CustomEventRsvp,
+  ): Promise<void> {
+    if (rsvp === 'remove') {
+      await this.pool.query(
+        `UPDATE custom_events
+         SET going_ids = COALESCE((SELECT jsonb_agg(g.value) FROM jsonb_array_elements_text(going_ids) AS g(value) WHERE g.value <> $2), '[]'::jsonb),
+             maybe_ids = COALESCE((SELECT jsonb_agg(m.value) FROM jsonb_array_elements_text(maybe_ids) AS m(value) WHERE m.value <> $2), '[]'::jsonb)
+         WHERE id = $1`,
+        [eventId, discordId],
+      );
+      return;
+    }
+    // `column`/`other` son nombres fijos ('going_ids' | 'maybe_ids'), no input.
+    const column = rsvp === 'going' ? 'going_ids' : 'maybe_ids';
+    const other = rsvp === 'going' ? 'maybe_ids' : 'going_ids';
+    await this.pool.query(
+      `UPDATE custom_events
+       SET ${column} = COALESCE((SELECT jsonb_agg(DISTINCT e.value) FROM jsonb_array_elements_text(${column} || $3::jsonb) AS e(value)), '[]'::jsonb),
+           ${other} = COALESCE((SELECT jsonb_agg(o.value) FROM jsonb_array_elements_text(${other}) AS o(value) WHERE o.value <> $2), '[]'::jsonb)
+       WHERE id = $1`,
+      [eventId, discordId, JSON.stringify([discordId])],
+    );
+  }
+
+  /** Elimina por completo un evento personalizado. Devuelve false si no existía. */
+  async deleteCustomEvent(id: number): Promise<boolean> {
+    const result = await this.pool.query('DELETE FROM custom_events WHERE id = $1', [id]);
+    return (result.rowCount ?? 0) > 0;
+  }
+
   // ── Torneos 1v1 ARAM ─────────────────────────────────────────────────────
 
   async createTournament(
@@ -1655,6 +1846,28 @@ export class BotDatabase {
         row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at,
       announcementChannelId: row.announcement_channel_id,
       announcementMessageId: row.announcement_message_id,
+    };
+  }
+
+  private mapCustomEvent(row: CustomEventRecord): CustomEvent {
+    return {
+      id: row.id,
+      guildId: row.guild_id,
+      channelId: row.channel_id,
+      messageId: row.message_id,
+      discordEventId: row.discord_event_id,
+      title: row.title,
+      description: row.description,
+      startsAt:
+        row.starts_at instanceof Date ? row.starts_at.toISOString() : String(row.starts_at),
+      createdBy: row.created_by,
+      goingIds: jsonbToStringArray(row.going_ids),
+      maybeIds: jsonbToStringArray(row.maybe_ids),
+      reminded1hAt: timestamptzToIsoOrNull(row.reminded_1h_at),
+      startedAnnouncedAt: timestamptzToIsoOrNull(row.started_announced_at),
+      status: row.status === 'started' ? 'started' : 'scheduled',
+      createdAt:
+        row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
     };
   }
 }

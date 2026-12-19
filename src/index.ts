@@ -24,6 +24,7 @@ import {
   ensureScoutingChannel,
   ensureWelcomeChannel,
 } from './services/channelSetupService.js';
+import { handleCustomEventButton } from './services/customEventService.js';
 import { publishServerInfoBoard } from './services/infoBoardService.js';
 import { createAppServices } from './services/index.js';
 import {
@@ -289,6 +290,9 @@ async function main(): Promise<void> {
         } else if (interaction.customId.startsWith('clash:')) {
           // Botones de los avisos de Clash: clash:voy:<id>, clash:suplente:<id>, clash:paso:<id>
           await handleClashButton(interaction, context);
+        } else if (interaction.customId.startsWith('customevent:')) {
+          // Eventos personalizados (/crear-evento): customevent:going/maybe/remove:<id>
+          await handleCustomEventButton(interaction, context);
         } else if (interaction.customId.startsWith('stacks_')) {
           // /stacks: solicitud de cupo y aprobación (stacks_join/accept/reject).
           await handleStacksButton(interaction, context);

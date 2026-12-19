@@ -266,3 +266,37 @@ export interface StackRoom {
   /** Mensaje de anuncio publicado (para actualizarlo/borrarlo). */
   announcementMessageId: string | null;
 }
+
+// ── Eventos personalizados (custom_events) ──────────────────────────────────
+
+export type CustomEventStatus = 'scheduled' | 'started';
+
+/** Respuesta de asistencia: ✅ Voy, 🤔 Tal vez o ❌ Paso (quitar de ambos). */
+export type CustomEventRsvp = 'going' | 'maybe' | 'remove';
+
+/**
+ * Evento personalizado (`/crear-evento`): ARAM con amigos, watch party, otros
+ * juegos… con evento nativo de Discord (`discord_event_id`), botones de
+ * asistencia (`going_ids`/`maybe_ids` JSONB) y avisos automáticos 1 h antes y
+ * al iniciar (`reminded_1h_at`/`started_announced_at` deduplican atómicamente).
+ */
+export interface CustomEvent {
+  id: number;
+  guildId: string;
+  channelId: string;
+  messageId: string | null;
+  discordEventId: string | null;
+  title: string;
+  description: string | null;
+  /** Inicio (ISO; se muestra en America/Bogota). */
+  startsAt: string;
+  createdBy: string;
+  goingIds: string[];
+  maybeIds: string[];
+  /** Momento del aviso «1 hora antes» (NULL = pendiente). */
+  reminded1hAt: string | null;
+  /** Momento del anuncio de inicio (NULL = pendiente). */
+  startedAnnouncedAt: string | null;
+  status: CustomEventStatus;
+  createdAt: string;
+}

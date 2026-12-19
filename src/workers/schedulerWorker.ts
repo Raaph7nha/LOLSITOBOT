@@ -8,6 +8,7 @@ import type {
   DefaultScheduledJob,
   ScheduledJob,
 } from '../types/app.js';
+import { runCustomEventReminders } from '../services/customEventService.js';
 import { sendWeeklyReport } from '../services/weeklyReportService.js';
 import { logger } from '../utils/logger.js';
 import {
@@ -216,6 +217,17 @@ export class SchedulerWorker {
         } catch (error) {
           logger.error('Falló la ejecución programada', { jobKey: job.jobKey, error });
         }
+      }
+
+      // Avisos de eventos personalizados (/crear-evento): 1 hora antes y al
+      // iniciar (dedup atómico en Neon: reminded_1h_at / started_announced_at).
+      // Try/catch propio: un fallo aquí no afecta a los jobs del scheduler.
+      try {
+        await runCustomEventReminders(this.options.context);
+      } catch (error) {
+        logger.error('Falló el barrido de recordatorios de eventos personalizados', {
+          error,
+        });
       }
     } catch (error) {
       logger.error('Falló el tick del scheduler', { error });
