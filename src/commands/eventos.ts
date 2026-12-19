@@ -24,7 +24,6 @@ import type {
   CustomEvent,
   ScheduledJob,
   ScheduledJobSchedule,
-  Tournament,
 } from '../types/app.js';
 import {
   deleteGuildScheduledEvent,
@@ -40,14 +39,14 @@ import { truncate as truncateText } from '../utils/format.js';
 /**
  * `/eventos` (solo admins): panel único de eventos programados. Reemplaza al
  * antiguo `/agenda-bot`. Muestra los jobs de `scheduled_jobs` (Neon), los
- * avisos de Clash abiertos (`clash_events`) y los torneos activos
- * (`tournaments`) y los eventos personalizados (`custom_events`,
+ * avisos de Clash abiertos (`clash_events`) y los eventos personalizados
+ * (`custom_events`,
  * `/crear-evento`) con un menú de selección y acciones interactivas:
  * - ✏️ Editar: modal para actualizar canal, horario/cron o enabled.
  * - ⏯️ Activar/Pausar: alterna `enabled` y refresca el panel.
  * - 🗑️ Eliminar: confirmación rápida y borrado del registro. En avisos de
- *   Clash, torneos y eventos personalizados también elimina su evento nativo de Discord
- *   (`discord_event_id`) si existe.
+ *   Clash y eventos personalizados también elimina su evento nativo de
+ *   Discord (`discord_event_id`) si existe.
  */
 export const data = new SlashCommandBuilder()
   .setName('eventos')
@@ -79,12 +78,11 @@ export async function execute(
   if (
     data.jobs.length === 0 &&
     data.clashEvents.length === 0 &&
-    data.tournaments.length === 0 &&
     data.customEvents.length === 0
   ) {
     await interaction.editReply({
       content:
-        'No hay eventos programados (`scheduled_jobs`, avisos de Clash abiertos, torneos activos ni eventos personalizados).',
+        'No hay eventos programados (`scheduled_jobs`, avisos de Clash abiertos ni eventos personalizados).',
     });
     return;
   }
@@ -98,25 +96,22 @@ export async function execute(
 interface EventPanelData {
   jobs: ScheduledJob[];
   clashEvents: ClashEvent[];
-  tournaments: Tournament[];
   customEvents: CustomEvent[];
 }
 
 async function loadEventPanelData(context: BotContext): Promise<EventPanelData> {
-  const [jobs, clashEvents, tournaments, customEvents] = await Promise.all([
+  const [jobs, clashEvents, customEvents] = await Promise.all([
     context.database.listScheduledJobs(),
     context.database.listOpenClashEvents(),
-    context.database.listActiveTournaments(),
     context.database.listCustomEvents(),
   ]);
-  return { jobs, clashEvents, tournaments, customEvents };
+  return { jobs, clashEvents, customEvents };
 }
 
 function hasPanelData(data: EventPanelData): boolean {
   return (
     data.jobs.length +
     data.clashEvents.length +
-    data.tournaments.length +
     data.customEvents.length >
     0
   );
@@ -162,20 +157,6 @@ function buildPanel(data: EventPanelData): {
     );
   }
 
-  for (const tournament of data.tournaments) {
-    lines.push(
-      [
-        `**torneo #${tournament.id}** 🏆 ${escapeMarkdown(tournament.name)}`,
-        `└ estado: ${tournament.status}${
-          tournament.startsAt
-            ? ` · inicio: ${formatBogotaDateTime(Date.parse(tournament.startsAt))} (hora Colombia)`
-            : ''
-        }`,
-        `└ canal: <#${tournament.channelId}>${tournament.discordEventId ? ' · 📅 evento nativo' : ''}`,
-      ].join('\n'),
-    );
-  }
-
   for (const event of data.customEvents) {
     lines.push(
       [
@@ -192,11 +173,11 @@ function buildPanel(data: EventPanelData): {
 
   const embed = new EmbedBuilder()
     .setColor(COLORS.info)
-    .setTitle('🗓️ Eventos programados (jobs · Clash · torneos · personalizados)')
+    .setTitle('🗓️ Eventos programados (jobs · Clash · personalizados)')
     .setDescription(lines.join('\n\n'))
     .setFooter({
       text:
-        'Jobs: editar/pausar/eliminar · Clash, torneos y eventos personalizados: eliminar (incluye su evento nativo de Discord)',
+        'Jobs: editar/pausar/eliminar · Clash y eventos personalizados: eliminar (incluye su evento nativo de Discord)',
     })
     .setTimestamp(new Date());
 
@@ -216,10 +197,6 @@ function buildPanel(data: EventPanelData): {
             ...data.clashEvents.map((event) => ({
               label: truncateText(`Clash #${event.id} — ${event.title}`, 100),
               value: truncateText(`native:clash:${event.id}`, 100),
-            })),
-            ...data.tournaments.map((tournament) => ({
-              label: truncateText(`Torneo #${tournament.id} — ${tournament.name}`, 100),
-              value: truncateText(`native:torneo:${tournament.id}`, 100),
             })),
             ...data.customEvents.map((event) => ({
               label: truncateText(`#${event.id} — ${event.title}`, 100),
@@ -316,32 +293,23 @@ export async function handleEventosSelect(
     return;
   }
 
-  // Eventos nativos de Discord: avisos de Clash y torneos activos.
-  if (kind === 'native' && (subkind === 'clash' || subkind === 'torneo')) {
+  // Eventos nativos de Discord: avisos de Clash abiertos.
+  if (kind === 'native' && subkind === 'clash') {
     const targetId = Number(refText);
     if (!Number.isInteger(targetId) || targetId <= 0) {
       await interaction.reply({ content: 'Evento no reconocido.', flags: MessageFlags.Ephemeral });
       return;
     }
-    if (subkind === 'clash') {
-      const event = await context.database.getClashEvent(targetId);
-      if (!event || event.status !== 'abierto') {
-        await refreshPanelOrNotice(
-          interaction,
-          context,
-          'Ese aviso de Clash ya no existe (o ya está cerrado).',
-        );
-        return;
-      }
-      await interaction.update(buildClashDetail(event, interaction.guild?.id ?? null));
+    const event = await context.database.getClashEvent(targetId);
+    if (!event || event.status !== 'abierto') {
+      await refreshPanelOrNotice(
+        interaction,
+        context,
+        'Ese aviso de Clash ya no existe (o ya está cerrado).',
+      );
       return;
     }
-    const tournament = await context.database.getTournament(targetId);
-    if (!tournament || tournament.status === 'cerrado') {
-      await refreshPanelOrNotice(interaction, context, 'Ese torneo ya no está activo.');
-      return;
-    }
-    await interaction.update(buildTournamentDetail(tournament, interaction.guild?.id ?? null));
+    await interaction.update(buildClashDetail(event, interaction.guild?.id ?? null));
     return;
   }
 
@@ -392,10 +360,10 @@ export async function handleEventosButton(
     return;
   }
 
-  // ── Eventos nativos de Discord (aviso de Clash / torneo): solo eliminación ──
+  // ── Eventos nativos de Discord (aviso de Clash / evento personalizado): solo eliminación ──
   if (args[0] === 'native') {
     const subkind = args[1];
-    if (subkind !== 'clash' && subkind !== 'torneo' && subkind !== 'custom') {
+    if (subkind !== 'clash' && subkind !== 'custom') {
       await interaction.reply({ content: 'Botón no reconocido.', flags: MessageFlags.Ephemeral });
       return;
     }
@@ -409,7 +377,7 @@ export async function handleEventosButton(
       return;
     }
     if (action === 'delconfirm') {
-      await deleteClashOrTournament(interaction, context, subkind, targetId);
+      await deleteNativeEvent(interaction, context, subkind, targetId);
       return;
     }
     if (action === 'delcancel') {
@@ -511,10 +479,10 @@ async function refreshPanelOrNotice(
   await interaction.followUp({ content: notice, flags: MessageFlags.Ephemeral });
 }
 
-// ── Eventos nativos de Discord: avisos de Clash y torneos ───────────────────
+// ── Eventos nativos de Discord: avisos de Clash y eventos personalizados ────
 
 function nativeDeleteConfirmRow(
-  kind: 'clash' | 'torneo' | 'custom',
+  kind: 'clash' | 'custom',
   targetId: number,
 ): ActionRowBuilder<ButtonBuilder> {
   return new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -601,43 +569,10 @@ function buildCustomEventDetail(
   };
 }
 
-function buildTournamentDetail(
-  tournament: Tournament,
-  guildId: string | null,
-): { embeds: EmbedBuilder[]; components: ActionRowBuilder<ButtonBuilder>[] } {
-  const nativeLine =
-    tournament.discordEventId && guildId
-      ? `Evento nativo de Discord: ${scheduledEventUrl(guildId, tournament.discordEventId)}`
-      : 'Evento nativo de Discord: ninguno';
-  const embed = new EmbedBuilder()
-    .setColor(COLORS.purple)
-    .setTitle(`🏆 Torneo #${tournament.id} — ${tournament.name}`)
-    .setDescription(
-      [
-        'Tipo: torneo 1v1 ARAM',
-        `Estado: \`${tournament.status}\``,
-        tournament.startsAt
-          ? `Inicio previsto: **${formatBogotaDateTime(Date.parse(tournament.startsAt))}** (America/Bogota)`
-          : 'Inicio previsto: sin fecha fijada',
-        `Canal del anuncio: <#${tournament.channelId}>`,
-        nativeLine,
-        '',
-        '⚠️ Eliminar cancelará el torneo y borrará el evento nativo de Discord (si existe).',
-      ].join('\n'),
-    )
-    .setFooter({ text: 'Elige una acción' })
-    .setTimestamp(new Date());
-
-  return {
-    embeds: [embed],
-    components: [nativeDeleteConfirmRow('torneo', tournament.id)],
-  };
-}
-
 async function showNativeDeleteConfirm(
   interaction: ButtonInteraction,
   context: BotContext,
-  kind: 'clash' | 'torneo' | 'custom',
+  kind: 'clash' | 'custom',
   targetId: number,
 ): Promise<void> {
   if (kind === 'clash') {
@@ -695,33 +630,12 @@ async function showNativeDeleteConfirm(
     });
     return;
   }
-
-  const tournament = await context.database.getTournament(targetId);
-  if (!tournament || tournament.status === 'cerrado') {
-    await refreshPanelOrNotice(interaction, context, 'Ese torneo ya no está activo.');
-    return;
-  }
-  const nativeNote = tournament.discordEventId
-    ? ' También se eliminará su evento nativo de Discord.'
-    : '';
-  await interaction.update({
-    embeds: [
-      new EmbedBuilder()
-        .setColor(COLORS.tilt)
-        .setTitle('🗑️ ¿Eliminar este torneo?')
-        .setDescription(
-          `Se eliminará el torneo **${escapeMarkdown(tournament.name)}** (#${tournament.id}): su registro en Neon (inscripciones y llaves)${nativeNote} Esta acción no se puede deshacer.`,
-        )
-        .setTimestamp(new Date()),
-    ],
-    components: [nativeDeleteConfirmRow('torneo', tournament.id)],
-  });
 }
 
-async function deleteClashOrTournament(
+async function deleteNativeEvent(
   interaction: ButtonInteraction,
   context: BotContext,
-  kind: 'clash' | 'torneo' | 'custom',
+  kind: 'clash' | 'custom',
   targetId: number,
 ): Promise<void> {
   const guild = interaction.guild;
@@ -841,46 +755,6 @@ async function deleteClashOrTournament(
     );
     return;
   }
-
-  const tournament = await context.database.getTournament(targetId);
-  if (!tournament) {
-    await refreshPanelOrNotice(interaction, context, 'Ese torneo ya no existe.');
-    return;
-  }
-
-  // Evento nativo de Discord (best effort: 50013/10070 se toleran con WARN).
-  const nativeDeleted =
-    tournament.discordEventId && guild
-      ? await deleteGuildScheduledEvent(guild, tournament.discordEventId)
-      : false;
-
-  // Registro en Neon (inscripciones y encuentros se borran en cascada).
-  const deleted = await context.database.deleteTournament(tournament.id);
-
-  logger.info('Torneo eliminado desde /eventos', {
-    tournamentId: tournament.id,
-    hadDiscordEvent: tournament.discordEventId !== null,
-    nativeDeleted,
-    deleted,
-    adminId: interaction.user.id,
-  });
-
-  await interaction.update(
-    deleted
-      ? deletedNoticeEmbed(
-          [
-            `Se eliminó el torneo 1v1 ARAM **${escapeMarkdown(tournament.name)}** (#${tournament.id}).`,
-            nativeDeleted ? '✅ Evento nativo de Discord eliminado.' : null,
-          ]
-            .filter((line): line is string => line !== null)
-            .join('\n'),
-        )
-      : {
-          content: 'Ese torneo ya no existía en la base de datos.',
-          embeds: [],
-          components: [],
-        },
-  );
 }
 
 /**

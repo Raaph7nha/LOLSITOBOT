@@ -14,7 +14,6 @@ import { command as reporteSemanal } from './reporte-semanal.js';
 import { command as unlinked } from './sin-vincular.js';
 import { command as syncRoles } from './sync-roles.js';
 import { command as stacks } from './stacks.js';
-import { command as torneo1v1 } from './torneo-1v1.js';
 import { command as link } from './vincular.js';
 import { command as duo } from './winrate-duo.js';
 
@@ -30,7 +29,6 @@ export const commands: readonly SlashCommand[] = [
   buscarTeam,
   clashAviso,
   crearEvento,
-  torneo1v1,
   reporteSemanal,
   syncRoles,
   panelRoles,

@@ -101,8 +101,8 @@ export const CACHE_TTL = {
 export const OPGG_CLIENT_APP = 'lol-friends-bot/1.0.0';
 
 /**
- * Canal público por defecto para TODOS los anuncios de eventos, Clash y
- * torneos (#clash-torneos). Override opcional SOLO por env `EVENTS_CHANNEL_ID`
+ * Canal público por defecto para TODOS los anuncios de eventos y Clash
+ * (#clash-torneos). Override opcional SOLO por env `EVENTS_CHANNEL_ID`
  * (resuelto en `AppConfig.eventsChannelId`). Los recordatorios (24 h / 1 h
  * antes y al inicio) salen por el `channel_id` guardado en Neon, que al
  * crear el anuncio es este mismo canal.

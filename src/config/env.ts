@@ -79,8 +79,8 @@ export interface AppConfig {
   rankAlertsChannelId: string;
   matchReportsChannelId: string;
   /**
-   * Canal público por defecto para TODOS los anuncios de eventos, Clash y
-   * torneos y sus recordatorios (#clash-torneos); override SOLO por
+   * Canal público por defecto para TODOS los anuncios de eventos y Clash
+   * y sus recordatorios (#clash-torneos); override SOLO por
    * `EVENTS_CHANNEL_ID` (default `DEFAULT_EVENTS_CHANNEL_ID`).
    */
   eventsChannelId: string;

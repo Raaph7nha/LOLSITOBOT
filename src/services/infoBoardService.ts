@@ -77,8 +77,8 @@ function formatCommandLine(syntax: string, description?: string): string {
 
 /**
  * Líneas de sintaxis de un comando. Los comandos con subcomandos se expanden
- * uno por línea (`/torneo-1v1 crear <nombre> [inicio]`), con la descripción
- * del subcomando (o la del comando como respaldo).
+ * uno por línea (`/comando subcomando <opcional>`), con la descripción del
+ * subcomando (o la del comando como respaldo).
  */
 function commandLines(command: CommandJson): string[] {
   const options = command.options ?? [];
@@ -119,7 +119,7 @@ function buildWelcomeGuideEmbed(): EmbedBuilder {
     .setTitle('👋 ¡Bienvenido/a a LIGOLEYEN!')
     .setDescription(
       [
-        'Somos **LIGOLEYEN**, la comunidad de **League of Legends (LAN)**: partidas, builds, rankings, Clash y torneos.',
+        'Somos **LIGOLEYEN**, la comunidad de **League of Legends (LAN)**: partidas, builds, rankings y Clash.',
         '',
         '**🔗 ¿Cómo empezar?**',
         '1. Vincula tu cuenta de Riot con `/vincular Nombre#TAG` (o responde al bot por DM con tu Riot ID).',
@@ -131,7 +131,7 @@ function buildWelcomeGuideEmbed(): EmbedBuilder {
         '• `#chat-ligoleyen` — el chat general de la comunidad.',
         '• `#comandos-bot` — comandos del bot y actividad.',
         '• `#anuncios-lolsito` — anuncios y novedades del bot.',
-        '• `#clash-torneos` — Clash, torneos 1v1 ARAM y eventos.',
+        '• `#clash-torneos` — Clash y eventos personalizados.',
         '',
         '**📜 Reglas básicas**',
         '1. Respeta a todos: cero insultos, acoso o contenido ofensivo.',

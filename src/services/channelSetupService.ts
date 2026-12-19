@@ -54,13 +54,13 @@ export const BOT_CHANNEL_FEATURES: readonly BotChannelFeature[] = [
     key: 'events_hub',
     defaultName: '🎪 • hub-eventos',
     isReadOnly: true,
-    description: 'Clash, ofertas de skins y torneos',
+    description: 'Clash y eventos personalizados del bot',
   },
   {
     key: 'voice_category',
     defaultName: '🔊 • categoria-lol',
     isReadOnly: true,
-    description: 'Categoría de canales de voz (teams y torneos)',
+    description: 'Categoría de canales de voz (lobbies de /buscar-team)',
   },
   {
     key: 'match_reports',

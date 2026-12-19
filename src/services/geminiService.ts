@@ -35,7 +35,7 @@ export interface GeneratedBanner {
 export interface EventCopyRequest {
   /** Título del evento. */
   title: string;
-  /** Qué se anuncia (p. ej. "Clash", "evento personalizado", "torneo 1v1"). */
+  /** Qué se anuncia (p. ej. "Clash", "evento personalizado"). */
   kindLabel: string;
   /** Inicio legible (p. ej. "20/12/2026 21:00"); opcional. */
   startsAtLabel?: string | null;

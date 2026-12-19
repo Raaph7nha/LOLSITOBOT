@@ -8,7 +8,8 @@ import { truncate } from '../utils/format.js';
 import { logger } from '../utils/logger.js';
 
 /**
- * Eventos nativos de Discord (GuildScheduledEvent) para Clash y torneos 1v1.
+ * Eventos nativos de Discord (GuildScheduledEvent) para Clash y eventos
+ * personalizados.
  *
  * Todas las operaciones son «best effort»: cualquier fallo —incluidos los
  * códigos de Discord 50013 (Missing Permissions) y 10070 (Unknown Guild

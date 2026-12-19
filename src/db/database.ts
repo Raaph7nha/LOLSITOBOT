@@ -19,9 +19,6 @@ import type {
   ServerInfoState,
   StackRoom,
   TempVoiceChannel,
-  Tournament,
-  TournamentMatch,
-  TournamentStatus,
 } from '../types/app.js';
 import type { RankSnapshot } from '../types/riot.js';
 
@@ -173,42 +170,9 @@ CREATE TABLE IF NOT EXISTS event_banners (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Torneos 1v1 ARAM: inscripción, llaves (single-elimination) y
--- canales de voz temporales creados bajo una categoría fija.
-CREATE TABLE IF NOT EXISTS tournaments (
-  id INTEGER PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
-  name TEXT NOT NULL,
-  channel_id TEXT NOT NULL,
-  voice_category_id TEXT,
-  status TEXT NOT NULL DEFAULT 'abierto' CHECK (status IN ('abierto', 'en_curso', 'cerrado')),
-  created_by TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  closed_at TEXT,
-  winner_discord_id TEXT,
-  starts_at TEXT,
-  discord_event_id TEXT
-);
-
-CREATE TABLE IF NOT EXISTS tournament_signups (
-  tournament_id INTEGER NOT NULL REFERENCES tournaments(id) ON DELETE CASCADE,
-  discord_id TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  PRIMARY KEY (tournament_id, discord_id)
-);
-
-CREATE TABLE IF NOT EXISTS tournament_matches (
-  id INTEGER PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
-  tournament_id INTEGER NOT NULL REFERENCES tournaments(id) ON DELETE CASCADE,
-  round_num INTEGER NOT NULL,
-  slot INTEGER NOT NULL,
-  player1_id TEXT,
-  player2_id TEXT,
-  voice_channel_id TEXT,
-  winner_id TEXT,
-  reported_by TEXT,
-  created_at TEXT NOT NULL,
-  UNIQUE (tournament_id, round_num, slot)
-);
+-- Torneos 1v1 ARAM (tournaments / tournament_signups / tournament_matches):
+-- el flujo completo se eliminó del bot; las tablas ya no se crean ni se
+-- consultan (cualquier copia existente en Neon queda huérfana e intacta).
 
 -- Configuración de canales del bot por función (feature_key). Los IDs fijos del
 -- servidor LoL se siembran al arrancar (ON CONFLICT DO NOTHING: los cambios
@@ -281,8 +245,6 @@ CREATE TABLE IF NOT EXISTS stack_rooms (
 -- Migraciones idempotentes (columnas añadidas a tablas ya existentes en Neon;
 -- ADD COLUMN IF NOT EXISTS no-op en bases nuevas donde el CREATE ya las incluye).
 ALTER TABLE clash_events ADD COLUMN IF NOT EXISTS discord_event_id TEXT;
-ALTER TABLE tournaments ADD COLUMN IF NOT EXISTS starts_at TEXT;
-ALTER TABLE tournaments ADD COLUMN IF NOT EXISTS discord_event_id TEXT;
 -- Atribución de la vinculación + marca única de DM de confirmación con carta
 -- de perfil (linkNotificationService).
 ALTER TABLE linked_users ADD COLUMN IF NOT EXISTS linked_by_discord_id TEXT;
@@ -403,32 +365,6 @@ interface ClashSignupRecord {
   event_id: number;
   discord_id: string;
   role: ClashSignupRole;
-}
-
-interface TournamentRecord {
-  id: number;
-  name: string;
-  channel_id: string;
-  voice_category_id: string | null;
-  status: TournamentStatus;
-  created_by: string;
-  created_at: string;
-  closed_at: string | null;
-  winner_discord_id: string | null;
-  starts_at: string | null;
-  discord_event_id: string | null;
-}
-
-interface TournamentMatchRecord {
-  id: number;
-  tournament_id: number;
-  round_num: number;
-  slot: number;
-  player1_id: string | null;
-  player2_id: string | null;
-  voice_channel_id: string | null;
-  winner_id: string | null;
-  reported_by: string | null;
 }
 
 interface IdRecord {
@@ -1621,151 +1557,6 @@ export class BotDatabase {
     return rows[0]?.total ?? 0;
   }
 
-  // ── Torneos 1v1 ARAM ─────────────────────────────────────────────────────
-
-  async createTournament(
-    name: string,
-    channelId: string,
-    voiceCategoryId: string | null,
-    createdBy: string,
-    options?: { startsAt?: string | null },
-  ): Promise<number> {
-    const rows = await this.selectRows<IdRecord>(
-      `INSERT INTO tournaments (name, channel_id, voice_category_id, status, created_by, created_at, starts_at)
-       VALUES ($1, $2, $3, 'abierto', $4, $5, $6)
-       RETURNING id`,
-      [
-        name,
-        channelId,
-        voiceCategoryId,
-        createdBy,
-        new Date().toISOString(),
-        options?.startsAt ?? null,
-      ],
-    );
-    return firstReturningId(rows);
-  }
-
-  async getTournament(id: number): Promise<Tournament | null> {
-    const rows = await this.selectRows<TournamentRecord>(
-      'SELECT * FROM tournaments WHERE id = $1',
-      [id],
-    );
-    return rows[0] ? this.mapTournament(rows[0]) : null;
-  }
-
-  /** Torneo activo (abierto o en_curso) más reciente, o null si no hay ninguno. */
-  async getLatestActiveTournament(): Promise<Tournament | null> {
-    const rows = await this.selectRows<TournamentRecord>(
-      "SELECT * FROM tournaments WHERE status <> 'cerrado' ORDER BY id DESC LIMIT 1",
-    );
-    return rows[0] ? this.mapTournament(rows[0]) : null;
-  }
-
-  /** Todos los torneos activos (abierto o en_curso), del más reciente al más viejo. */
-  async listActiveTournaments(): Promise<Tournament[]> {
-    const rows = await this.selectRows<TournamentRecord>(
-      "SELECT * FROM tournaments WHERE status <> 'cerrado' ORDER BY id DESC",
-    );
-    return rows.map((row) => this.mapTournament(row));
-  }
-
-  /** Devuelve true si insertó la inscripción; false si ya estaba inscrito. */
-  async addTournamentSignup(tournamentId: number, discordId: string): Promise<boolean> {
-    const result = await this.pool.query(
-      `INSERT INTO tournament_signups (tournament_id, discord_id, created_at)
-       VALUES ($1, $2, $3)
-       ON CONFLICT (tournament_id, discord_id) DO NOTHING`,
-      [tournamentId, discordId, new Date().toISOString()],
-    );
-    return (result.rowCount ?? 0) > 0;
-  }
-
-  async listTournamentSignups(tournamentId: number): Promise<string[]> {
-    const rows = await this.selectRows<{ discord_id: string }>(
-      'SELECT discord_id FROM tournament_signups WHERE tournament_id = $1 ORDER BY created_at ASC',
-      [tournamentId],
-    );
-    return rows.map((row) => row.discord_id);
-  }
-
-  async setTournamentStatus(id: number, status: TournamentStatus): Promise<void> {
-    await this.pool.query('UPDATE tournaments SET status = $1 WHERE id = $2', [status, id]);
-  }
-
-  async closeTournament(id: number, winnerDiscordId: string): Promise<void> {
-    await this.pool.query(
-      "UPDATE tournaments SET status = 'cerrado', closed_at = $1, winner_discord_id = $2 WHERE id = $3",
-      [new Date().toISOString(), winnerDiscordId, id],
-    );
-  }
-
-  /** Guarda (o limpia) el id del evento nativo de Discord del torneo. */
-  async setTournamentDiscordEventId(
-    id: number,
-    discordEventId: string | null,
-  ): Promise<void> {
-    await this.pool.query(
-      'UPDATE tournaments SET discord_event_id = $1 WHERE id = $2',
-      [discordEventId, id],
-    );
-  }
-
-  /**
-   * Elimina por completo un torneo (inscripciones y encuentros se borran en
-   * cascada). Devuelve false si no existía.
-   */
-  async deleteTournament(id: number): Promise<boolean> {
-    const result = await this.pool.query('DELETE FROM tournaments WHERE id = $1', [id]);
-    return (result.rowCount ?? 0) > 0;
-  }
-
-  async createTournamentMatch(
-    tournamentId: number,
-    roundNum: number,
-    slot: number,
-    player1Id: string | null,
-    player2Id: string | null,
-  ): Promise<number> {
-    const rows = await this.selectRows<IdRecord>(
-      `INSERT INTO tournament_matches
-         (tournament_id, round_num, slot, player1_id, player2_id, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       ON CONFLICT (tournament_id, round_num, slot) DO UPDATE SET
-         player1_id = EXCLUDED.player1_id,
-         player2_id = EXCLUDED.player2_id
-       RETURNING id`,
-      [tournamentId, roundNum, slot, player1Id, player2Id, new Date().toISOString()],
-    );
-    return firstReturningId(rows);
-  }
-
-  async listTournamentMatches(tournamentId: number): Promise<TournamentMatch[]> {
-    const rows = await this.selectRows<TournamentMatchRecord>(
-      'SELECT * FROM tournament_matches WHERE tournament_id = $1 ORDER BY round_num ASC, slot ASC',
-      [tournamentId],
-    );
-    return rows.map((row) => this.mapTournamentMatch(row));
-  }
-
-  async setTournamentMatchWinner(
-    matchId: number,
-    winnerId: string,
-    reportedBy: string,
-  ): Promise<void> {
-    await this.pool.query(
-      'UPDATE tournament_matches SET winner_id = $1, reported_by = $2 WHERE id = $3',
-      [winnerId, reportedBy, matchId],
-    );
-  }
-
-  async setTournamentMatchVoiceChannel(matchId: number, voiceChannelId: string): Promise<void> {
-    await this.pool.query(
-      'UPDATE tournament_matches SET voice_channel_id = $1 WHERE id = $2',
-      [voiceChannelId, matchId],
-    );
-  }
-
   // ── Reporte semanal ──────────────────────────────────────────────────────
 
   /** Partidas con resultado desde `sinceMs` (excluye baseline e ignoradas). */
@@ -1877,36 +1668,6 @@ export class BotDatabase {
       discordEventId: row.discord_event_id,
       bannerUrl: row.banner_url ?? null,
       bannerPublicId: row.banner_public_id ?? null,
-    };
-  }
-
-  private mapTournament(row: TournamentRecord): Tournament {
-    return {
-      id: row.id,
-      name: row.name,
-      channelId: row.channel_id,
-      voiceCategoryId: row.voice_category_id,
-      status: row.status,
-      createdBy: row.created_by,
-      createdAt: row.created_at,
-      closedAt: row.closed_at,
-      winnerDiscordId: row.winner_discord_id,
-      startsAt: row.starts_at,
-      discordEventId: row.discord_event_id,
-    };
-  }
-
-  private mapTournamentMatch(row: TournamentMatchRecord): TournamentMatch {
-    return {
-      id: row.id,
-      tournamentId: row.tournament_id,
-      roundNum: row.round_num,
-      slot: row.slot,
-      player1Id: row.player1_id,
-      player2Id: row.player2_id,
-      voiceChannelId: row.voice_channel_id,
-      winnerId: row.winner_id,
-      reportedBy: row.reported_by,
     };
   }
 

@@ -152,38 +152,6 @@ export interface ClashSignup {
   role: ClashSignupRole;
 }
 
-// ── Torneos 1v1 ARAM ───────────────────────────────────────────────────────
-
-export type TournamentStatus = 'abierto' | 'en_curso' | 'cerrado';
-
-export interface Tournament {
-  id: number;
-  name: string;
-  channelId: string;
-  voiceCategoryId: string | null;
-  status: TournamentStatus;
-  createdBy: string;
-  createdAt: string;
-  closedAt: string | null;
-  winnerDiscordId: string | null;
-  /** Inicio previsto del torneo (ISO, America/Bogota); null si no se fijó. */
-  startsAt: string | null;
-  /** id del evento nativo de Discord (GuildScheduledEvent) asociado, o null. */
-  discordEventId: string | null;
-}
-
-export interface TournamentMatch {
-  id: number;
-  tournamentId: number;
-  roundNum: number;
-  slot: number;
-  player1Id: string | null;
-  player2Id: string | null;
-  voiceChannelId: string | null;
-  winnerId: string | null;
-  reportedBy: string | null;
-}
-
 // ── Configuración de canales del bot (bot_channels) ────────────────────────
 
 export interface BotChannelConfig {
