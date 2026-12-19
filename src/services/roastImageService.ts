@@ -14,7 +14,9 @@ import type { DdragonService } from './ddragonService.js';
  * 2. Cloudflare Workers AI (`@cf/black-forest-labs/flux-1-schnell` por defecto,
  *    override `CLOUDFLARE_IMAGE_MODEL`): POST a
  *    `https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/run/{model}`
- *    con `Authorization: Bearer {token}` y body `{ prompt, num_steps: 4 }`.
+ *    con `Authorization: Bearer {token}` y body minimalista `{ prompt, steps: 4 }`
+ *    (`num_steps` NO es compatible con Flux Schnell; si `steps: 4` devuelve 400,
+ *    se reintenta una única vez con solo `{ prompt }`).
  *    Se aceptan respuestas binarias (`image/png`/`image/jpeg` →
  *    `arrayBuffer()` → Buffer) y JSON (`{ result: { image: "<base64>" } }`).
  *    El buffer se sube a Cloudinary (carpeta `ligoleyen/roasts`) y en Neon solo
@@ -35,6 +37,13 @@ const DEFAULT_CF_IMAGE_MODEL = '@cf/black-forest-labs/flux-1-schnell';
 
 /** Presupuesto de tiempo de la generación en Cloudflare Workers AI (ms). */
 const CF_TIMEOUT_MS = 25_000;
+
+/** Longitud máxima del prompt enviado a Workers AI (caracteres limpios). */
+const CF_PROMPT_MAX_LEN = 500;
+
+/** Prompt de respaldo cuando el sanitizado queda vacío (Flux nunca recibe prompt vacío). */
+const FALLBACK_CF_PROMPT =
+  'Epic cinematic dark fantasy digital painting of a League of Legends champion, dramatic lighting, Summoner\'s Rift scenery, key art quality';
 
 /** Base de los splash arts oficiales de Riot Data Dragon. */
 const DDRAGON_SPLASH_BASE = 'https://ddragon.leagueoflegends.com/cdn/img/champion/splash';
@@ -79,6 +88,8 @@ export interface RoastImageResult {
 
 /** Lee la configuración de Cloudflare Workers AI; null si falta cuenta o token. */
 export function readCloudflareImageConfig(): CloudflareImageConfig | null {
+  // `.trim()` en las tres variables: evita espacios ocultos/newlines copiados
+  // en Render que rompen la URL y el header Authorization (causa típica de 400/401).
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
   const apiToken = process.env.CLOUDFLARE_API_TOKEN?.trim();
   if (!accountId || !apiToken) return null;
@@ -87,6 +98,23 @@ export function readCloudflareImageConfig(): CloudflareImageConfig | null {
     apiToken,
     model: process.env.CLOUDFLARE_IMAGE_MODEL?.trim() || DEFAULT_CF_IMAGE_MODEL,
   };
+}
+
+/**
+ * Sanitiza el prompt para Workers AI: colapsa saltos de línea/espacios múltiples,
+ * elimina caracteres no ASCII y puntuación tipográfica (em dashes, comillas
+ * curvas…) que confunden al modelo, y lo recorta a `CF_PROMPT_MAX_LEN` (500)
+ * caracteres limpios en inglés descriptivo. Nunca devuelve vacío: si el
+ * resultado queda vacío, se usa el prompt de respaldo.
+ */
+export function sanitizeImagePrompt(rawPrompt: string): string {
+  const cleaned = rawPrompt
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[^A-Za-z0-9 ,.'":;!?()\-\/]/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  if (!cleaned) return FALLBACK_CF_PROMPT;
+  return cleaned.slice(0, CF_PROMPT_MAX_LEN).trimEnd();
 }
 
 /** Clave de caché determinista: `roast:{campeon}:{trigger}` (minúsculas). */
@@ -131,47 +159,77 @@ export function buildRoastImagePrompt(
   );
 }
 
+/** Extrae la imagen de una respuesta exitosa de Workers AI (binaria o JSON base64). */
+async function parseWorkersAiImage(response: Response): Promise<Buffer | null> {
+  const contentType = response.headers.get('content-type') ?? '';
+  if (contentType.startsWith('image/')) {
+    return Buffer.from(await response.arrayBuffer());
+  }
+  const data = (await response.json().catch(() => null)) as
+    | { result?: { image?: string }; errors?: unknown }
+    | null;
+  const base64 = data?.result?.image;
+  if (typeof base64 === 'string' && base64.length > 0) {
+    return Buffer.from(base64, 'base64');
+  }
+  console.warn('[roast] cloudflare workers ai respondió sin imagen utilizable');
+  return null;
+}
+
 /**
- * Genera la ilustración con Cloudflare Workers AI. Acepta respuesta binaria
- * (`content-type: image/*`) y JSON (`{ result: { image: "<base64>" } }`).
- * Devuelve el Buffer o null (404/402/429/límite diario, respuesta sin imagen o
- * error de red): nunca lanza.
+ * Genera la ilustración con Cloudflare Workers AI. Envía el body minimalista
+ * `{ prompt, steps: 4 }` compatible con Flux Schnell (sin `num_steps` ni campos
+ * no soportados); si devuelve 400, reintenta una única vez con solo
+ * `{ prompt }`. Antes del fallback loguea el detalle exacto del error
+ * (`[banner] cloudflare error {status}: {body}` con los primeros 400 chars).
+ * Acepta respuesta binaria (`content-type: image/*`) y JSON
+ * (`{ result: { image: "<base64>" } }`). Devuelve el Buffer o null
+ * (400/404/402/429/límite diario, respuesta sin imagen o error de red): nunca
+ * lanza.
  */
 export async function generateWithCloudflare(
   config: CloudflareImageConfig,
   prompt: string,
 ): Promise<Buffer | null> {
   const url = `https://api.cloudflare.com/client/v4/accounts/${config.accountId}/ai/run/${config.model}`;
+  const finalPrompt = sanitizeImagePrompt(prompt);
+  const headers = {
+    Authorization: `Bearer ${config.apiToken}`,
+    'Content-Type': 'application/json',
+  };
   try {
     const response = await fetch(url, {
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${config.apiToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ prompt, num_steps: 4 }),
+      headers,
+      body: JSON.stringify({ prompt: finalPrompt, steps: 4 }),
       signal: AbortSignal.timeout(CF_TIMEOUT_MS),
     });
     if (!response.ok) {
-      // 402/429 suelen ser límite de uso/créditos agotados: fallback directo.
-      console.warn(`[roast] cloudflare workers ai rechazó la generación: HTTP ${response.status}`);
+      // Log del detalle exacto antes del fallback (402/429 = créditos/cuota agotada).
+      const errBody = await response.text().catch(() => '');
+      console.warn(`[banner] cloudflare error ${response.status}: ${errBody.slice(0, 400)}`);
+      // 400 con `steps: 4`: el modelo puede rechazar ese campo → un único reintento
+      // con el body mínimo `{ prompt }` (Flux Schnell acepta prompt suelto).
+      if (response.status === 400) {
+        const retryResponse = await fetch(url, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ prompt: finalPrompt }),
+          signal: AbortSignal.timeout(CF_TIMEOUT_MS),
+        });
+        if (retryResponse.ok) {
+          const retryBuffer = await parseWorkersAiImage(retryResponse);
+          if (retryBuffer) return retryBuffer;
+        } else {
+          const retryBody = await retryResponse.text().catch(() => '');
+          console.warn(
+            `[banner] cloudflare error ${retryResponse.status}: ${retryBody.slice(0, 400)}`,
+          );
+        }
+      }
       return null;
     }
-
-    const contentType = response.headers.get('content-type') ?? '';
-    if (contentType.startsWith('image/')) {
-      return Buffer.from(await response.arrayBuffer());
-    }
-
-    const data = (await response.json().catch(() => null)) as
-      | { result?: { image?: string }; errors?: unknown }
-      | null;
-    const base64 = data?.result?.image;
-    if (typeof base64 === 'string' && base64.length > 0) {
-      return Buffer.from(base64, 'base64');
-    }
-    console.warn('[roast] cloudflare workers ai respondió sin imagen utilizable');
-    return null;
+    return await parseWorkersAiImage(response);
   } catch (error) {
     console.warn(
       `[roast] fallo de red/timeout con Cloudflare Workers AI: ${
