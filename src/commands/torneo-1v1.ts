@@ -1,4 +1,5 @@
 import {
+  AttachmentBuilder,
   ChannelType,
   EmbedBuilder,
   MessageFlags,
@@ -15,6 +16,7 @@ import {
   createGuildScheduledEvent,
   deleteGuildScheduledEvent,
 } from '../services/discordEventService.js';
+import { buildEventBannerPrompt, generateEventBanner } from '../services/geminiService.js';
 import { truncate } from '../utils/format.js';
 import { logger } from '../utils/logger.js';
 import { formatBogotaDateTime, parseBogotaDateTime } from '../utils/time.js';
@@ -178,6 +180,14 @@ async function handleCrear(
     }
   }
 
+  // Banner IA del anuncio (best effort: sin GEMINI_API_KEY, o ante errores de
+  // cuota/billing 403/429 o timeout >12 s, se loguea WARN y el torneo se
+  // anuncia igual, sin imagen).
+  const banner = await generateEventBanner(
+    context.config,
+    buildEventBannerPrompt(name, 'Torneo 1v1 ARAM, cuadro single elimination'),
+  );
+
   const embed = new EmbedBuilder()
     .setColor(COLORS.purple)
     .setTitle(`🏆 Nuevo torneo 1v1 ARAM: ${name} (#${id})`)
@@ -200,7 +210,18 @@ async function handleCrear(
 
   const channel = await context.client.channels.fetch(hubChannelId).catch(() => null);
   if (channel && channel.isSendable()) {
-    await channel.send({ embeds: [embed] });
+    const files: AttachmentBuilder[] = [];
+    if (banner) {
+      // Banner adjunto referenciado desde el embed (`attachment://banner.png`).
+      files.push(
+        new AttachmentBuilder(Buffer.from(banner.base64, 'base64'), { name: 'banner.png' }),
+      );
+      embed.setImage('attachment://banner.png');
+    }
+    await channel.send({
+      embeds: [embed],
+      ...(files.length > 0 ? { files } : {}),
+    });
   } else {
     logger.warn('No se pudo anunciar el torneo en el hub de eventos', { channelId: hubChannelId });
   }
@@ -212,6 +233,7 @@ async function handleCrear(
         ? `🕘 Inicio previsto: **${formatBogotaDateTime(startsMs)}** (hora Colombia).`
         : null,
       eventUrl ? `📅 Evento nativo de Discord: ${eventUrl}` : null,
+      banner ? '🎨 Banner del torneo generado con IA.' : null,
     ]
       .filter((line): line is string => line !== null)
       .join('\n'),

@@ -60,6 +60,9 @@ const envSchema = z.object({
     .regex(/^[a-z]{2,3}_[A-Z]{2}$/, 'usa un locale como es_ES o en_US')
     .default('es_ES'),
   OPGG_MCP_URL: z.string().trim().url('debe ser una URL válida').default('https://mcp-api.op.gg/mcp'),
+  GEMINI_API_KEY: z.string().trim().min(1).optional(),
+  GEMINI_TEXT_MODEL: z.string().trim().min(1).default('gemini-2.5-flash'),
+  GEMINI_IMAGE_MODEL: z.string().trim().min(1).default('gemini-2.5-flash-image'),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
 });
 
@@ -92,6 +95,12 @@ export interface AppConfig {
   riotMaxRetries: number;
   lolLocale: string;
   opggMcpUrl: string;
+  /** API key de Google AI Studio; null = IA desactivada silenciosamente. */
+  geminiApiKey: string | null;
+  /** Modelo de texto para copy corto de anuncios (GEMINI_TEXT_MODEL). */
+  geminiTextModel: string;
+  /** Modelo de imagen para banners de eventos (GEMINI_IMAGE_MODEL). */
+  geminiImageModel: string;
   logLevel: LogLevel;
 }
 
@@ -108,6 +117,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     'WEEKLY_REPORT_CHANNEL_ID',
     'VOICE_CREATOR_CHANNEL_ID',
     'CHAT_CHANNEL_ID',
+    'GEMINI_API_KEY',
+    'GEMINI_TEXT_MODEL',
+    'GEMINI_IMAGE_MODEL',
   ] as const) {
     const value = normalized[key];
     if (value !== undefined && value.trim().length === 0) {
@@ -147,6 +159,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     riotMaxRetries: value.RIOT_MAX_RETRIES,
     lolLocale: value.LOL_LOCALE,
     opggMcpUrl: value.OPGG_MCP_URL,
+    geminiApiKey: value.GEMINI_API_KEY ?? null,
+    geminiTextModel: value.GEMINI_TEXT_MODEL,
+    geminiImageModel: value.GEMINI_IMAGE_MODEL,
     logLevel: value.LOG_LEVEL,
   };
 }

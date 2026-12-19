@@ -1,5 +1,6 @@
 import {
   ActionRowBuilder,
+  AttachmentBuilder,
   ButtonBuilder,
   ButtonStyle,
   ChannelType,
@@ -18,6 +19,11 @@ import {
   createGuildScheduledEvent,
   scheduledEventUrl,
 } from '../services/discordEventService.js';
+import {
+  buildEventBannerPrompt,
+  generateEventBanner,
+  generateEventCopy,
+} from '../services/geminiService.js';
 import { logger } from '../utils/logger.js';
 import { formatBogotaDateTime, parseBogotaDateTime } from '../utils/time.js';
 import { escapeMarkdown } from '../utils/text.js';
@@ -26,6 +32,12 @@ import { escapeMarkdown } from '../utils/text.js';
  * `/clash-aviso`: aviso de Clash en el hub de eventos (canal fijo) con botones
  * **Voy** / **Suplente** / **Paso**. Los recordatorios (24 h y 1 h antes, hora
  * America/Bogota) los envía el worker scheduler (job `clash`).
+ *
+ * Con Google AI Studio configurado (`GEMINI_API_KEY`) además genera una
+ * descripción corta y épica cuando `descripcion` viene vacía y un banner
+ * horizontal oscura/neón adjunto como `banner.png`. Todo es best effort: ante
+ * cuota/billing (403/429) o timeout (>12 s) se loguea WARN y el aviso se
+ * publica igual, sin imagen ni copy de IA.
  */
 export const data = new SlashCommandBuilder()
   .setName('clash-aviso')
@@ -108,9 +120,25 @@ export async function execute(
     return;
   }
 
+  // IA (Google AI Studio, opcional): descripción épica si `descripcion` viene
+  // vacía y banner para el aviso del clash. Best effort y en paralelo: ante
+  // cualquier fallo (sin API key, cuota 403/429, timeout >12 s) se loguea WARN
+  // y el aviso se publica igual, sin IA.
+  const [aiCopy, banner] = await Promise.all([
+    description === null
+      ? generateEventCopy(context.config, {
+          title,
+          kindLabel: 'Clash del servidor LIGOLEYEN',
+          startsAtLabel: formatBogotaDateTime(startsMs),
+        })
+      : Promise.resolve(null),
+    generateEventBanner(context.config, buildEventBannerPrompt(title, description)),
+  ]);
+  const finalDescription = description ?? aiCopy;
+
   const eventId = await context.database.createClashEvent({
     title,
-    description,
+    description: finalDescription,
     channelId: hubChannelId,
     startsAt: new Date(startsMs).toISOString(),
     createdBy: interaction.user.id,
@@ -124,7 +152,7 @@ export async function execute(
   const eventResult = await createGuildScheduledEvent(guild, {
     name: title,
     startsAtMs: startsMs,
-    description,
+    description: finalDescription,
     voiceChannelId: voiceChannel?.id ?? null,
     location: `LoL Friends · hub <#${hubChannelId}>`,
   });
@@ -132,11 +160,11 @@ export async function execute(
     await context.database.setClashEventDiscordEventId(eventId, eventResult.eventId);
   }
 
-  const embed = buildClashEmbed(
+  const clashEmbed = buildClashEmbed(
     {
       id: eventId,
       title,
-      description,
+      description: finalDescription,
       channelId: hubChannelId,
       messageId: null,
       startsAt: new Date(startsMs).toISOString(),
@@ -151,7 +179,19 @@ export async function execute(
     eventResult?.url ?? null,
   );
 
-  const message = await channel.send({ embeds: [embed], components: buildClashButtons(eventId) });
+  const files: AttachmentBuilder[] = [];
+  if (banner) {
+    // Banner adjunto referenciado desde el embed (`attachment://banner.png`).
+    files.push(
+      new AttachmentBuilder(Buffer.from(banner.base64, 'base64'), { name: 'banner.png' }),
+    );
+    clashEmbed.setImage('attachment://banner.png');
+  }
+  const message = await channel.send({
+    embeds: [clashEmbed],
+    components: buildClashButtons(eventId),
+    ...(files.length > 0 ? { files } : {}),
+  });
   await context.database.setClashEventMessageId(eventId, message.id);
 
   await interaction.editReply({
@@ -160,6 +200,8 @@ export async function execute(
       eventResult
         ? `📅 Evento nativo de Discord: ${eventResult.url}`
         : null,
+      aiCopy ? '✍️ Descripción épica generada con IA (Google AI Studio).' : null,
+      banner ? '🎨 Banner del clash generado con IA.' : null,
     ]
       .filter(Boolean)
       .join('\n'),

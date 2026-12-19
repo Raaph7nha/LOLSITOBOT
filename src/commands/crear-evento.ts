@@ -1,4 +1,5 @@
 import {
+  AttachmentBuilder,
   ChannelType,
   MessageFlags,
   PermissionFlagsBits,
@@ -11,6 +12,11 @@ import {
   buildCustomEventComponents,
   buildCustomEventEmbed,
 } from '../services/customEventService.js';
+import {
+  buildEventBannerPrompt,
+  generateEventBanner,
+  generateEventCopy,
+} from '../services/geminiService.js';
 import type { BotContext, SlashCommand } from '../types/bot.js';
 import type { CustomEvent } from '../types/app.js';
 import { formatBogotaDateTime, parseBogotaDateTime } from '../utils/time.js';
@@ -29,6 +35,12 @@ const TIME_PATTERN = /^(\d{1,2}):(\d{2})$/;
  * nativo de Discord (`External`, 2 h, ubicación «Discord LIGOLEYEN») y publica
  * en el canal elegido el anuncio con botones ✅ Voy / 🤔 Tal vez / ❌ Paso. El
  * scheduler avisa 1 hora antes y al iniciar.
+ *
+ * Con Google AI Studio configurado (`GEMINI_API_KEY`) además genera una
+ * descripción corta y épica cuando `descripcion` viene vacía y un banner
+ * horizontal oscura/neón adjunto como `banner.png`. Todo es best effort: sin
+ * API key, o ante errores de cuota/billing (403/429) o timeout (>12 s), se
+ * loguea WARN y el evento se publica igual, sin imagen ni copy de IA.
  */
 export const data = new SlashCommandBuilder()
   .setName('crear-evento')
@@ -128,12 +140,29 @@ export async function execute(
     return;
   }
 
+  // IA (Google AI Studio, opcional): descripción épica si el admin dejó
+  // `descripcion` vacía y banner horizontal con estética oscura/neón de
+  // LIGOLEYEN. Ambas son best effort y corren en paralelo: sin
+  // GEMINI_API_KEY, o ante errores de cuota/billing (403/429) o timeout
+  // (>12 s), se loguea WARN y el evento se publica igual, sin IA.
+  const [aiCopy, banner] = await Promise.all([
+    description === null
+      ? generateEventCopy(context.config, {
+          title,
+          kindLabel: 'evento personalizado del servidor LIGOLEYEN',
+          startsAtLabel: formatBogotaDateTime(startsMs),
+        })
+      : Promise.resolve(null),
+    generateEventBanner(context.config, buildEventBannerPrompt(title, description)),
+  ]);
+  const finalDescription = description ?? aiCopy;
+
   // 1) Registro en Neon (custom_events).
   const eventId = await context.database.createCustomEvent({
     guildId: guild.id,
     channelId,
     title,
-    description,
+    description: finalDescription,
     startsAt: new Date(startsMs).toISOString(),
     createdBy: interaction.user.id,
   });
@@ -145,7 +174,7 @@ export async function execute(
     name: title,
     startsAtMs: startsMs,
     durationMinutes: DEFAULT_EVENT_DURATION_MINUTES,
-    description,
+    description: finalDescription,
     location: 'Discord LIGOLEYEN',
   });
   if (eventResult) {
@@ -160,7 +189,7 @@ export async function execute(
     messageId: null,
     discordEventId: eventResult?.eventId ?? null,
     title,
-    description,
+    description: finalDescription,
     startsAt: new Date(startsMs).toISOString(),
     createdBy: interaction.user.id,
     goingIds: [],
@@ -170,9 +199,19 @@ export async function execute(
     status: 'scheduled',
     createdAt: new Date().toISOString(),
   };
+  const announcementEmbed = buildCustomEventEmbed(event, eventResult?.url ?? null);
+  const files: AttachmentBuilder[] = [];
+  if (banner) {
+    // Banner adjunto referenciado desde el embed (`attachment://banner.png`).
+    files.push(
+      new AttachmentBuilder(Buffer.from(banner.base64, 'base64'), { name: 'banner.png' }),
+    );
+    announcementEmbed.setImage('attachment://banner.png');
+  }
   const message = await channel.send({
-    embeds: [buildCustomEventEmbed(event, eventResult?.url ?? null)],
+    embeds: [announcementEmbed],
     components: buildCustomEventComponents(eventId, false),
+    ...(files.length > 0 ? { files } : {}),
   });
   await context.database.setCustomEventMessageId(eventId, message.id);
 
@@ -183,6 +222,8 @@ export async function execute(
     startsAtMs: startsMs,
     creatorId: interaction.user.id,
     discordEventId: eventResult?.eventId ?? null,
+    aiCopy: aiCopy !== null,
+    aiBanner: banner !== null,
   });
 
   await interaction.editReply({
@@ -190,6 +231,8 @@ export async function execute(
       `✅ Evento **${title}** creado en <#${channelId}>. Inicio: **${formatBogotaDateTime(startsMs)}** (hora Colombia).`,
       '⏰ Avisos automáticos 1 hora antes y al iniciar.',
       eventResult ? `📅 Evento nativo de Discord: ${eventResult.url}` : null,
+      aiCopy ? '✍️ Descripción épica generada con IA (Google AI Studio).' : null,
+      banner ? '🎨 Banner del evento generado con IA.' : null,
     ]
       .filter((line): line is string => line !== null)
       .join('\n'),
