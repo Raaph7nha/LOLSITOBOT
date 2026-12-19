@@ -75,6 +75,12 @@ export interface RoastImageRequest {
   win: boolean;
   /** Contexto extra del prompt (KDA, racha, etc.). */
   contextHint?: string | null;
+  /**
+   * `imagePrompt` en inglés generado por Gemini (`generateRoastContent`): si
+   * viene, es el prompt enviado a Cloudflare Workers AI (tiene prioridad sobre
+   * el prompt local `buildRoastImagePrompt`); null/undefined = prompt local.
+   */
+  imagePrompt?: string | null;
   ddragon: DdragonService;
   /** Caché `event_banners` (lo implementa `BotDatabase`); null = sin caché. */
   cache: EventBannerCacheStore | null;
@@ -288,10 +294,18 @@ export async function getRoastImage(request: RoastImageRequest): Promise<RoastIm
   // 2) Cloudflare Workers AI → Cloudinary (`ligoleyen/roasts`) → caché Neon.
   const cfConfig = readCloudflareImageConfig();
   if (cfConfig) {
+    // Prioridad: `imagePrompt` enriquecido por Gemini (apariencia real del
+    // campeón, arma icónica, región de Runaterra y ambientación por trigger);
+    // sin él se usa el prompt local clásico.
+    const imagePrompt =
+      request.imagePrompt?.trim() ||
+      buildRoastImagePrompt(request.championName, request.win, request.contextHint);
+    // Diagnóstico visible en Render: cómo se describe a cada campeón.
+    console.info(`[roast] imagePrompt: ${imagePrompt.slice(0, 500)}`);
     console.info(`[banner] generating with Cloudflare Workers AI (${cfConfig.model})`);
     const buffer = await generateWithCloudflare(
       cfConfig,
-      buildRoastImagePrompt(request.championName, request.win, request.contextHint),
+      imagePrompt,
     );
     if (buffer) {
       const uploaded = await uploadEventBanner(

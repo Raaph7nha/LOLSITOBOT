@@ -5,7 +5,7 @@ import {
   type ChatInputCommandInteraction,
 } from 'discord.js';
 import { CHAT_LIGOLEYEN_CHANNEL_ID, COLORS } from '../config/constants.js';
-import { generateRoastText } from '../services/geminiService.js';
+import { generateRoastContent } from '../services/geminiService.js';
 import {
   buildFallbackRoastText,
   buildGeneralRoastContext,
@@ -160,19 +160,22 @@ export async function execute(
         championName,
       }) ?? buildGeneralRoastContext(user.discordId, latest.performance, championName);
 
-    // 4) Texto con el mismo generador (GEMINI_TEXT_MODEL + fallback local).
-    const geminiText = await generateRoastText(context.config, {
+    // 4) Texto + imagePrompt con el mismo generador estructurado
+    //    (GEMINI_TEXT_MODEL, UNA llamada `{ roast, imagePrompt }`, con fallback
+    //    local para el texto si Gemini no está disponible o falla).
+    const geminiContent = await generateRoastContent(context.config, {
       discordId: user.discordId,
       championName,
       triggerType: trigger.triggerType,
       facts: trigger.promptFacts,
     });
-    const text = geminiText ?? buildFallbackRoastText(trigger, latest.performance);
+    const text = geminiContent?.roast ?? buildFallbackRoastText(trigger, latest.performance);
 
-    // 5) Imagen con el mismo pipeline (caché → Cloudflare Workers AI →
-    //    Cloudinary → Data Dragon) y publicación en #chat-ligoleyen.
-    //    `sendRoastMessage` NO registra en `ai_roast_logs` (pruebas seguidas).
-    const sent = await sendRoastMessage(context, trigger, text);
+    // 5) Imagen con el mismo pipeline (caché → Cloudflare Workers AI con el
+    //    `imagePrompt` de Gemini → Cloudinary → Data Dragon) y publicación en
+    //    #chat-ligoleyen. `sendRoastMessage` NO registra en `ai_roast_logs`
+    //    (pruebas seguidas).
+    const sent = await sendRoastMessage(context, trigger, text, geminiContent?.imagePrompt ?? null);
     if (!sent) {
       await interaction.editReply({
         content:
@@ -209,7 +212,7 @@ export async function execute(
         },
         {
           name: '✍️ Texto generado por',
-          value: geminiText
+          value: geminiContent?.roast
             ? `Gemini \`${context.config.geminiTextModel}\``
             : 'Fallback local (Gemini no disponible)',
           inline: false,
@@ -225,7 +228,7 @@ export async function execute(
       discordId: user.discordId,
       triggerType: trigger.triggerType,
       imageSource: sent.source,
-      usedGemini: geminiText !== null,
+      usedGemini: geminiContent !== null && geminiContent.roast !== null,
     });
   } catch (error) {
     logger.error('[roast] falló /comentario', { error });

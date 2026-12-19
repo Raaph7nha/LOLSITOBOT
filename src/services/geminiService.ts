@@ -353,17 +353,33 @@ export interface RoastTextRequest {
   facts: string;
 }
 
+/** Resultado estructurado de la llamada única de roast: texto + prompt de imagen. */
+export interface RoastContent {
+  /** Comentario sarcástico en español (< 240 chars); null si Gemini no pudo generarlo. */
+  roast: string | null;
+  /**
+   * Descripción visual en inglés (250–420 chars) para
+   * `@cf/black-forest-labs/flux-1-schnell`; incluye el respaldo fiel al
+   * campeón si el JSON de Gemini falla al parsearse.
+   */
+  imagePrompt: string | null;
+}
+
 /**
- * Prompt del roast: humor sarcástico / bully AMISTOSO entre amigos de League
- * of Legends. Prohibido explícitamente insultar de verdad o usar groserías
- * pesadas; máximo 2 frases y menos de 240 caracteres.
+ * Prompt del roast estructurado: UNA sola llamada a `GEMINI_TEXT_MODEL`
+ * (default `gemini-3.5-flash-lite`) que devuelve un JSON con `roast`
+ * (español, < 240 chars, humor sarcástico/bully amistoso con mención
+ * `<@discordId>`, estadísticas reales y guiños al kit/lore del campeón) e
+ * `imagePrompt` (inglés, 250–420 chars, apariencia física/vestimenta/arma
+ * icónica/región de Runaterra del campeón real, ambientado según el trigger).
  */
-export function buildRoastPrompt(request: RoastTextRequest): string {
+export function buildRoastStructuredPrompt(request: RoastTextRequest): string {
   return [
     'Eres el humorista sarcástico del servidor de Discord de League of Legends "LIGOLEYEN".',
-    'Escribe 1-2 frases CORTAS en español con humor sarcástico y bully amistoso para burlarte cariñosamente de un amigo gamer.',
+    'Responde UN solo objeto JSON valido (sin markdown y sin texto fuera del JSON) con exactamente dos campos de texto: "roast" e "imagePrompt".',
     `Jugador: <@${request.discordId}>. Campeon: ${request.championName}. Situacion real detectada (${request.triggerType}): ${truncate(request.facts.trim(), 300)}.`,
-    'Reglas: menciona al jugador con su mención <@...> y a su campeon; puedes mencionar su KDA, muertes o racha si aparecen en los datos; PROHIBIDO groserias pesadas, insultos reales, apodos crueles o toxicidad real (es humor entre amigos que se quieren); maximo 2 frases y menos de 240 caracteres en total; responde SOLO con el comentario, sin comillas, sin markdown, sin emojis al inicio y sin mencionar que fue generado por IA.',
+    'Campo "roast" (espanol): 1-2 frases CORTAS (maximo 239 caracteres) con humor sarcástico y bully amistoso para burlarte cariniosamente de un amigo gamer; empieza mencionando al jugador con su mención <@...>; di su campeon REAL de League of Legends y usa sus estadisticas reales (KDA, racha, muertes, dano o modo) cuando aparezcan en los datos; inclui un guino al kit o al lore del campeon (por ejemplo: trampas y headshots de Caitlyn, lanzas de Kalista, rayos de Volibear, escudo de Braum, niebla de Fiddlesticks); PROHIBIDO groserias pesadas, insultos reales, apodos crueles o toxicidad real (es humor entre amigos que se quieren); sin markdown, sin emojis al inicio y sin mencionar que fue generado por IA.',
+    'Campo "imagePrompt" (ingles, 250-420 caracteres): descripcion visual precisa para el generador @cf/black-forest-labs/flux-1-schnell; describe la apariencia fisica REAL del campeon de League of Legends (piel, cabello, vestimenta, armadura), su arma o herramienta iconica y su region de Runaterra; ambienta la escena segun la situacion detectada: carry_mvp = pose heroica, epica y triunfante con efectos de poder y estilo splash art de fantasia; lose_streak o rough_game = tono comico-dramatico con el campeon derrotado y exhausto, rodeado de humo, escombros o resplandor rojo de derrota, expresivo y humoristico; solo_grind = el campeon solitario en Summoner\'s Rift o en una taberna de Runaterra mirando el horizonte esperando companeros; late_night = iluminacion nocturna de madrugada con luna y ambiente cansado en la Grieta; cualquier otro caso = usa la situacion de los datos con el mismo estilo cinemático; cierra el campo SIEMPRE con: absolutely no text, no letters, no words, no numbers, no logos, no watermarks and no UI elements; pure artwork only.',
   ].join(' ');
 }
 
@@ -380,20 +396,76 @@ function sanitizeRoastText(text: string, discordId: string): string | null {
   return truncate(clean, MAX_ROAST_LENGTH);
 }
 
+/** Payload JSON esperado de la respuesta estructurada del roast. */
+interface RoastJsonPayload {
+  roast?: unknown;
+  imagePrompt?: unknown;
+}
+
 /**
- * Redacta el comentario sarcástico con `GEMINI_TEXT_MODEL` (default
- * `gemini-3.5-flash-lite`). Si el modelo configurado devuelve 404, intenta UNA
- * vez con `gemini-3-flash-preview`; ante cualquier otro fallo loguea WARN y
- * devuelve null (el roastService usa su fallback local aleatorio). Nunca usa
- * endpoints de imagen de Gemini. Nunca lanza.
+ * Extrae el objeto JSON de la respuesta de Gemini tolerando cercas de código
+ * (```json … ```) y texto residuo alrededor: busca la primera `{` hasta la
+ * última `}` e intenta parsear; null si no hay JSON utilizable.
  */
-export async function generateRoastText(
+function parseRoastJsonPayload(raw: string): RoastJsonPayload | null {
+  const cleaned = raw.replace(/```[a-zA-Z]*/g, '').trim();
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  if (start === -1 || end <= start) return null;
+  try {
+    return JSON.parse(cleaned.slice(start, end + 1)) as RoastJsonPayload;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `imagePrompt` de respaldo cuando el JSON de Gemini falla al parsearse (o el
+ * campo viene vacío/corto): exige explícitamente el diseño de personaje real
+ * del campeón de League of Legends en estilo splash art de Runaterra.
+ */
+export function buildFallbackImagePrompt(championName: string): string {
+  return (
+    `League of Legends champion ${championName}, authentic Runeterra character design, fantasy splash art style, ` +
+    'accurate physical appearance, clothing and iconic weapon, Summoner\'s Rift scenery, cinematic dramatic lighting, ' +
+    'epic high-detail digital painting, League of Legends key-art vibe. ' +
+    'Absolutely no text, no letters, no words, no numbers, no logos, no watermarks and no UI elements; pure artwork only.'
+  );
+}
+
+/**
+ * Resuelve el `imagePrompt` final: si el campo de Gemini llega con contenido
+ * razonable (>= 60 caracteres) se usa (recortado a 420); si falta, viene vacío
+ * o el JSON falló, se devuelve el respaldo fiel al campeón.
+ */
+function resolveRoastImagePrompt(rawImagePrompt: unknown, championName: string): string {
+  const cleaned =
+    typeof rawImagePrompt === 'string' ? rawImagePrompt.replace(/\s+/g, ' ').trim() : '';
+  if (cleaned.length >= 60) return cleaned.slice(0, 420);
+  return buildFallbackImagePrompt(championName);
+}
+
+/**
+ * Genera en UNA sola llamada el comentario sarcástico (`roast`) y el prompt de
+ * imagen (`imagePrompt`) con `GEMINI_TEXT_MODEL` (default
+ * `gemini-3.5-flash-lite`), pidiendo respuesta JSON estructurada
+ * (`responseMimeType` + `responseSchema`; si el modelo la rechaza con 400 se
+ * reintenta solo con `responseMimeType`). Si el JSON falla al parsearse, el
+ * texto limpio se usa como `roast` y el `imagePrompt` pasa al respaldo que
+ * incluye explícitamente `"League of Legends champion ${championName},
+ * authentic Runeterra character design, fantasy splash art style"`. Si el
+ * modelo configurado devuelve 404, intenta UNA vez con `gemini-3-flash-preview`;
+ * ante cualquier otro fallo loguea WARN y devuelve null (el roastService usa su
+ * fallback local aleatorio). Nunca usa endpoints de imagen de Gemini. Nunca
+ * lanza.
+ */
+export async function generateRoastContent(
   config: AppConfig,
   request: RoastTextRequest,
-): Promise<string | null> {
+): Promise<RoastContent | null> {
   if (!isGeminiEnabled(config)) return null;
 
-  const prompt = buildRoastPrompt(request);
+  const prompt = buildRoastStructuredPrompt(request);
   const models =
     config.geminiTextModel === GEMINI_ROAST_FALLBACK_MODEL
       ? [config.geminiTextModel]
@@ -402,17 +474,56 @@ export async function generateRoastText(
   for (let index = 0; index < models.length; index += 1) {
     const model = models[index] as string;
     try {
-      const data = await callGenerateContent(config, model, {
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 1.0 },
-      });
-      const text = sanitizeRoastText(extractText(data), request.discordId);
-      if (text) return text;
-      logger.warn('Google AI Studio devolvió texto vacío para el roast', {
-        model,
-        blockReason: data.promptFeedback?.blockReason ?? null,
-      });
-      return null;
+      let data: GeminiGenerateContentResponse;
+      try {
+        data = await callGenerateContent(config, model, {
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.9,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: 'object',
+              properties: {
+                roast: { type: 'string' },
+                imagePrompt: { type: 'string' },
+              },
+              required: ['roast', 'imagePrompt'],
+            },
+          },
+        });
+      } catch (error) {
+        // Despliegues que rechazan `responseSchema` (400): reintenta una vez
+        // con JSON forzado solo por `responseMimeType` (el prompt ya exige el
+        // objeto JSON con los dos campos).
+        if (error instanceof GeminiApiError && error.status === 400) {
+          data = await callGenerateContent(config, model, {
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            generationConfig: { temperature: 0.9, responseMimeType: 'application/json' },
+          });
+        } else {
+          throw error;
+        }
+      }
+
+      const raw = extractText(data);
+      if (!raw) {
+        logger.warn('Google AI Studio devolvió texto vacío para el roast', {
+          model,
+          blockReason: data.promptFeedback?.blockReason ?? null,
+        });
+        return null;
+      }
+
+      const parsed = parseRoastJsonPayload(raw);
+      // JSON válido: cada campo va a su sitio. JSON roto (parsed === null): el
+      // texto limpio se intenta como `roast` y `imagePrompt` usa el respaldo.
+      const roast = sanitizeRoastText(
+        typeof parsed?.roast === 'string' ? parsed.roast : parsed ? '' : raw,
+        request.discordId,
+      );
+      const imagePrompt = resolveRoastImagePrompt(parsed?.imagePrompt, request.championName);
+      if (!roast) return { roast: null, imagePrompt };
+      return { roast, imagePrompt };
     } catch (error) {
       const isNotFound = error instanceof GeminiApiError && error.status === 404;
       if (isNotFound && index < models.length - 1) {
@@ -427,4 +538,17 @@ export async function generateRoastText(
     }
   }
   return null;
+}
+
+/**
+ * Wrapper retrocompatible: devuelve solo el comentario sarcástico
+ * (`RoastContent.roast`) de la llamada estructurada `roast` + `imagePrompt`
+ * de `generateRoastContent`.
+ */
+export async function generateRoastText(
+  config: AppConfig,
+  request: RoastTextRequest,
+): Promise<string | null> {
+  const content = await generateRoastContent(config, request);
+  return content?.roast ?? null;
 }

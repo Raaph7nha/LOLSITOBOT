@@ -21,7 +21,7 @@ import { logger } from '../utils/logger.js';
 import { computeStreak } from '../utils/streak.js';
 import { bogotaParts, formatBogotaDateTime } from '../utils/time.js';
 import { pickRandom } from '../utils/text.js';
-import { generateRoastText } from './geminiService.js';
+import { generateRoastContent } from './geminiService.js';
 import { getRoastImage } from './roastImageService.js';
 
 /**
@@ -355,17 +355,20 @@ export async function sendRoastMessage(
   context: BotContext,
   trigger: RoastContext,
   text: string,
+  imagePrompt?: string | null,
 ): Promise<{ message: Message; imageUrl: string; source: 'cache' | 'cloudflare' | 'datadragon' } | null> {
   const channel = await fetchRoastChannel(context);
   if (!channel) return null;
 
-  // Imagen temática del campeón: caché → Cloudflare Workers AI → Data Dragon.
+  // Imagen temática del campeón: caché → Cloudflare Workers AI (con el
+  // `imagePrompt` enriquecido por Gemini si existe) → Data Dragon.
   const image = await getRoastImage({
     championName: trigger.championName,
     championId: trigger.championId,
     triggerType: trigger.triggerType,
     win: trigger.win,
     contextHint: trigger.promptFacts,
+    imagePrompt: imagePrompt ?? null,
     ddragon: context.ddragon,
     cache: context.database,
   });
@@ -409,8 +412,9 @@ export async function publishRoast(
   context: BotContext,
   trigger: RoastContext,
   text: string,
+  imagePrompt?: string | null,
 ): Promise<boolean> {
-  const sent = await sendRoastMessage(context, trigger, text);
+  const sent = await sendRoastMessage(context, trigger, text, imagePrompt ?? null);
   if (!sent) return false;
 
   try {
@@ -493,15 +497,18 @@ export async function maybeRoastPendingMatch(
   });
   if (!trigger) return;
 
-  // 4) Texto: GEMINI_TEXT_MODEL (default gemini-3.5-flash-lite) o fallback local.
-  const geminiText = await generateRoastText(context.config, {
+  // 4) Texto + imagePrompt en UNA sola llamada estructurada a GEMINI_TEXT_MODEL
+  //    (default gemini-3.5-flash-lite): `{ roast, imagePrompt }`. El texto usa
+  //    el fallback local aleatorio si Gemini no está disponible o falla.
+  const geminiContent = await generateRoastContent(context.config, {
     discordId,
     championName,
     triggerType: trigger.triggerType,
     facts: trigger.promptFacts,
   });
-  const text = geminiText ?? buildFallbackRoastText(trigger, item.payload);
+  const text = geminiContent?.roast ?? buildFallbackRoastText(trigger, item.payload);
 
-  // 5) Imagen del campeón + Embed en #chat-ligoleyen + registro del cooldown.
-  await publishRoast(context, trigger, text);
+  // 5) Imagen del campeón (el `imagePrompt` de Gemini se pasa al generador de
+  //    Cloudflare Workers AI) + Embed en #chat-ligoleyen + registro del cooldown.
+  await publishRoast(context, trigger, text, geminiContent?.imagePrompt ?? null);
 }
