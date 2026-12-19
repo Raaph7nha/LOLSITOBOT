@@ -7,6 +7,11 @@ import {
   roastBannerHash,
 } from '../src/services/roastImageService.js';
 import { detectRoastTrigger } from '../src/services/roastService.js';
+import {
+  buildGeneralRoastContext,
+  TRIGGER_LABELS,
+} from '../src/services/roastService.js';
+import { data as comentarioData } from '../src/commands/comentario.js';
 import type { MatchPerformance, MatchReportRow } from '../src/types/app.js';
 import type { MatchDetails, MatchParticipant } from '../src/types/riot.js';
 import { logger } from '../src/utils/logger.js';
@@ -370,5 +375,41 @@ describe('generateRoastText (Google AI Studio)', () => {
         facts: 'KDA 9',
       }),
     ).resolves.toBeNull();
+  });
+});
+
+describe('/comentario: contexto general y definición del comando', () => {
+  it('buildGeneralRoastContext arma un contexto general de la última partida', () => {
+    const performance = makePerformance({
+      win: true,
+      kills: 7,
+      deaths: 4,
+      assists: 9,
+      damageToChampions: 21_000,
+      teamDamage: 60_000,
+      cs: 187,
+    });
+    const context = buildGeneralRoastContext('discord-yo', performance, 'Yasuo');
+    expect(context.triggerType).toBe('partida_reciente');
+    expect(context.championName).toBe('Yasuo');
+    expect(context.win).toBe(true);
+    expect(context.statsLines.join(' ')).toContain('7/4/9');
+    expect(context.statsLines.join(' ')).toContain('35,0%');
+    expect(context.statsLines.join(' ')).toContain('187');
+    expect(context.promptFacts).toContain('Yasuo');
+    expect(TRIGGER_LABELS.partida_reciente).toContain('partida_reciente');
+  });
+
+  it('el slash command /comentario existe con la opción usuario opcional', () => {
+    const json = comentarioData.toJSON();
+    expect(json.name).toBe('comentario');
+    expect(json.description).toBe(
+      'Genera un comentario sarcástico con IA sobre un jugador vinculado aleatorio (o elegido)',
+    );
+    const usuario = json.options?.find((option) => option.name === 'usuario');
+    expect(usuario).toBeDefined();
+    expect(usuario?.required).toBeFalsy();
+    // 6 = ApplicationCommandOptionType.User
+    expect(usuario?.type).toBe(6);
   });
 });

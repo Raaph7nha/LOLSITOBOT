@@ -1,4 +1,8 @@
-import { EmbedBuilder, type SendableChannels } from 'discord.js';
+import {
+  EmbedBuilder,
+  type Message,
+  type SendableChannels,
+} from 'discord.js';
 import {
   CHAT_LIGOLEYEN_CHANNEL_ID,
   COLORS,
@@ -45,7 +49,12 @@ export type RoastTriggerType =
   | 'carry_mvp'
   | 'lose_streak'
   | 'rough_game'
-  | 'late_night';
+  | 'late_night'
+  /**
+   * Solo para el modo manual `/comentario`: ninguna situación extrema se
+   * cumple y se arma un contexto general sobre la última partida jugada.
+   */
+  | 'partida_reciente';
 
 /** Contexto completo de un roast ya detectado (listo para texto + imagen). */
 export interface RoastContext {
@@ -80,6 +89,17 @@ const TRIGGER_META: Record<RoastTriggerType, { title: string; color: number }> =
   lose_streak: { title: '📉 Racha de derrotas', color: COLORS.tilt },
   late_night: { title: '🌙 Madrugada en la Grieta', color: COLORS.purple },
   solo_grind: { title: '🎮 SoloQ sin rescate', color: COLORS.info },
+  partida_reciente: { title: '🎯 Última partida', color: COLORS.brand },
+};
+
+/** Etiqueta legible por trigger (diagnóstico del `/comentario`). */
+export const TRIGGER_LABELS: Record<RoastTriggerType, string> = {
+  carry_mvp: 'carry_mvp (victoria como MVP/carry destacado)',
+  rough_game: 'rough_game (derrota con 10+ muertes)',
+  lose_streak: 'lose_streak (3+ derrotas seguidas)',
+  late_night: 'late_night (partida iniciada 02:00–05:00 America/Bogota)',
+  solo_grind: 'solo_grind (2+ SoloQ seguidas sin otro miembro vinculado)',
+  partida_reciente: 'partida_reciente (contexto general de la última partida)',
 };
 
 /** Mayor daño a campeones del equipo del jugador (para el trigger `carry_mvp`). */
@@ -248,6 +268,12 @@ const FALLBACK_ROASTS: Record<RoastTriggerType, readonly FallbackTemplate[]> = {
     (d) =>
       `${d.kills}/${d.deaths}/${d.assists} en SoloQ sin un solo vinculado al lado. Modo huérfano activado con ${d.champion}; alguien mande squad.`,
   ],
+  partida_reciente: [
+    (d) =>
+      `${d.champion} con KDA ${d.kda} y la última partida fresh fresh: ni héroe ni villano, pero el chat necesita su dosis de sarcasmo igual.`,
+    (d) =>
+      `Última partida con ${d.champion}: ${d.kills}/${d.deaths}/${d.assists}. Lo normal, hasta que el sarcasmo lo convierta en leyenda.`,
+  ],
 };
 
 /** Frase sarcástica local (fallback aleatorio) para un trigger detectado. */
@@ -263,6 +289,37 @@ export function buildFallbackRoastText(trigger: RoastContext, performance: Match
     assists: performance.assists,
     streakCount,
   });
+}
+
+/**
+ * Contexto general sobre la última partida jugada (campeón, KDA,
+ * victoria/derrota, daño y farmeo) para el modo manual `/comentario` cuando
+ * ninguna situación extrema se cumple.
+ */
+export function buildGeneralRoastContext(
+  discordId: string,
+  performance: MatchPerformance,
+  championName: string,
+): RoastContext {
+  const kda = calculateKda(performance.kills, performance.assists, performance.deaths);
+  const kdaText = formatDecimal(kda);
+  const damageShare =
+    performance.teamDamage > 0 ? performance.damageToChampions / performance.teamDamage : 0;
+  return {
+    discordId,
+    championName,
+    championId: performance.championId,
+    triggerType: 'partida_reciente',
+    matchId: performance.matchId,
+    statsLines: [
+      `KDA ${performance.kills}/${performance.deaths}/${performance.assists} (${kdaText})`,
+      `${formatPercent(damageShare)} del daño del equipo · ${performance.cs} de farmeo`,
+      performance.win ? 'Victoria' : 'Derrota',
+      queueLabel(performance.queueId),
+    ],
+    promptFacts: `última partida jugada: campeón ${championName}, KDA ${performance.kills}/${performance.deaths}/${performance.assists} (${kdaText}), ${performance.win ? 'victoria' : 'derrota'}, ${formatPercent(damageShare)} del daño del equipo y ${performance.cs} de farmeo en ${queueLabel(performance.queueId)}.`,
+    win: performance.win,
+  };
 }
 
 // ── Publicación en #chat-ligoleyen ──────────────────────────────────────────
@@ -288,18 +345,19 @@ async function fetchRoastChannel(context: BotContext): Promise<SendableChannels 
 }
 
 /**
- * Publica el Embed limpio (comentario + estadísticas breves + imagen del
- * campeón) en #chat-ligoleyen con mención al jugador. Solo tras un envío
- * exitoso registra el roast en `ai_roast_logs` (cooldown de 1 hora por persona
- * y dedup por partida). Nunca lanza.
+ * Envía el Embed limpio (comentario + estadísticas breves + imagen del
+ * campeón) a #chat-ligoleyen con mención al jugador. NO registra el roast en
+ * `ai_roast_logs`: lo usan tanto el flujo automático (que después registra el
+ * cooldown) como el modo manual `/comentario` (que omite el registro a
+ * propósito para permitir pruebas seguidas). Nunca lanza.
  */
-export async function publishRoast(
+export async function sendRoastMessage(
   context: BotContext,
   trigger: RoastContext,
   text: string,
-): Promise<boolean> {
+): Promise<{ message: Message; imageUrl: string; source: 'cache' | 'cloudflare' | 'datadragon' } | null> {
   const channel = await fetchRoastChannel(context);
-  if (!channel) return false;
+  if (!channel) return null;
 
   // Imagen temática del campeón: caché → Cloudflare Workers AI → Data Dragon.
   const image = await getRoastImage({
@@ -326,19 +384,34 @@ export async function publishRoast(
     .setTimestamp();
 
   try {
-    await channel.send({
+    const message = await channel.send({
       content: `<@${trigger.discordId}>`,
       embeds: [embed],
       allowedMentions: { users: [trigger.discordId] },
     });
+    return { message, imageUrl: image.imageUrl, source: image.source };
   } catch (error) {
     logger.error('[roast] no se pudo publicar el comentario en #chat-ligoleyen', {
       discordId: trigger.discordId,
       triggerType: trigger.triggerType,
       error,
     });
-    return false;
+    return null;
   }
+}
+
+/**
+ * Publica el Embed en #chat-ligoleyen y, solo tras un envío exitoso, registra
+ * el roast en `ai_roast_logs` (cooldown estricto de 1 hora por persona y dedup
+ * por `match_id`). Nunca lanza.
+ */
+export async function publishRoast(
+  context: BotContext,
+  trigger: RoastContext,
+  text: string,
+): Promise<boolean> {
+  const sent = await sendRoastMessage(context, trigger, text);
+  if (!sent) return false;
 
   try {
     await context.database.recordRoast({
@@ -351,7 +424,7 @@ export async function publishRoast(
       discordId: trigger.discordId,
       triggerType: trigger.triggerType,
       champion: trigger.championName,
-      imageSource: image.source,
+      imageSource: sent.source,
     });
   } catch (error) {
     // Sin registro el cooldown no se aplica, pero el comentario ya se publicó.
