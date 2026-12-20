@@ -1,5 +1,6 @@
 import { Collection } from 'discord.js';
 import type { SlashCommand } from '../types/bot.js';
+import { command as anunciarPortal } from './anunciar-portal.js';
 import { command as build } from './build.js';
 import { command as buscarTeam } from './buscar-team.js';
 import { command as buscarEquipo } from './buscar-equipo.js';
@@ -20,6 +21,7 @@ import { command as link } from './vincular.js';
 import { command as duo } from './winrate-duo.js';
 
 export const commands: readonly SlashCommand[] = [
+  anunciarPortal,
   link,
   deslink,
   profile,

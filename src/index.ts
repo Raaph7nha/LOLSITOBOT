@@ -6,6 +6,7 @@ import {
   type GuildBasedChannel,
 } from 'discord.js';
 import { commandCollection } from './commands/index.js';
+import { handleAnunciarPortalButton } from './commands/anunciar-portal.js';
 import { handleClashButton } from './commands/clash-aviso.js';
 import {
   handleEventosButton,
@@ -280,6 +281,10 @@ async function main(): Promise<void> {
         } else if (interaction.customId.startsWith('clash:')) {
           // Botones de los avisos de Clash: clash:voy:<id>, clash:suplente:<id>, clash:paso:<id>
           await handleClashButton(interaction, context);
+        } else if (interaction.customId.startsWith('anunciarportal:')) {
+          // Confirmación del anuncio one-shot del portal web (/anunciar-portal):
+          // anunciarportal:confirm / anunciarportal:confirm-repetir / anunciarportal:cancel
+          await handleAnunciarPortalButton(interaction, context);
         } else if (interaction.customId.startsWith('customevent:')) {
           // Eventos personalizados (/crear-evento): customevent:going/maybe/remove:<id>
           await handleCustomEventButton(interaction, context);
