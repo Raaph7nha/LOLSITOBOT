@@ -94,3 +94,20 @@ export function splitRiotId(riotId: string): { name: string; tag: string } {
   if (index <= 0) return { name: riotId, tag: '' };
   return { name: riotId.slice(0, index), tag: riotId.slice(index + 1) };
 }
+
+/**
+ * Limpieza visual de menciones crudas de Discord (`<@123>` / `<@!123>`) en los
+ * textos del muro y del leaderboard: la mención del propio autor se resuelve
+ * como `@nombre` y cualquier otra como `@usuario`. Nunca lanza.
+ */
+export function sanitizeMentions(
+  text: string | null | undefined,
+  self?: { discordId: string; displayName: string } | null,
+): string | null {
+  if (text == null) return null;
+  return text.replace(/<@!?\d+>/g, (mention) => {
+    const id = mention.replace(/<@!?|>/g, '');
+    if (self && id === self.discordId) return `@${self.displayName}`;
+    return '@usuario';
+  });
+}

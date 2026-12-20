@@ -5,11 +5,13 @@ import { findChampion, loadChampionCatalog, type ChampionCatalog } from '../lib/
 import {
   discordDefaultAvatar,
   formatDateTime,
+  sanitizeMentions,
   splitRiotId,
   tierLabel,
   tierTextClass,
   triggerMeta,
 } from '../lib/format';
+import { compareByQueue, compareRank } from '../lib/rank';
 import type {
   LeaderboardEntry,
   LeaderboardResponse,
@@ -27,23 +29,74 @@ const FILTERS: Array<{ key: LeaderboardFilter; label: string }> = [
   { key: 'worstStreak', label: 'Peor Racha de Derrotas' },
 ];
 
-/** Ordena las filas según el filtro activo (Todos/SoloQ ya vienen ordenados por el API). */
+/**
+ * Ordena las filas según el filtro activo. Cada pestaña usa SU cola con el
+ * comparador Elo real (`compareRank`: tier → división → LP, en inglés o
+ * español) y desempate por winrate/partidas:
+ * - `all`: mejor Elo combinando SoloQ y Flex (ambas columnas siguen visibles).
+ * - `solo`: estrictamente por el rango/LP de SoloQ.
+ * - `flex`: estrictamente por el rango/LP de Flex (no por SoloQ ni por LP suelto).
+ * - `worstStreak`: mayor racha de derrotas primero.
+ */
 function sortEntries(entries: LeaderboardEntry[], filter: LeaderboardFilter): LeaderboardEntry[] {
   const copy = [...entries];
-  if (filter === 'flex') {
-    copy.sort(
-      (a, b) =>
-        (b.flex?.leaguePoints ?? -1) - (a.flex?.leaguePoints ?? -1) ||
-        a.riotId.localeCompare(b.riotId, 'es'),
-    );
-  } else if (filter === 'worstStreak') {
-    const lossCount = (entry: LeaderboardEntry) =>
-      entry.streak?.kind === 'loss' ? entry.streak.count : -1;
-    copy.sort(
-      (a, b) => lossCount(b) - lossCount(a) || a.riotId.localeCompare(b.riotId, 'es'),
-    );
+  const byName = (a: LeaderboardEntry, b: LeaderboardEntry) =>
+    a.riotId.localeCompare(b.riotId, 'es');
+
+  if (filter === 'all') {
+    copy.sort((a, b) => {
+      const bestA = Math.max(compareRank(a.solo), compareRank(a.flex));
+      const bestB = Math.max(compareRank(b.solo), compareRank(b.flex));
+      if (bestA !== bestB) return bestB - bestA;
+      return byName(a, b);
+    });
+    return copy;
   }
+
+  if (filter === 'solo') {
+    copy.sort((a, b) =>
+      compareByQueue({ rank: a.solo, riotId: a.riotId }, { rank: b.solo, riotId: b.riotId }),
+    );
+    return copy;
+  }
+
+  if (filter === 'flex') {
+    copy.sort((a, b) =>
+      compareByQueue({ rank: a.flex, riotId: a.riotId }, { rank: b.flex, riotId: b.riotId }),
+    );
+    return copy;
+  }
+
+  // worstStreak: más derrotas consecutivas primero.
+  const lossCount = (entry: LeaderboardEntry) =>
+    entry.streak?.kind === 'loss' ? entry.streak.count : -1;
+  copy.sort((a, b) => lossCount(b) - lossCount(a) || byName(a, b));
   return copy;
+}
+
+/**
+ * Cabecera de columna con indicador sutil del filtro de orden activo: la
+ * columna por la que se ordena se resalta en dorado con `▾`, dejando claro
+ * que ambas columnas (SoloQ y Flex) siguen visibles.
+ */
+function SortHeader({ label, active }: { label: string; active: boolean }) {
+  return (
+    <th
+      className={`px-4 py-3 font-semibold transition ${
+        active
+          ? 'text-gold-light underline decoration-gold/70 decoration-2 underline-offset-4'
+          : ''
+      }`}
+      aria-sort={active ? 'descending' : undefined}
+    >
+      {label}
+      {active && (
+        <span className="ml-1 text-hextech" title="Columna por la que se ordena el ranking">
+          ▾
+        </span>
+      )}
+    </th>
+  );
 }
 
 function RankCell({ rank, queue }: { rank: RankInfo | null; queue: string }) {
@@ -244,9 +297,9 @@ export default function PortalView() {
                 <tr className="border-b border-gold-dark/50 text-[11px] uppercase tracking-[0.2em] text-gold">
                   <th className="px-4 py-3 font-semibold">#</th>
                   <th className="px-4 py-3 font-semibold">Invocador</th>
-                  <th className="px-4 py-3 font-semibold">SoloQ</th>
-                  <th className="px-4 py-3 font-semibold">Flex</th>
-                  <th className="px-4 py-3 font-semibold">Racha</th>
+                  <SortHeader label="SoloQ" active={filter === 'solo'} />
+                  <SortHeader label="Flex" active={filter === 'flex'} />
+                  <SortHeader label="Racha" active={filter === 'worstStreak'} />
                   <th className="px-4 py-3 font-semibold">Campeón principal</th>
                   <th className="px-4 py-3 font-semibold">Última alerta</th>
                 </tr>
@@ -308,7 +361,10 @@ export default function PortalView() {
                               {meta.emoji} {meta.label}
                             </div>
                             <div className="line-clamp-2 text-xs italic text-mist">
-                              {entry.lastRoast.content ??
+                              {sanitizeMentions(entry.lastRoast.content, {
+                                discordId: entry.discordId,
+                                displayName: name,
+                              }) ??
                                 (entry.lastRoast.championName
                                   ? `Comentario sobre ${entry.lastRoast.championName}…`
                                   : 'Comentario publicado')}
@@ -365,7 +421,19 @@ export default function PortalView() {
                   </header>
 
                   <p className="text-sm italic leading-relaxed text-parchment">
-                    {post.content ? `«${post.content}»` : '«El sarcasmo de la IA se perdió en la Grieta… pero la derrota quedó registrada.»'}
+                    {post.content
+                      ? `«${
+                          sanitizeMentions(
+                            post.content,
+                            post.riotId
+                              ? {
+                                  discordId: post.discordId,
+                                  displayName: splitRiotId(post.riotId).name,
+                                }
+                              : null,
+                          ) ?? post.content
+                        }»`
+                      : '«El sarcasmo de la IA se perdió en la Grieta… pero la derrota quedó registrada.»'}
                   </p>
 
                   {post.imageUrl && (
