@@ -40,13 +40,13 @@ const PORTAL_URL = 'https://lolsitobot.onrender.com';
 const PORTAL_GOLD = 0xc8aa6e;
 
 /** Clave del registro one-shot en `api_cache` (persistente en Neon). */
-const ONE_SHOT_CACHE_KEY = 'portal:announcement:v1';
+export const ONE_SHOT_CACHE_KEY = 'portal:announcement:v1';
 
 /** El registro one-shot dura 1 año; tras eso, repostar ya no está bloqueado. */
-const ONE_SHOT_TTL_SECONDS = 365 * 24 * 60 * 60;
+export const ONE_SHOT_TTL_SECONDS = 365 * 24 * 60 * 60;
 
 /** Registro de la última publicación (para el aviso de «ya anunciado»). */
-interface OneShotRecord {
+export interface OneShotRecord {
   announcedAt: string;
   channelId: string;
   messageId: string;
@@ -66,8 +66,12 @@ export const data = new SlashCommandBuilder()
       ),
   );
 
-/** Contenido del mensaje: `@everyone` explícito + enlace al portal. */
-function buildAnnouncementContent(): string {
+/**
+ * Contenido del mensaje: `@everyone` explícito + enlace al portal. Exportado
+ * para que el fallback CLI (`npm run announce:portal`) publique exactamente el
+ * mismo mensaje que el comando slash.
+ */
+export function buildAnnouncementContent(): string {
   return (
     '@everyone\n\n' +
     '🌌 **LIGOLEYEN ya tiene portal web** — rankings en vivo, Clash 5/5, llaves y premios, todo en Runaterra:\n' +
@@ -75,8 +79,11 @@ function buildAnnouncementContent(): string {
   );
 }
 
-/** Embed oscuro/dorado con las cuatro secciones del portal. */
-function buildPortalAnnouncementEmbed(): EmbedBuilder {
+/**
+ * Embed oscuro/dorado con las cuatro secciones del portal. Exportado para el
+ * fallback CLI (`npm run announce:portal`): mismo embed que el comando slash.
+ */
+export function buildPortalAnnouncementEmbed(): EmbedBuilder {
   return new EmbedBuilder()
     .setColor(PORTAL_GOLD)
     .setURL(PORTAL_URL)

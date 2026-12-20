@@ -18,6 +18,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "deploy-commands": "tsx src/scripts/deploy-commands.ts",
     "deploy-commands:prod": "node dist/scripts/deploy-commands.js",
+    "announce:portal": "node dist/scripts/announcePortal.js",
+    "announce:portal:dev": "tsx src/scripts/announcePortal.ts",
     "test": "vitest run",
     "test:watch": "vitest"
   },

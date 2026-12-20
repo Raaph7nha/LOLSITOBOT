@@ -111,7 +111,17 @@ healthcheck, por defecto 3000), `POLL_INTERVAL_MS` (180000 = 3 min), `MATCH_HIST
 npm run deploy-commands
 ```
 
-Solo se ejecuta una vez (o cuando cambies los comandos). Registra los 7 comandos en el guild.
+Registra TODOS los comandos (array `src/commands/index.ts`) en el guild de
+`DISCORD_GUILD_ID` vía `Routes.applicationGuildCommands` (actualización
+inmediata). El propio bot lo vuelve a ejecutar en cada `ClientReady` y confirma
+contra la respuesta de Discord en los logs (`Slash Commands registrados en el
+guild (confirmado por Discord)`), con reintentos ante fallos transitorios.
+
+> **Anuncio del portal web (fallback CLI):** si `/anunciar-portal` no apareciera
+> en el menú (p. ej. por permisos o un deploy aún sin redesplegar), el mismo
+> anuncio one-shot con `@everyone` puede publicarse desde la consola de Render:
+> `npm run announce:portal` (añade `--repetir` para forzar la republicación;
+> el guard one-shot vive en Neon y se comparte con el comando slash).
 
 ### 5. Encender el bot
 
