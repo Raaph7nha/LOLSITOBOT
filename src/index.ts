@@ -1,4 +1,3 @@
-import { createServer, type Server } from 'node:http';
 import {
   Client,
   Events,
@@ -54,39 +53,10 @@ import {
   DEFAULT_TEAM_POLL_INTERVAL_MS,
   TeamMatchWorker,
 } from './workers/teamMatchWorker.js';
+import { startWebServer, type WebServer } from './web/server.js';
 
 /** Detecta un Riot ID (Nombre#TAG) dentro del texto de un DM; el TAG admite espacios. */
 const DM_RIOT_ID_REGEX = /^([^#\n]{3,16})#([A-Za-z0-9 ]{2,5})$/;
-
-/**
- * Servidor HTTP ligero de healthcheck/keep-alive para Render.
- * Responde 200 OK con {"status":"ok"} en GET / y GET /health.
- */
-function startHealthServer(): Server {
-  const port = Number(process.env.PORT || 3000);
-  const server = createServer((req, res) => {
-    const isHealth = req.method === 'GET' && (req.url === '/' || req.url === '/health');
-    if (isHealth) {
-      const body = JSON.stringify({ status: 'ok' });
-      res.writeHead(200, {
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(body),
-      });
-      res.end(body);
-      return;
-    }
-    res.writeHead(404, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ status: 'not_found' }));
-  });
-
-  server.listen(port, '0.0.0.0', () => {
-    logger.info('Servidor de healthcheck escuchando', { port, host: '0.0.0.0' });
-  });
-  server.on('error', (error) => {
-    logger.error('Error en el servidor de healthcheck', { error });
-  });
-  return server;
-}
 
 /** Pausa antes de sincronizar los miembros al conectar, para dejar estabilizar el gateway. */
 const READY_MEMBER_SYNC_DELAY_MS = 3_000;
@@ -187,9 +157,11 @@ async function main(): Promise<void> {
   const config = loadConfig();
   setLogLevel(config.logLevel);
 
-  // El puerto de healthcheck se abre primero para que Render detecte el servicio pronto.
-  const server = startHealthServer();
+  // Dependencias compartidas (Neon, Riot, Data Dragon…) y servidor HTTP: el
+  // puerto se abre primero (healthcheck `GET /health` + API REST del portal
+  // web `/api/*`) para que Render detecte el servicio pronto.
   const services = createAppServices(config);
+  const web: WebServer = startWebServer({ config, services });
 
   // Crea el esquema (tablas) antes de iniciar el cliente de Discord y el worker.
   await services.database.init();
@@ -200,6 +172,15 @@ async function main(): Promise<void> {
     .ensureDefaultBotChannels(config.discordGuildId)
     .catch((error: unknown) => {
       logger.error('No se pudo sembrar bot_channels', { error });
+    });
+
+  // Portal web LIGOLEYEN (Fase 1): roster de Clash idempotente — siembra el
+  // registro inicial `open` solo si `clash_rosters` está vacía (nunca pisa un
+  // roster existente, ni siquiera uno `confirmed`).
+  await services.database
+    .ensureClashRosterSeed()
+    .catch((error: unknown) => {
+      logger.error('No se pudo sembrar clash_rosters', { error });
     });
 
   // Siembra idempotente de la agenda persistente (ON CONFLICT DO NOTHING: los
@@ -228,6 +209,9 @@ async function main(): Promise<void> {
     ],
     partials: [Partials.Channel],
   });
+  // Las rutas web que publican mensajes (/api/posts/publish-ranking y el
+  // anuncio 5/5 de Clash) resuelven el canal con este cliente en cada request.
+  web.setClient(client);
   const teamLobbies = new TeamLobbyService(client, services.database);
   const context: BotContext = { ...services, client, teamLobbies };
   // Salas privadas por solicitud (CREAR -> sala bloqueada + panel de stack).
@@ -543,7 +527,7 @@ async function main(): Promise<void> {
     schedulerWorker.stop();
     teamLobbies.stopSweeper();
     stackRooms.stopSweeper();
-    server.close();
+    web.close();
     void (async () => {
       await services.database.close().catch(() => undefined);
       await client.destroy().catch(() => undefined);

@@ -1,11 +1,15 @@
 import { Pool, types } from 'pg';
-import { FIXED_LOL_CHANNEL_IDS, ROAST_COOLDOWN_MS } from '../config/constants.js';
+import { CLASH_ROLES, FIXED_LOL_CHANNEL_IDS, ROAST_COOLDOWN_MS } from '../config/constants.js';
 import type {
   BotChannelConfig,
   ClashEvent,
   ClashEventStatus,
   ClashSignup,
   ClashSignupRole,
+  ClashRoster,
+  ClashRosterRole,
+  ClashRosterSlots,
+  ClashSlot,
   CustomEvent,
   CustomEventRsvp,
   DefaultScheduledJob,
@@ -189,6 +193,20 @@ CREATE INDEX IF NOT EXISTS idx_ai_roast_logs_discord_created
 
 CREATE INDEX IF NOT EXISTS idx_ai_roast_logs_match
   ON ai_roast_logs (match_id);
+
+-- Portal web LIGOLEYEN (Fase 1): roster de Clash activo con 5 estandartes
+-- (JSONB rol → jugador). El registro inicial 'open' se siembra de forma
+-- idempotente al arrancar (ensureClashRosterSeed); solo se guardan URLs.
+CREATE TABLE IF NOT EXISTS clash_rosters (
+  id SERIAL PRIMARY KEY,
+  title TEXT NOT NULL DEFAULT 'Clash LIGOLEYEN',
+  scheduled_label TEXT NULL,
+  slots JSONB NOT NULL DEFAULT '{"TOP":null,"JUNGLE":null,"MIDDLE":null,"BOTTOM":null,"UTILITY":null}',
+  status TEXT NOT NULL DEFAULT 'open',
+  poster_url TEXT NULL,
+  discord_message_id TEXT NULL,
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
 
 -- Torneos 1v1 ARAM (tournaments / tournament_signups / tournament_matches):
 -- el flujo completo se eliminó del bot; las tablas ya no se crean ni se
@@ -470,6 +488,27 @@ interface PartyLobbyRecord {
   created_at: Date | string;
 }
 
+interface ClashRosterRecord {
+  id: number;
+  title: string;
+  scheduled_label: string | null;
+  slots: unknown;
+  status: string;
+  poster_url: string | null;
+  discord_message_id: string | null;
+  updated_at: Date | string;
+}
+
+/** Registro de `ai_roast_logs` para el muro de noticias y el leaderboard web. */
+export interface RoastLogRecord {
+  id: number;
+  discordId: string;
+  triggerType: string;
+  championName: string | null;
+  matchId: string | null;
+  createdAt: string;
+}
+
 interface CustomEventRecord {
   id: number;
   guild_id: string;
@@ -513,6 +552,44 @@ function parsePartySlots(value: unknown): PartyLobby['slots'] {
   }
   return slots;
 }
+
+/** JSONB → `ClashRosterSlots` (siempre las 5 claves; ignora entradas inválidas). */
+export function parseClashSlots(value: unknown): ClashRosterSlots {
+  const slots: ClashRosterSlots = {
+    TOP: null,
+    JUNGLE: null,
+    MIDDLE: null,
+    BOTTOM: null,
+    UTILITY: null,
+  };
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return slots;
+  const record = value as Record<string, unknown>;
+  for (const role of CLASH_ROLES) {
+    const entry = record[role];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const item = entry as Record<string, unknown>;
+    const discordId = typeof item.discordId === 'string' ? item.discordId.trim() : '';
+    if (!discordId) continue;
+    const slot: ClashSlot = {
+      discordId,
+      riotId: typeof item.riotId === 'string' ? item.riotId : '',
+      tier: typeof item.tier === 'string' && item.tier ? item.tier : null,
+      rank: typeof item.rank === 'string' && item.rank ? item.rank : 'Sin elo',
+      championName:
+        typeof item.championName === 'string' && item.championName ? item.championName : null,
+      confirmedAt:
+        typeof item.confirmedAt === 'string' && item.confirmedAt
+          ? item.confirmedAt
+          : new Date().toISOString(),
+    };
+    slots[role] = slot;
+  }
+  return slots;
+}
+
+/** JSONB `slots` → mapa con las 5 claves vacías (reset atómico de estandartes). */
+export const EMPTY_CLASH_SLOTS_JSON =
+  '{"TOP":null,"JUNGLE":null,"MIDDLE":null,"BOTTOM":null,"UTILITY":null}';
 
 /** TIMESTAMPTZ (Date | string | null) → ISO string | null. */
 function timestamptzToIsoOrNull(value: Date | string | null): string | null {
@@ -1301,6 +1378,102 @@ export class BotDatabase {
     return rows.map((row) => this.mapPartyLobby(row));
   }
 
+  // ── Roster de Clash del portal web (clash_rosters) ────────────────────────
+
+  /**
+   * Siembra idempotente del roster inicial: solo inserta el registro `open`
+   * por defecto si la tabla está vacía (NUNCA pisa un roster existente, ni
+   * siquiera uno `confirmed`).
+   */
+  async ensureClashRosterSeed(): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO clash_rosters (title, slots, status)
+       SELECT 'Clash LIGOLEYEN', $1::jsonb, 'open'
+       WHERE NOT EXISTS (SELECT 1 FROM clash_rosters)`,
+      [EMPTY_CLASH_SLOTS_JSON],
+    );
+  }
+
+  /**
+   * Roster activo del portal web: el `open` más antiguo si existe; en caso
+   * contrario, el más reciente (aunque esté `confirmed`). Null solo si la
+   * tabla está vacía (imposible tras `ensureClashRosterSeed`).
+   */
+  async getClashRoster(): Promise<ClashRoster | null> {
+    const open = await this.selectRows<ClashRosterRecord>(
+      "SELECT * FROM clash_rosters WHERE status = 'open' ORDER BY id ASC LIMIT 1",
+    );
+    if (open[0]) return this.mapClashRoster(open[0]);
+    const latest = await this.selectRows<ClashRosterRecord>(
+      'SELECT * FROM clash_rosters ORDER BY id DESC LIMIT 1',
+    );
+    return latest[0] ? this.mapClashRoster(latest[0]) : null;
+  }
+
+  /** Sustituye el mapa completo de estandartes (los consume `/api/clash/*`). */
+  async updateClashRosterSlots(id: number, slots: ClashRosterSlots): Promise<void> {
+    await this.pool.query(
+      'UPDATE clash_rosters SET slots = $1::jsonb, updated_at = NOW() WHERE id = $2',
+      [JSON.stringify(slots), id],
+    );
+  }
+
+  /**
+   * Transición atómica `open → confirmed`: devuelve true SOLO para quien
+   * llenó el 5/5 (evita duplicar el póster/anuncio si dos confirmaciones
+   * llegan a la vez o tras un reinicio).
+   */
+  async claimClashRosterConfirmed(id: number): Promise<boolean> {
+    const result = await this.pool.query(
+      "UPDATE clash_rosters SET status = 'confirmed', updated_at = NOW() WHERE id = $1 AND status = 'open'",
+      [id],
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  /** Guarda la URL del póster 5/5 (Cloudinary o splash de Riot). */
+  async setClashRosterPoster(id: number, posterUrl: string): Promise<void> {
+    await this.pool.query('UPDATE clash_rosters SET poster_url = $1, updated_at = NOW() WHERE id = $2', [
+      posterUrl,
+      id,
+    ]);
+  }
+
+  /** Guarda el mensaje del anuncio oficial publicado en #clash-torneos. */
+  async setClashRosterMessageId(id: number, messageId: string): Promise<void> {
+    await this.pool.query(
+      'UPDATE clash_rosters SET discord_message_id = $1, updated_at = NOW() WHERE id = $2',
+      [messageId, id],
+    );
+  }
+
+  /** Reinicia el roster para un nuevo Clash: 5 estandartes libres y `open`. */
+  async resetClashRoster(id: number): Promise<void> {
+    await this.pool.query(
+      `UPDATE clash_rosters
+       SET slots = $1::jsonb,
+           status = 'open',
+           poster_url = NULL,
+           discord_message_id = NULL,
+           updated_at = NOW()
+       WHERE id = $2`,
+      [EMPTY_CLASH_SLOTS_JSON, id],
+    );
+  }
+
+  private mapClashRoster(row: ClashRosterRecord): ClashRoster {
+    return {
+      id: row.id,
+      title: row.title,
+      scheduledLabel: row.scheduled_label,
+      slots: parseClashSlots(row.slots),
+      status: row.status === 'confirmed' ? 'confirmed' : 'open',
+      posterUrl: row.poster_url,
+      discordMessageId: row.discord_message_id,
+      updatedAt: timestamptzToIsoOrNull(row.updated_at) ?? new Date().toISOString(),
+    };
+  }
+
   // ── Canales de voz temporales (temp_voice_channels) ──────────────────────
 
   /** Registra un canal temporal de team con `empty_since = NOW()`. */
@@ -1726,6 +1899,21 @@ export class BotDatabase {
     return row ? { secureUrl: row.secure_url, publicId: row.public_id } : null;
   }
 
+  /**
+   * URLs de varios banners en una sola consulta (muro de noticias y
+   * leaderboard del portal web): hash → `secure_url`.
+   */
+  async listEventBannersByHashes(hashes: readonly string[]): Promise<Map<string, string>> {
+    const result = new Map<string, string>();
+    if (hashes.length === 0) return result;
+    const rows = await this.selectRows<{ banner_hash: string; secure_url: string }>(
+      'SELECT banner_hash, secure_url FROM event_banners WHERE banner_hash = ANY($1)',
+      [[...hashes]],
+    );
+    for (const row of rows) result.set(row.banner_hash, row.secure_url);
+    return result;
+  }
+
   /** Registra la URL de un banner (idempotente por `banner_hash`). */
   async saveEventBanner(entry: {
     bannerHash: string;
@@ -1782,6 +1970,68 @@ export class BotDatabase {
        VALUES ($1, $2, $3, $4)`,
       [entry.discordId, entry.triggerType, entry.championName ?? null, entry.matchId ?? null],
     );
+  }
+
+  /**
+   * Últimos `limit` comentarios publicados (muro de noticias del portal web),
+   * del más reciente al más antiguo.
+   */
+  async listRecentRoasts(limit: number): Promise<RoastLogRecord[]> {
+    const rows = await this.selectRows<{
+      id: number;
+      discord_id: string;
+      trigger_type: string;
+      champion_name: string | null;
+      match_id: string | null;
+      created_at: Date | string;
+    }>(
+      `SELECT id, discord_id, trigger_type, champion_name, match_id, created_at
+       FROM ai_roast_logs
+       ORDER BY created_at DESC, id DESC
+       LIMIT $1`,
+      [limit],
+    );
+    return rows.map((row) => this.mapRoastLog(row));
+  }
+
+  /**
+   * Último comentario por usuario (`DISTINCT ON`): lo consume el leaderboard
+   * del portal web para mostrar la alerta más reciente de cada jugador.
+   */
+  async listLatestRoastsPerUser(): Promise<RoastLogRecord[]> {
+    const rows = await this.selectRows<{
+      id: number;
+      discord_id: string;
+      trigger_type: string;
+      champion_name: string | null;
+      match_id: string | null;
+      created_at: Date | string;
+    }>(
+      `SELECT DISTINCT ON (discord_id)
+         id, discord_id, trigger_type, champion_name, match_id, created_at
+       FROM ai_roast_logs
+       ORDER BY discord_id, created_at DESC, id DESC`,
+    );
+    return rows.map((row) => this.mapRoastLog(row));
+  }
+
+  private mapRoastLog(row: {
+    id: number;
+    discord_id: string;
+    trigger_type: string;
+    champion_name: string | null;
+    match_id: string | null;
+    created_at: Date | string;
+  }): RoastLogRecord {
+    return {
+      id: row.id,
+      discordId: row.discord_id,
+      triggerType: row.trigger_type,
+      championName: row.champion_name,
+      matchId: row.match_id,
+      createdAt:
+        row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
+    };
   }
 
   /**

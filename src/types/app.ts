@@ -152,6 +152,51 @@ export interface ClashSignup {
   role: ClashSignupRole;
 }
 
+// ── Roster de Clash del portal web (clash_rosters) ──────────────────────────
+
+/** Las 5 líneas del roster web (claves JSONB en mayúsculas). */
+export type ClashRosterRole = 'TOP' | 'JUNGLE' | 'MIDDLE' | 'BOTTOM' | 'UTILITY';
+
+/** Estado del roster: `open` reclutando · `confirmed` 5/5 confirmado. */
+export type ClashRosterStatus = 'open' | 'confirmed';
+
+/**
+ * Estandarte ocupado por un jugador dentro de `clash_rosters.slots`: el único
+ * jugador por línea (un Discord id nunca ocupa dos líneas a la vez).
+ */
+export interface ClashSlot {
+  /** Discord id (snowflake) del jugador que ocupa la línea. */
+  discordId: string;
+  /** Riot ID legible (`Nombre#TAG`) congelado al confirmar. */
+  riotId: string;
+  /** Tier de la última clasificatoria leída (p. ej. `GOLD`; null = sin dato). */
+  tier: string | null;
+  /** Rango legible congelado al confirmar (p. ej. `Oro II · 45 LP`). */
+  rank: string;
+  /** Campeón elegido para la línea (nombre canónico; null = sin elegir). */
+  championName: string | null;
+  /** Momento (ISO) en que el jugador ocupó/actualizó su estandarte. */
+  confirmedAt: string;
+}
+
+/** Mapa completo de los 5 estandartes (siempre las 5 claves presentes). */
+export type ClashRosterSlots = Record<ClashRosterRole, ClashSlot | null>;
+
+/** Roster activo de Clash del portal web (tabla `clash_rosters`). */
+export interface ClashRoster {
+  id: number;
+  title: string;
+  /** Etiqueta del horario programado del Clash (NULL = sin programar). */
+  scheduledLabel: string | null;
+  slots: ClashRosterSlots;
+  status: ClashRosterStatus;
+  /** URL del póster 5/5 (Cloudinary `ligoleyen/squads` o splash de Riot). */
+  posterUrl: string | null;
+  /** Mensaje del anuncio oficial publicado en #clash-torneos. */
+  discordMessageId: string | null;
+  updatedAt: string;
+}
+
 // ── Configuración de canales del bot (bot_channels) ────────────────────────
 
 export interface BotChannelConfig {

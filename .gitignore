@@ -3,6 +3,10 @@ dist/
 .env
 .env.*.local
 
+# Frontend del portal web LIGOLEYEN (Fase 1): dependencias y build local
+web/node_modules/
+web/dist/
+
 # Bases de datos / artefactos SQLite locales (nunca subir)
 *.db
 *.sqlite

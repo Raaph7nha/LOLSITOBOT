@@ -1,4 +1,4 @@
-import type { LeagueRole, RankedQueueKey } from '../types/app.js';
+import type { ClashRosterRole, LeagueRole, RankedQueueKey } from '../types/app.js';
 import type { RankedQueueType } from '../types/riot.js';
 
 export const QUEUE_IDS = {
@@ -16,6 +16,18 @@ export const RANKED_QUEUES = [
 }>;
 
 export const ROLE_KEYS: readonly LeagueRole[] = ['top', 'jungle', 'mid', 'adc', 'support'];
+
+/**
+ * Las 5 líneas del roster de Clash del portal web (`clash_rosters.slots`).
+ * Claves JSONB en MAYÚSCULAS, fijas y ordenadas TOP → UTILITY.
+ */
+export const CLASH_ROLES: readonly ClashRosterRole[] = [
+  'TOP',
+  'JUNGLE',
+  'MIDDLE',
+  'BOTTOM',
+  'UTILITY',
+];
 
 export const ROLE_LABELS: Record<LeagueRole, string> = {
   top: 'Top',

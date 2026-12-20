@@ -36,6 +36,8 @@ const snowflake = z
 const envSchema = z.object({
   DISCORD_TOKEN: z.string().trim().min(1, 'falta el token del bot'),
   DISCORD_CLIENT_ID: snowflake,
+  /** Secret del application de Discord: firma los tokens de sesión del portal web. */
+  DISCORD_CLIENT_SECRET: z.string().trim().min(1).optional(),
   DISCORD_GUILD_ID: snowflake,
   DISCORD_CHANNEL_ID: snowflake,
   VERIFIED_ROLE_ID: snowflake.optional(),
@@ -61,6 +63,10 @@ const envSchema = z.object({
     .regex(/^[a-z]{2,3}_[A-Z]{2}$/, 'usa un locale como es_ES o en_US')
     .default('es_ES'),
   OPGG_MCP_URL: z.string().trim().url('debe ser una URL válida').default('https://mcp-api.op.gg/mcp'),
+  /** URI de callback OAuth2 registrada en el application de Discord. */
+  DISCORD_REDIRECT_URI: z.string().trim().url('debe ser una URL válida').optional(),
+  /** Origin del frontend del portal web (CORS + redirección post-login). */
+  WEB_ORIGIN: z.string().trim().url('debe ser una URL válida').default('http://localhost:5173'),
   GEMINI_API_KEY: z.string().trim().min(1).optional(),
   GEMINI_TEXT_MODEL: z.string().trim().min(1).default('gemini-3.5-flash-lite'),
   GEMINI_IMAGE_MODEL: z.string().trim().min(1).default('gemini-2.5-flash-image'),
@@ -70,6 +76,8 @@ const envSchema = z.object({
 export interface AppConfig {
   discordToken: string;
   discordClientId: string;
+  /** Secret OAuth2 de Discord; null = login web desactivado limpiamente. */
+  discordClientSecret: string | null;
   discordGuildId: string;
   discordChannelId: string;
   verifiedRoleId: string | null;
@@ -100,6 +108,10 @@ export interface AppConfig {
   riotMaxRetries: number;
   lolLocale: string;
   opggMcpUrl: string;
+  /** Callback OAuth2 explícito; null = se deriva de RENDER_EXTERNAL_URL/localhost. */
+  discordRedirectUri: string | null;
+  /** Origin del frontend web (default `http://localhost:5173`). */
+  webOrigin: string;
   /** API key de Google AI Studio; null = IA desactivada silenciosamente. */
   geminiApiKey: string | null;
   /**
@@ -125,6 +137,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     'WEEKLY_REPORT_CHANNEL_ID',
     'VOICE_CREATOR_CHANNEL_ID',
     'CHAT_CHANNEL_ID',
+    'DISCORD_CLIENT_SECRET',
+    'DISCORD_REDIRECT_URI',
     'GEMINI_API_KEY',
     'GEMINI_TEXT_MODEL',
     'GEMINI_IMAGE_MODEL',
@@ -146,6 +160,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   return {
     discordToken: value.DISCORD_TOKEN,
     discordClientId: value.DISCORD_CLIENT_ID,
+    discordClientSecret: value.DISCORD_CLIENT_SECRET ?? null,
     discordGuildId: value.DISCORD_GUILD_ID,
     discordChannelId: value.DISCORD_CHANNEL_ID,
     verifiedRoleId: value.VERIFIED_ROLE_ID ?? null,
@@ -167,6 +182,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     riotMaxRetries: value.RIOT_MAX_RETRIES,
     lolLocale: value.LOL_LOCALE,
     opggMcpUrl: value.OPGG_MCP_URL,
+    discordRedirectUri: value.DISCORD_REDIRECT_URI ?? null,
+    webOrigin: value.WEB_ORIGIN,
     geminiApiKey: value.GEMINI_API_KEY ?? null,
     geminiTextModel: value.GEMINI_TEXT_MODEL,
     geminiImageModel: value.GEMINI_IMAGE_MODEL,

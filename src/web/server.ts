@@ -1,0 +1,161 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { Client } from 'discord.js';
+import type { AppConfig } from '../config/env.js';
+import type { AppServices } from '../services/index.js';
+import { logger } from '../utils/logger.js';
+import type { WebContext } from './context.js';
+import { HttpError, sendError } from './http.js';
+import { handleClashConfirm, handleClashCurrent, handleClashReset } from './clashRoutes.js';
+import { handleDiscordCallback, handleDiscordLogin, handleMe } from './authRoutes.js';
+import { handleLeaderboard, handlePosts, handlePublishRanking } from './apiRoutes.js';
+
+/**
+ * Servidor HTTP del bot + portal web LIGOLEYEN (Fase 1).
+ *
+ * Sustituye al healthcheck anterior conservando su contrato (Render):
+ * `GET /` y `GET /health` responden 200 `{"status":"ok"}`. Encima expone la
+ * API REST del portal bajo `/api/*` con CORS restringido a `WEB_ORIGIN` y
+ * `credentials: true`:
+ *
+ * - `/api/auth/discord` · `/api/auth/discord/callback` · `/api/auth/me`
+ * - `/api/leaderboard` · `/api/posts` · `/api/posts/publish-ranking`
+ * - `/api/clash/current` · `/api/clash/confirm` · `/api/clash/reset`
+ *
+ * El cliente de Discord se adjunta con `setClient` en cuanto `index.ts` lo
+ * construye (el servidor ya está escuchando para el healthcheck).
+ */
+
+type RouteHandler = (ctx: WebContext, req: IncomingMessage, res: ServerResponse) => Promise<void>;
+
+interface Route {
+  method: string;
+  path: string;
+  handler: RouteHandler;
+}
+
+/** Ruta `GET /api/...` → handler (tablas de auth, API pública y Clash). */
+function buildRoutes(): Route[] {
+  return [
+    // ── Autenticación ligera con Discord OAuth2 ──
+    { method: 'GET', path: '/api/auth/discord', handler: handleDiscordLogin },
+    { method: 'GET', path: '/api/auth/discord/callback', handler: handleDiscordCallback },
+    { method: 'GET', path: '/api/auth/me', handler: handleMe },
+    // ── API pública del portal ──
+    { method: 'GET', path: '/api/leaderboard', handler: handleLeaderboard },
+    { method: 'GET', path: '/api/posts', handler: handlePosts },
+    // ── API protegida ──
+    { method: 'POST', path: '/api/posts/publish-ranking', handler: handlePublishRanking },
+    // ── Clash 5/5 del roster web ──
+    { method: 'GET', path: '/api/clash/current', handler: handleClashCurrent },
+    { method: 'POST', path: '/api/clash/confirm', handler: handleClashConfirm },
+    { method: 'POST', path: '/api/clash/reset', handler: handleClashReset },
+  ];
+}
+
+/** Cabeceras CORS para `WEB_ORIGIN` con credenciales (cookies de sesión). */
+function applyCors(ctx: WebContext, res: ServerResponse): void {
+  res.setHeader('Access-Control-Allow-Origin', ctx.config.webOrigin);
+  res.setHeader('Access-Control-Allow-Credentials', 'true');
+  res.setHeader('Vary', 'Origin');
+}
+
+/** Preflight OPTIONS para `/api/*`: métodos/headers permitidos + caché 24 h. */
+function handleCorsPreflight(ctx: WebContext, res: ServerResponse): void {
+  applyCors(ctx, res);
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+  res.setHeader('Access-Control-Max-Age', '86400');
+  res.writeHead(204);
+  res.end();
+}
+
+export interface WebServer {
+  /** Servidor HTTP ya escuchando (healthcheck + API REST). */
+  server: Server;
+  /** Adjunta el cliente de Discord cuando `index.ts` lo construye. */
+  setClient(client: Client): void;
+  /** Cierra el servidor (shutdown graceful). */
+  close(): void;
+}
+
+/**
+ * Crea y arranca el servidor HTTP en `PORT` (0.0.0.0, mismo contrato que el
+ * healthcheck histórico). Las rutas `/api/*` reciben el contexto compartido;
+ * cualquier otra ruta conserva el 404 JSON anterior.
+ */
+export function startWebServer(deps: { config: AppConfig; services: AppServices }): WebServer {
+  const ctx: WebContext = { config: deps.config, services: deps.services, client: null };
+  const routes = buildRoutes();
+  const port = Number(process.env.PORT || 3000);
+
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    const pathname = url.pathname;
+
+    // Healthcheck histórico (Render): GET / y GET /health → 200 {"status":"ok"}.
+    if (req.method === 'GET' && (pathname === '/' || pathname === '/health')) {
+      const body = JSON.stringify({ status: 'ok' });
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(body),
+      });
+      res.end(body);
+      return;
+    }
+
+    if (!pathname.startsWith('/api')) {
+      sendError(res, 404, 'not_found');
+      return;
+    }
+
+    applyCors(ctx, res);
+    if (req.method === 'OPTIONS') {
+      handleCorsPreflight(ctx, res);
+      return;
+    }
+
+    const method = req.method ?? 'GET';
+    const route = routes.find((candidate) => candidate.method === method && candidate.path === pathname);
+    if (!route) {
+      sendError(res, 404, 'not_found');
+      return;
+    }
+
+    route
+      .handler(ctx, req, res)
+      .catch((error: unknown) => {
+        if (error instanceof HttpError) {
+          if (!res.headersSent) sendError(res, error.status, error.code, error.message);
+          return;
+        }
+        logger.error('Fallo interno en la API del portal web', {
+          method,
+          path: pathname,
+          error,
+        });
+        if (!res.headersSent) sendError(res, 500, 'internal_error');
+      });
+  });
+
+  server.on('error', (error) => {
+    logger.error('Error en el servidor web', { error });
+  });
+
+  server.listen(port, '0.0.0.0', () => {
+    logger.info('Servidor web escuchando (healthcheck + API del portal)', {
+      port,
+      host: '0.0.0.0',
+      webOrigin: ctx.config.webOrigin,
+    });
+  });
+
+  return {
+    server,
+    setClient(client) {
+      ctx.client = client;
+    },
+    close() {
+      server.close();
+    },
+  };
+}
