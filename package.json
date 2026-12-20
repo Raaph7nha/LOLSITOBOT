@@ -10,7 +10,10 @@
   },
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "tsc",
+    "dev:web": "npm --prefix web run dev",
+    "build": "npm run build:bot && npm run build:web",
+    "build:bot": "tsc",
+    "build:web": "npm install --prefix web --no-audit --no-fund && npm --prefix web run build",
     "start": "node dist/index.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "deploy-commands": "tsx src/scripts/deploy-commands.ts",

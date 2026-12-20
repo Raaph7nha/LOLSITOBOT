@@ -1,0 +1,73 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    @apply antialiased scroll-smooth;
+  }
+
+  body {
+    @apply min-h-screen bg-rift-950 font-body text-parchment;
+    /* Resplandor hextech/oro muy sutil, estilo cliente de League of Legends. */
+    background-image:
+      radial-gradient(1100px 560px at 82% -10%, rgba(10, 200, 185, 0.07), transparent 60%),
+      radial-gradient(900px 520px at 8% 112%, rgba(200, 170, 110, 0.06), transparent 60%);
+    background-attachment: fixed;
+  }
+
+  ::selection {
+    @apply bg-gold/30 text-parchment;
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #0b1120;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #785a28;
+    border-radius: 8px;
+    border: 2px solid #0b1120;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #c8aa6e;
+  }
+}
+
+@layer components {
+  /* Panel base con borde dorado sutil, como las tarjetas del cliente de LoL. */
+  .panel {
+    @apply rounded-lg border border-gold-dark/60 bg-rift-900/80 shadow-goldglow backdrop-blur-sm;
+  }
+
+  .panel-header {
+    @apply border-b border-gold-dark/40 bg-gradient-to-r from-rift-850 to-transparent px-5 py-3;
+  }
+
+  .btn-gold {
+    @apply inline-flex items-center justify-center gap-2 rounded border border-gold bg-gradient-to-b from-gold/25 to-gold/5 px-4 py-2 font-display text-sm tracking-wider text-gold-light transition hover:from-gold/40 hover:to-gold/10 hover:shadow-goldglow disabled:cursor-not-allowed disabled:opacity-40;
+  }
+
+  .btn-hextech {
+    @apply inline-flex items-center justify-center gap-2 rounded border border-hextech/70 bg-hextech/10 px-4 py-2 font-display text-sm tracking-wider text-hextech-bright transition hover:bg-hextech/20 hover:shadow-hextech disabled:cursor-not-allowed disabled:opacity-40;
+  }
+
+  .btn-ghost {
+    @apply inline-flex items-center justify-center gap-2 rounded border border-gold-dark/50 px-4 py-2 font-display text-sm tracking-wider text-parchment-dim transition hover:border-gold hover:text-gold-light disabled:cursor-not-allowed disabled:opacity-40;
+  }
+
+  .input-rift {
+    @apply w-full rounded border border-gold-dark/60 bg-rift-950/80 px-3 py-2 text-sm text-parchment outline-none transition placeholder:text-mist/70 focus:border-hextech focus:shadow-hextech;
+  }
+
+  .section-title {
+    @apply font-display text-2xl font-bold tracking-widest text-gold-light;
+  }
+
+  .section-subtitle {
+    @apply mt-1 text-sm text-mist;
+  }
+}

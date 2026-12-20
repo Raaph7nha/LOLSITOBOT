@@ -425,6 +425,8 @@ export async function publishRoast(
       triggerType: trigger.triggerType,
       championName: trigger.championName,
       matchId: trigger.matchId,
+      // El copy publicado queda guardado para el muro de posts del portal web.
+      content: text,
     });
     logger.info('[roast] comentario publicado en el canal de reportes', {
       discordId: trigger.discordId,

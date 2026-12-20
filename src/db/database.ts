@@ -185,6 +185,7 @@ CREATE TABLE IF NOT EXISTS ai_roast_logs (
   trigger_type TEXT NOT NULL,
   champion_name TEXT NULL,
   match_id TEXT NULL,
+  content TEXT NULL,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
@@ -320,6 +321,10 @@ ALTER TABLE custom_events ADD COLUMN IF NOT EXISTS banner_public_id TEXT;
 -- recordatorios 24 h / 1 h del scheduler. banner_public_id permite limpiar.
 ALTER TABLE clash_events ADD COLUMN IF NOT EXISTS banner_url TEXT;
 ALTER TABLE clash_events ADD COLUMN IF NOT EXISTS banner_public_id TEXT;
+-- Texto del comentario sarcástico publicado (muro de posts del portal web):
+-- copy generado por GEMINI_TEXT_MODEL junto al registro de cooldown, para que
+-- GET /api/posts lo muestre sin volver a generar nada.
+ALTER TABLE ai_roast_logs ADD COLUMN IF NOT EXISTS content TEXT;
 `;
 
 const LINKED_USER_INSERT_SQL = `
@@ -506,6 +511,8 @@ export interface RoastLogRecord {
   triggerType: string;
   championName: string | null;
   matchId: string | null;
+  /** Copy publicado (muro de posts); null en registros históricos. */
+  content: string | null;
   createdAt: string;
 }
 
@@ -1964,11 +1971,19 @@ export class BotDatabase {
     triggerType: string;
     championName?: string | null;
     matchId?: string | null;
+    /** Copy publicado (muro de posts del portal web); null si no hay texto. */
+    content?: string | null;
   }): Promise<void> {
     await this.pool.query(
-      `INSERT INTO ai_roast_logs (discord_id, trigger_type, champion_name, match_id)
-       VALUES ($1, $2, $3, $4)`,
-      [entry.discordId, entry.triggerType, entry.championName ?? null, entry.matchId ?? null],
+      `INSERT INTO ai_roast_logs (discord_id, trigger_type, champion_name, match_id, content)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [
+        entry.discordId,
+        entry.triggerType,
+        entry.championName ?? null,
+        entry.matchId ?? null,
+        entry.content ?? null,
+      ],
     );
   }
 
@@ -1983,9 +1998,10 @@ export class BotDatabase {
       trigger_type: string;
       champion_name: string | null;
       match_id: string | null;
+      content: string | null;
       created_at: Date | string;
     }>(
-      `SELECT id, discord_id, trigger_type, champion_name, match_id, created_at
+      `SELECT id, discord_id, trigger_type, champion_name, match_id, content, created_at
        FROM ai_roast_logs
        ORDER BY created_at DESC, id DESC
        LIMIT $1`,
@@ -2005,10 +2021,11 @@ export class BotDatabase {
       trigger_type: string;
       champion_name: string | null;
       match_id: string | null;
+      content: string | null;
       created_at: Date | string;
     }>(
       `SELECT DISTINCT ON (discord_id)
-         id, discord_id, trigger_type, champion_name, match_id, created_at
+         id, discord_id, trigger_type, champion_name, match_id, content, created_at
        FROM ai_roast_logs
        ORDER BY discord_id, created_at DESC, id DESC`,
     );
@@ -2021,6 +2038,7 @@ export class BotDatabase {
     trigger_type: string;
     champion_name: string | null;
     match_id: string | null;
+    content: string | null;
     created_at: Date | string;
   }): RoastLogRecord {
     return {
@@ -2029,6 +2047,7 @@ export class BotDatabase {
       triggerType: row.trigger_type,
       championName: row.champion_name,
       matchId: row.match_id,
+      content: row.content ?? null,
       createdAt:
         row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
     };

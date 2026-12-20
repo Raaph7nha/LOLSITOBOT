@@ -1,0 +1,27 @@
+{
+  "name": "ligoleyen-web",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Portal web LIGOLEYEN (Fase 2): React + Vite + Tailwind CSS con estética Runaterra/Clash para el bot LOLSITOBOT.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "lol-friends-discord-bot": "file:..",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.21",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.17",
+    "typescript": "~5.8.3",
+    "vite": "^5.4.11"
+  }
+}

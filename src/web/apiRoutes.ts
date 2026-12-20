@@ -35,6 +35,8 @@ export interface LastRoastInfo {
   championName: string | null;
   /** `secure_url` cacheada en `event_banners` (Cloudinary); null si no hay. */
   imageUrl: string | null;
+  /** Texto del comentario publicado (copy de Gemini; null si es histórico). */
+  content: string | null;
   createdAt: string;
 }
 
@@ -107,6 +109,7 @@ export async function buildLeaderboardRows(ctx: WebContext): Promise<Leaderboard
         ? {
             triggerType: roast.triggerType,
             championName: roast.championName,
+            content: roast.content,
             imageUrl: roast.championName
               ? banners.get(roastBannerHash(roast.championName, roast.triggerType)) ?? null
               : null,
@@ -206,6 +209,7 @@ export async function handlePosts(
         imageUrl: log.championName
           ? banners.get(roastBannerHash(log.championName, log.triggerType)) ?? null
           : null,
+        content: log.content,
         createdAt: log.createdAt,
       };
     }),

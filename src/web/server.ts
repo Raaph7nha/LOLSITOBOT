@@ -8,6 +8,7 @@ import { HttpError, sendError } from './http.js';
 import { handleClashConfirm, handleClashCurrent, handleClashReset } from './clashRoutes.js';
 import { handleDiscordCallback, handleDiscordLogin, handleMe } from './authRoutes.js';
 import { handleLeaderboard, handlePosts, handlePublishRanking } from './apiRoutes.js';
+import { isSpaAvailable, tryServeStatic } from './static.js';
 
 /**
  * Servidor HTTP del bot + portal web LIGOLEYEN (Fase 1).
@@ -23,6 +24,11 @@ import { handleLeaderboard, handlePosts, handlePublishRanking } from './apiRoute
  *
  * El cliente de Discord se adjunta con `setClient` en cuanto `index.ts` lo
  * construye (el servidor ya está escuchando para el healthcheck).
+ *
+ * Fase 2 (portal web LIGOLEYEN): si existe `web/dist` (build del frontend
+ * React), el mismo proceso sirve la SPA estática en todas las rutas no-`/api`
+ * (`tryServeStatic`), de modo que Render aloja bot + portal sin costo extra.
+ * Sin build del frontend se conserva el contrato histórico (`GET /` → JSON).
  */
 
 type RouteHandler = (ctx: WebContext, req: IncomingMessage, res: ServerResponse) => Promise<void>;
@@ -92,8 +98,8 @@ export function startWebServer(deps: { config: AppConfig; services: AppServices 
     const url = new URL(req.url ?? '/', 'http://localhost');
     const pathname = url.pathname;
 
-    // Healthcheck histórico (Render): GET / y GET /health → 200 {"status":"ok"}.
-    if (req.method === 'GET' && (pathname === '/' || pathname === '/health')) {
+    // Healthcheck histórico (Render): GET /health → 200 {"status":"ok"}.
+    if (req.method === 'GET' && pathname === '/health') {
       const body = JSON.stringify({ status: 'ok' });
       res.writeHead(200, {
         'Content-Type': 'application/json',
@@ -103,36 +109,58 @@ export function startWebServer(deps: { config: AppConfig; services: AppServices 
       return;
     }
 
-    if (!pathname.startsWith('/api')) {
-      sendError(res, 404, 'not_found');
+    if (pathname.startsWith('/api')) {
+      applyCors(ctx, res);
+      if (req.method === 'OPTIONS') {
+        handleCorsPreflight(ctx, res);
+        return;
+      }
+
+      const method = req.method ?? 'GET';
+      const route = routes.find(
+        (candidate) => candidate.method === method && candidate.path === pathname,
+      );
+      if (!route) {
+        sendError(res, 404, 'not_found');
+        return;
+      }
+
+      route
+        .handler(ctx, req, res)
+        .catch((error: unknown) => {
+          if (error instanceof HttpError) {
+            if (!res.headersSent) sendError(res, error.status, error.code, error.message);
+            return;
+          }
+          logger.error('Fallo interno en la API del portal web', {
+            method,
+            path: pathname,
+            error,
+          });
+          if (!res.headersSent) sendError(res, 500, 'internal_error');
+        });
       return;
     }
 
-    applyCors(ctx, res);
-    if (req.method === 'OPTIONS') {
-      handleCorsPreflight(ctx, res);
-      return;
-    }
-
-    const method = req.method ?? 'GET';
-    const route = routes.find((candidate) => candidate.method === method && candidate.path === pathname);
-    if (!route) {
-      sendError(res, 404, 'not_found');
-      return;
-    }
-
-    route
-      .handler(ctx, req, res)
-      .catch((error: unknown) => {
-        if (error instanceof HttpError) {
-          if (!res.headersSent) sendError(res, error.status, error.code, error.message);
+    // Fase 2 (portal web LIGOLEYEN): la SPA compilada (`web/dist`) se sirve
+    // desde este mismo proceso en las rutas no-`/api`. Si no existe el build,
+    // se conserva el contrato histórico: GET / → {"status":"ok"}, resto 404.
+    void tryServeStatic(req, res, pathname)
+      .then((handled) => {
+        if (handled) return;
+        if (req.method === 'GET' && pathname === '/') {
+          const body = JSON.stringify({ status: 'ok' });
+          res.writeHead(200, {
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(body),
+          });
+          res.end(body);
           return;
         }
-        logger.error('Fallo interno en la API del portal web', {
-          method,
-          path: pathname,
-          error,
-        });
+        sendError(res, 404, 'not_found');
+      })
+      .catch((error: unknown) => {
+        logger.error('Fallo sirviendo la SPA estática del portal', { path: pathname, error });
         if (!res.headersSent) sendError(res, 500, 'internal_error');
       });
   });
@@ -142,10 +170,11 @@ export function startWebServer(deps: { config: AppConfig; services: AppServices 
   });
 
   server.listen(port, '0.0.0.0', () => {
-    logger.info('Servidor web escuchando (healthcheck + API del portal)', {
+    logger.info('Servidor web escuchando (healthcheck + API + SPA del portal)', {
       port,
       host: '0.0.0.0',
       webOrigin: ctx.config.webOrigin,
+      spa: isSpaAvailable(),
     });
   });
 
