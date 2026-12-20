@@ -22,7 +22,7 @@ import { logger } from '../utils/logger.js';
 /** Carpeta fija de Cloudinary para los banners de eventos. */
 const BANNER_FOLDER = 'ligoleyen/events';
 
-/** Carpeta de Cloudinary para las imágenes de los roast de #chat-ligoleyen. */
+/** Carpeta de Cloudinary para las imágenes de los roast del canal de reportes. */
 export const ROAST_IMAGE_FOLDER = 'ligoleyen/roasts';
 
 /** Presupuesto de tiempo de la subida del banner (ms). */

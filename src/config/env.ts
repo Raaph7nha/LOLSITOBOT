@@ -103,8 +103,8 @@ export interface AppConfig {
   /** API key de Google AI Studio; null = IA desactivada silenciosamente. */
   geminiApiKey: string | null;
   /**
-   * Modelo de texto para copy corto de anuncios y comentarios sarcásticos de
-   * #chat-ligoleyen (GEMINI_TEXT_MODEL, default `gemini-3.5-flash-lite`).
+   * Modelo de texto para copy corto de anuncios y comentarios sarcásticos del
+   * canal de reportes (GEMINI_TEXT_MODEL, default `gemini-3.5-flash-lite`).
    */
   geminiTextModel: string;
   /** Modelo de imagen para banners de eventos (GEMINI_IMAGE_MODEL). */

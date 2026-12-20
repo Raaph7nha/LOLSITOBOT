@@ -110,11 +110,19 @@ export const OPGG_CLIENT_APP = 'lol-friends-bot/1.0.0';
 export const DEFAULT_EVENTS_CHANNEL_ID = '1557904479213461615';
 
 /**
- * Canal fijo #chat-ligoleyen: destino de los comentarios sarcásticos/de humor
- * generado por IA (roastService). NUNCA debe modificarse ni publicarse en otro
- * canal; los demás canales fijos del servidor no se tocan.
+ * Canal fijo #chat-ligoleyen: chat normal del servidor. Los comentarios
+ * sarcásticos/de humor generado por IA ya NO se publican aquí (se redirigen al
+ * canal de reportes `REPORTES_LOLSITO_CHANNEL_ID`). NUNCA debe modificarse.
  */
 export const CHAT_LIGOLEYEN_CHANNEL_ID = '1557880018032402503';
+
+/**
+ * Canal de reportes LOLSITO (`1557880079407906909`, mismo ID que las alertas
+ * de rank): destino de TODAS las publicaciones de comentarios sarcásticos/de
+ * humor generado por IA (ciclo automático de roastService con cooldown de 1 h
+ * y slash command `/comentario`). #chat-ligoleyen queda libre para chat normal.
+ */
+export const REPORTES_LOLSITO_CHANNEL_ID = '1557880079407906909';
 
 /** Cooldown estricto por persona de los roast: 1 hora (tabla `ai_roast_logs`). */
 export const ROAST_COOLDOWN_MS = 60 * 60 * 1000;

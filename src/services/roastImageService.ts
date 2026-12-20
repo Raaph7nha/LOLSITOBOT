@@ -4,8 +4,8 @@ import type { EventBannerCacheStore } from './cloudinaryService.js';
 import type { DdragonService } from './ddragonService.js';
 
 /**
- * Imagen temática del campeón para cada comentario sarcástico de
- * #chat-ligoleyen, reutilizando el pipeline de banners (caché `event_banners`
+ * Imagen temática del campeón para cada comentario sarcástico del canal de
+ * reportes LOLSITO, reutilizando el pipeline de banners (caché `event_banners`
  * en Neon + subida a Cloudinary) con este orden de prioridad:
  *
  * 1. Caché Neon (`event_banners`) con `banner_hash = 'roast:' +

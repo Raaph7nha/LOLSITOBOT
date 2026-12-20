@@ -4,7 +4,7 @@ import {
   SlashCommandBuilder,
   type ChatInputCommandInteraction,
 } from 'discord.js';
-import { CHAT_LIGOLEYEN_CHANNEL_ID, COLORS } from '../config/constants.js';
+import { COLORS, REPORTES_LOLSITO_CHANNEL_ID } from '../config/constants.js';
 import { generateRoastContent } from '../services/geminiService.js';
 import {
   buildFallbackRoastText,
@@ -23,7 +23,7 @@ import { pickRandom } from '../utils/text.js';
 
 /**
  * `/comentario`: modo MANUAL de prueba del sistema de comentarios sarcásticos
- * de #chat-ligoleyen. Analiza las últimas 5 partidas reales del jugador en la
+ * del canal de reportes. Analiza las últimas 5 partidas reales del jugador en la
  * Riot API (Match-V5), detecta la situación (o arma un contexto general), y
  * reutiliza EXACTAMENTE el mismo generador de texto (`GEMINI_TEXT_MODEL`,
  * default `gemini-3.5-flash-lite`, con fallback local) y el mismo pipeline de
@@ -33,7 +33,7 @@ import { pickRandom } from '../utils/text.js';
  * A diferencia del flujo automático, este comando NO aplica el cooldown de
  * 1 hora ni el dedup por `match_id`, y NO registra en `ai_roast_logs`: permite
  * pruebas seguidas sin bloqueos. La publicación final sale en el canal fijo
- * #chat-ligoleyen (`1557880018032402503`) y la respuesta efímera muestra un
+ * de reportes LOLSITO (`1557880079407906909`) y la respuesta efímera muestra un
  * diagnóstico completo al ejecutante.
  */
 
@@ -173,25 +173,25 @@ export async function execute(
 
     // 5) Imagen con el mismo pipeline (caché → Cloudflare Workers AI con el
     //    `imagePrompt` de Gemini → Cloudinary → Data Dragon) y publicación en
-    //    #chat-ligoleyen. `sendRoastMessage` NO registra en `ai_roast_logs`
+    //    el canal de reportes. `sendRoastMessage` NO registra en `ai_roast_logs`
     //    (pruebas seguidas).
     const sent = await sendRoastMessage(context, trigger, text, geminiContent?.imagePrompt ?? null);
     if (!sent) {
       await interaction.editReply({
         content:
-          '❌ No pude publicar el comentario en #chat-ligoleyen. Revisa los logs `[roast]` en Render.',
+          '❌ No pude publicar el comentario en el canal de reportes. Revisa los logs `[roast]` en Render.',
       });
       return;
     }
 
     // 6) Diagnóstico efímero para quien ejecutó el comando.
     const guildId = interaction.guildId ?? context.config.discordGuildId;
-    const messageLink = `https://discord.com/channels/${guildId}/${CHAT_LIGOLEYEN_CHANNEL_ID}/${sent.message.id}`;
+    const messageLink = `https://discord.com/channels/${guildId}/${REPORTES_LOLSITO_CHANNEL_ID}/${sent.message.id}`;
     const diagnostic = new EmbedBuilder()
       .setColor(COLORS.info)
       .setTitle('🧪 /comentario — diagnóstico')
       .setDescription(
-        `Comentario publicado en <#${CHAT_LIGOLEYEN_CHANNEL_ID}> · [ver mensaje](${messageLink})`,
+        `Comentario publicado en <#${REPORTES_LOLSITO_CHANNEL_ID}> · [ver mensaje](${messageLink})`,
       )
       .addFields(
         {

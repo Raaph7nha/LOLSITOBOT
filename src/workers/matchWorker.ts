@@ -227,7 +227,7 @@ export class MatchWorker {
     }
     if (!announced) return;
 
-    // Comentarios sarcásticos en #chat-ligoleyen (cooldown estricto de 1 h por
+    // Comentarios sarcásticos en el canal de reportes (cooldown estricto de 1 h por
     // persona + dedup por match_id; solo tras un anuncio exitoso). Nunca
     // bloquea el ciclo: cada evaluación captura sus propios errores.
     const linkedPuuids = new Set(linkedByPuuid.keys());

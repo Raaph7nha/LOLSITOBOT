@@ -171,7 +171,7 @@ CREATE TABLE IF NOT EXISTS event_banners (
 );
 
 -- Cooldown de 1 hora por persona de los comentarios sarcásticos de
--- #chat-ligoleyen (roastService): un registro por comentario publicado.
+-- canal de reportes (roastService): un registro por comentario publicado.
 -- match_id deduplica por partida (una partida nunca se comenta dos veces).
 CREATE TABLE IF NOT EXISTS ai_roast_logs (
   id SERIAL PRIMARY KEY,

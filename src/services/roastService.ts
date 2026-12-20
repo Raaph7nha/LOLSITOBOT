@@ -4,7 +4,7 @@ import {
   type SendableChannels,
 } from 'discord.js';
 import {
-  CHAT_LIGOLEYEN_CHANNEL_ID,
+  REPORTES_LOLSITO_CHANNEL_ID,
   COLORS,
   RANKED_QUEUE_IDS,
 } from '../config/constants.js';
@@ -25,8 +25,9 @@ import { generateRoastContent } from './geminiService.js';
 import { getRoastImage } from './roastImageService.js';
 
 /**
- * Comentarios sarcásticos y de humor amistoso en #chat-ligoleyen
- * (`CHAT_LIGOLEYEN_CHANNEL_ID`), disparados por situaciones REALES de la Riot
+ * Comentarios sarcásticos y de humor amistoso publicados en el canal de
+ * reportes LOLSITO (`REPORTES_LOLSITO_CHANNEL_ID` = `1557880079407906909`),
+ * disparados por situaciones REALES de la Riot
  * API detectadas en el ciclo de match tracking (`MatchWorker`):
  *
  * - `carry_mvp`: victoria como MVP/carry (KDA ≥ 5 con 10+ kills, o mayor daño
@@ -41,7 +42,8 @@ import { getRoastImage } from './roastImageService.js';
  * `match_id` (tabla `ai_roast_logs`), texto con `GEMINI_TEXT_MODEL`
  * (default `gemini-3.5-flash-lite`; fallback local aleatorio ante fallos) e
  * imagen temática del campeón (caché → Cloudflare Workers AI → Data Dragon).
- * Solo se publica en #chat-ligoleyen: jamás en los demás canales fijos.
+ * Solo se publica en el canal de reportes: #chat-ligoleyen queda libre para
+ * chat normal y los demás canales fijos no se tocan.
  */
 
 export type RoastTriggerType =
@@ -322,22 +324,22 @@ export function buildGeneralRoastContext(
   };
 }
 
-// ── Publicación en #chat-ligoleyen ──────────────────────────────────────────
+// ── Publicación en el canal de reportes LOLSITO ─────────────────────────────
 
-/** Fetch del canal fijo #chat-ligoleyen; null si no existe o no es sendable. */
+/** Fetch del canal de reportes LOLSITO; null si no existe o no es sendable. */
 async function fetchRoastChannel(context: BotContext): Promise<SendableChannels | null> {
   try {
-    const channel = await context.client.channels.fetch(CHAT_LIGOLEYEN_CHANNEL_ID);
+    const channel = await context.client.channels.fetch(REPORTES_LOLSITO_CHANNEL_ID);
     if (!channel || !channel.isSendable()) {
-      logger.warn('[roast] el canal #chat-ligoleyen no existe o no admite mensajes', {
-        channelId: CHAT_LIGOLEYEN_CHANNEL_ID,
+      logger.warn('[roast] el canal de reportes no existe o no admite mensajes', {
+        channelId: REPORTES_LOLSITO_CHANNEL_ID,
       });
       return null;
     }
     return channel;
   } catch (error) {
-    logger.error('[roast] no se pudo acceder al canal #chat-ligoleyen', {
-      channelId: CHAT_LIGOLEYEN_CHANNEL_ID,
+    logger.error('[roast] no se pudo acceder al canal de reportes', {
+      channelId: REPORTES_LOLSITO_CHANNEL_ID,
       error,
     });
     return null;
@@ -346,7 +348,7 @@ async function fetchRoastChannel(context: BotContext): Promise<SendableChannels 
 
 /**
  * Envía el Embed limpio (comentario + estadísticas breves + imagen del
- * campeón) a #chat-ligoleyen con mención al jugador. NO registra el roast en
+ * campeón) al canal de reportes con mención al jugador. NO registra el roast en
  * `ai_roast_logs`: lo usan tanto el flujo automático (que después registra el
  * cooldown) como el modo manual `/comentario` (que omite el registro a
  * propósito para permitir pruebas seguidas). Nunca lanza.
@@ -394,7 +396,7 @@ export async function sendRoastMessage(
     });
     return { message, imageUrl: image.imageUrl, source: image.source };
   } catch (error) {
-    logger.error('[roast] no se pudo publicar el comentario en #chat-ligoleyen', {
+    logger.error('[roast] no se pudo publicar el comentario en el canal de reportes', {
       discordId: trigger.discordId,
       triggerType: trigger.triggerType,
       error,
@@ -404,7 +406,7 @@ export async function sendRoastMessage(
 }
 
 /**
- * Publica el Embed en #chat-ligoleyen y, solo tras un envío exitoso, registra
+ * Publica el Embed en el canal de reportes y, solo tras un envío exitoso, registra
  * el roast en `ai_roast_logs` (cooldown estricto de 1 hora por persona y dedup
  * por `match_id`). Nunca lanza.
  */
@@ -424,7 +426,7 @@ export async function publishRoast(
       championName: trigger.championName,
       matchId: trigger.matchId,
     });
-    logger.info('[roast] comentario publicado en #chat-ligoleyen', {
+    logger.info('[roast] comentario publicado en el canal de reportes', {
       discordId: trigger.discordId,
       triggerType: trigger.triggerType,
       champion: trigger.championName,
@@ -509,6 +511,6 @@ export async function maybeRoastPendingMatch(
   const text = geminiContent?.roast ?? buildFallbackRoastText(trigger, item.payload);
 
   // 5) Imagen del campeón (el `imagePrompt` de Gemini se pasa al generador de
-  //    Cloudflare Workers AI) + Embed en #chat-ligoleyen + registro del cooldown.
+  //    Cloudflare Workers AI) + Embed en el canal de reportes + registro del cooldown.
   await publishRoast(context, trigger, text, geminiContent?.imagePrompt ?? null);
 }

@@ -340,7 +340,7 @@ export async function generateEventCopy(
   }
 }
 
-// ── Comentarios sarcásticos de #chat-ligoleyen (roastService) ───────────────
+// ── Comentarios sarcásticos del canal de reportes (roastService) ────────────
 
 export interface RoastTextRequest {
   /** Discord id del jugador (se menciona como `<@discordId>` en el texto). */
