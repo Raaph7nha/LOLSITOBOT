@@ -9,6 +9,7 @@ import type {
   ScheduledJob,
 } from '../types/app.js';
 import { runCustomEventReminders } from '../services/customEventService.js';
+import { runPartyLobbyExpiry } from '../services/partyLobbyService.js';
 import { sendWeeklyReport } from '../services/weeklyReportService.js';
 import { logger } from '../utils/logger.js';
 import {
@@ -229,6 +230,17 @@ export class SchedulerWorker {
         await runCustomEventReminders(this.options.context);
       } catch (error) {
         logger.error('Falló el barrido de recordatorios de eventos personalizados', {
+          error,
+        });
+      }
+
+      // Salas /buscar-equipo: expiración automática de las salas `open` con
+      // más de 2 horas de antigüedad (`status = 'expired'` + botones
+      // deshabilitados). Try/catch propio: un fallo aquí no afecta al scheduler.
+      try {
+        await runPartyLobbyExpiry(this.options.context);
+      } catch (error) {
+        logger.error('Falló el barrido de expiración de salas /buscar-equipo', {
           error,
         });
       }

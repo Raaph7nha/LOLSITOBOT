@@ -39,6 +39,7 @@ import {
 } from './services/stackRoomService.js';
 import { handleStacksButton } from './services/stackService.js';
 import { TeamLobbyService } from './services/teamLobbyService.js';
+import { handlePartyLobbyButton } from './services/partyLobbyService.js';
 import { registerGuildCommands } from './scripts/registerGuildCommands.js';
 import type { BotContext } from './types/bot.js';
 import { DM_FORMAT_HINT, sendLinkReminderDM } from './utils/dmReminder.js';
@@ -277,6 +278,11 @@ async function main(): Promise<void> {
       try {
         if (interaction.customId.startsWith('team_')) {
           await teamLobbies.handleButton(interaction);
+        } else if (interaction.customId.startsWith('lobby:')) {
+          // Salas interactivas de /buscar-equipo: cupos por rol, llamar
+          // faltantes, salir y cerrar (el estado vive en Neon `party_lobbies`
+          // y se resuelve por message.id: sobrevive a reinicios de Render).
+          await handlePartyLobbyButton(interaction, context);
         } else if (interaction.customId.startsWith('chan:')) {
           // Setup de canales del bot: chan:new:<key> / chan:pick:<key>
           await handleChannelSetupButton(interaction, context);

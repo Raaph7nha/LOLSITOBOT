@@ -276,3 +276,45 @@ export interface CustomEvent {
   /** public_id del banner en Cloudinary (NULL = no hostado o sin limpieza). */
   bannerPublicId: string | null;
 }
+
+// ── Salas interactivas de /buscar-equipo (party_lobbies) ────────────────────
+
+/** Modalidades seleccionables en el comando `/buscar-equipo`. */
+export type PartyLobbyMode =
+  | 'Flex (5v5)'
+  | 'Dúo SoloQ (2)'
+  | 'ARAM / Normales (5)'
+  | 'Clash (5v5)';
+
+/** `open` reclutando · `full` completa · `closed` cerrada · `expired` caducada. */
+export type PartyLobbyStatus = 'open' | 'full' | 'closed' | 'expired';
+
+/** Claves de cupo de la sala: las 5 líneas + Fill. */
+export type PartySlotKey = 'top' | 'jg' | 'mid' | 'adc' | 'supp' | 'fill';
+
+/**
+ * Sala interactiva publicada en #chat-ligoleyen por `/buscar-equipo`: cupos
+ * por rol (JSONB rol → Discord id), botones persistentes vía `message_id`
+ * (sobreviven a reinicios de Render), cooldown de 10 min del «llamar
+ * faltantes» (`last_ping_at`), póster IA de la escuadra (`poster_url`) y
+ * expiración automática a las 2 h (`status = 'expired'`).
+ */
+export interface PartyLobby {
+  id: number;
+  /** Mensaje del embed publicado (clave de los botones persistentes). */
+  messageId: string | null;
+  channelId: string;
+  creatorId: string;
+  mode: PartyLobbyMode;
+  /** Integrantes necesarios para `full` (2 en Dúo, 5 en el resto). */
+  targetSize: number;
+  note: string | null;
+  /** Rol → Discord id del miembro que lo ocupa (solo cupos ocupados). */
+  slots: Partial<Record<PartySlotKey, string>>;
+  status: PartyLobbyStatus;
+  /** Último «llamar faltantes» (cooldown de 10 min). */
+  lastPingAt: string | null;
+  /** URL del póster IA (Cloudinary) o splash de Data Dragon como respaldo. */
+  posterUrl: string | null;
+  createdAt: string;
+}

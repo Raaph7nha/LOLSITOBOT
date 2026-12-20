@@ -13,6 +13,8 @@ import type {
   LiveScoutAlert,
   MatchReportRow,
   MatchReportStatus,
+  PartyLobby,
+  PartySlotKey,
   ScheduledJob,
   ScheduledJobSchedule,
   ScheduledJobType,
@@ -260,6 +262,29 @@ CREATE TABLE IF NOT EXISTS stack_rooms (
   announcement_message_id TEXT
 );
 
+-- Salas interactivas de /buscar-equipo publicadas en #chat-ligoleyen: cupos
+-- por rol en JSONB (slots), botones persistentes (message_id UNIQUE → los
+-- botones siguen funcionando aunque el bot se reinicie en Render), cooldown
+-- de 10 min del «llamar faltantes» (last_ping_at), póster IA de la escuadra
+-- (poster_url, solo URLs) y expiración automática a las 2 h (status).
+CREATE TABLE IF NOT EXISTS party_lobbies (
+  id SERIAL PRIMARY KEY,
+  message_id TEXT UNIQUE NULL,
+  channel_id TEXT NOT NULL,
+  creator_id TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  target_size INT NOT NULL,
+  note TEXT NULL,
+  slots JSONB NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'open',
+  last_ping_at TIMESTAMPTZ NULL,
+  poster_url TEXT NULL,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_party_lobbies_status_created
+  ON party_lobbies (status, created_at);
+
 -- Migraciones idempotentes (columnas añadidas a tablas ya existentes en Neon;
 -- ADD COLUMN IF NOT EXISTS no-op en bases nuevas donde el CREATE ya las incluye).
 ALTER TABLE clash_events ADD COLUMN IF NOT EXISTS discord_event_id TEXT;
@@ -430,6 +455,21 @@ interface StackRoomRecord {
   announcement_message_id: string | null;
 }
 
+interface PartyLobbyRecord {
+  id: number;
+  message_id: string | null;
+  channel_id: string;
+  creator_id: string;
+  mode: string;
+  target_size: number;
+  note: string | null;
+  slots: unknown;
+  status: string;
+  last_ping_at: Date | string | null;
+  poster_url: string | null;
+  created_at: Date | string;
+}
+
 interface CustomEventRecord {
   id: number;
   guild_id: string;
@@ -454,6 +494,24 @@ interface CustomEventRecord {
 function jsonbToStringArray(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value.filter((item): item is string => typeof item === 'string');
+}
+
+/** Claves de cupo válidas de `party_lobbies.slots` (coinciden con `PartySlotKey`). */
+const PARTY_LOBBY_SLOT_KEYS: readonly string[] = ['top', 'jg', 'mid', 'adc', 'supp', 'fill'];
+
+/** Estados válidos de `party_lobbies.status`. */
+const PARTY_LOBBY_STATUSES: readonly string[] = ['open', 'full', 'closed', 'expired'];
+
+/** JSONB → `Partial<Record<PartySlotKey, string>>` (ignora claves/valores inválidos). */
+function parsePartySlots(value: unknown): PartyLobby['slots'] {
+  const slots: PartyLobby['slots'] = {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return slots;
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    if (PARTY_LOBBY_SLOT_KEYS.includes(key) && typeof item === 'string') {
+      slots[key as PartySlotKey] = item;
+    }
+  }
+  return slots;
 }
 
 /** TIMESTAMPTZ (Date | string | null) → ISO string | null. */
@@ -1115,6 +1173,134 @@ export class BotDatabase {
     await this.pool.query('DELETE FROM stack_rooms WHERE channel_id = $1', [channelId]);
   }
 
+  // ── Salas interactivas de /buscar-equipo (party_lobbies) ───────────────────
+
+  /** Inserta una sala nueva (status `open`) y devuelve su `id`. */
+  async createPartyLobby(lobby: {
+    channelId: string;
+    creatorId: string;
+    mode: string;
+    targetSize: number;
+    note: string | null;
+    slots: PartyLobby['slots'];
+  }): Promise<number> {
+    const rows = await this.selectRows<IdRecord>(
+      `INSERT INTO party_lobbies (channel_id, creator_id, mode, target_size, note, slots, status)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, 'open')
+       RETURNING id`,
+      [
+        lobby.channelId,
+        lobby.creatorId,
+        lobby.mode,
+        lobby.targetSize,
+        lobby.note,
+        JSON.stringify(lobby.slots),
+      ],
+    );
+    return firstReturningId(rows);
+  }
+
+  /**
+   * Sala cuyo embed es `messageId`. Es la consulta que enrutan TODOS los
+   * botones `lobby:*`: el estado vive en Neon, así que los botones siguen
+   * funcionando aunque el bot se reinicie en Render.
+   */
+  async getPartyLobbyByMessageId(messageId: string): Promise<PartyLobby | null> {
+    const rows = await this.selectRows<PartyLobbyRecord>(
+      'SELECT * FROM party_lobbies WHERE message_id = $1',
+      [messageId],
+    );
+    return rows[0] ? this.mapPartyLobby(rows[0]) : null;
+  }
+
+  async getPartyLobbyById(id: number): Promise<PartyLobby | null> {
+    const rows = await this.selectRows<PartyLobbyRecord>(
+      'SELECT * FROM party_lobbies WHERE id = $1',
+      [id],
+    );
+    return rows[0] ? this.mapPartyLobby(rows[0]) : null;
+  }
+
+  /** Guarda el id del mensaje del embed publicado (lo buscan los botones). */
+  async setPartyLobbyMessageId(id: number, messageId: string): Promise<void> {
+    await this.pool.query('UPDATE party_lobbies SET message_id = $1 WHERE id = $2', [
+      messageId,
+      id,
+    ]);
+  }
+
+  /** Sustituye el mapa completo de cupos (rol → Discord id). */
+  async updatePartyLobbySlots(id: number, slots: PartyLobby['slots']): Promise<void> {
+    await this.pool.query('UPDATE party_lobbies SET slots = $1::jsonb WHERE id = $2', [
+      JSON.stringify(slots),
+      id,
+    ]);
+  }
+
+  /**
+   * Transición atómica `open → full`: devuelve true SOLO para quien llenó el
+   * último cupo (evita duplicar el aviso/póster si dos pulsaciones llegan a la
+   * vez o tras un reinicio).
+   */
+  async claimPartyLobbyFull(id: number): Promise<boolean> {
+    const result = await this.pool.query(
+      "UPDATE party_lobbies SET status = 'full' WHERE id = $1 AND status = 'open'",
+      [id],
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  /**
+   * Cooldown atómico del «llamar faltantes» (10 min por sala): marca
+   * `last_ping_at = NOW()` solo si el cooldown venció; true = ping publicado.
+   */
+  async claimPartyLobbyPing(id: number, cooldownMs: number): Promise<boolean> {
+    const result = await this.pool.query(
+      `UPDATE party_lobbies SET last_ping_at = NOW()
+       WHERE id = $1 AND status = 'open'
+         AND (last_ping_at IS NULL OR last_ping_at < NOW() - ($2::bigint * INTERVAL '1 millisecond'))`,
+      [id, cooldownMs],
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  /** `open`/`full` → `closed`|`expired`; true solo si la fila seguía activa. */
+  async setPartyLobbyStatus(id: number, status: 'closed' | 'expired'): Promise<boolean> {
+    const result = await this.pool.query(
+      "UPDATE party_lobbies SET status = $2 WHERE id = $1 AND status IN ('open', 'full')",
+      [id, status],
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  /** Transición atómica `open → expired` (barrido de las 2 h). */
+  async claimPartyLobbyExpired(id: number): Promise<boolean> {
+    const result = await this.pool.query(
+      "UPDATE party_lobbies SET status = 'expired' WHERE id = $1 AND status = 'open'",
+      [id],
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  /** Guarda la URL del póster de la escuadra (Cloudinary o splash de Riot). */
+  async setPartyLobbyPoster(id: number, posterUrl: string): Promise<void> {
+    await this.pool.query('UPDATE party_lobbies SET poster_url = $1 WHERE id = $2', [
+      posterUrl,
+      id,
+    ]);
+  }
+
+  /** Salas `open` con más de `olderThanMs` de antigüedad (expiración 2 h). */
+  async listExpiredOpenPartyLobbies(olderThanMs: number): Promise<PartyLobby[]> {
+    const rows = await this.selectRows<PartyLobbyRecord>(
+      `SELECT * FROM party_lobbies
+       WHERE status = 'open'
+         AND created_at < NOW() - ($1::bigint * INTERVAL '1 millisecond')`,
+      [olderThanMs],
+    );
+    return rows.map((row) => this.mapPartyLobby(row));
+  }
+
   // ── Canales de voz temporales (temp_voice_channels) ──────────────────────
 
   /** Registra un canal temporal de team con `empty_since = NOW()`. */
@@ -1756,6 +1942,25 @@ export class BotDatabase {
         row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at,
       announcementChannelId: row.announcement_channel_id,
       announcementMessageId: row.announcement_message_id,
+    };
+  }
+
+  private mapPartyLobby(row: PartyLobbyRecord): PartyLobby {
+    return {
+      id: row.id,
+      messageId: row.message_id,
+      channelId: row.channel_id,
+      creatorId: row.creator_id,
+      mode: row.mode as PartyLobby['mode'],
+      targetSize: row.target_size,
+      note: row.note,
+      slots: parsePartySlots(row.slots),
+      status: PARTY_LOBBY_STATUSES.includes(row.status)
+        ? (row.status as PartyLobby['status'])
+        : 'open',
+      lastPingAt: timestamptzToIsoOrNull(row.last_ping_at),
+      posterUrl: row.poster_url,
+      createdAt: timestamptzToIsoOrNull(row.created_at) ?? '',
     };
   }
 

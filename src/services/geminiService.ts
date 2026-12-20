@@ -111,7 +111,7 @@ async function callGenerateContent(
 }
 
 /** WARN específico según el tipo de fallo (cuota/billing, timeout u otro). */
-function logGeminiFailure(kind: 'banner' | 'copy' | 'roast', model: string, error: unknown): void {
+function logGeminiFailure(kind: 'banner' | 'copy' | 'roast' | 'squad', model: string, error: unknown): void {
   if (error instanceof GeminiApiError && (error.status === 403 || error.status === 429)) {
     logger.warn(
       `Google AI Studio rechazó la generación del ${kind} (cuota/billing ${error.status}); se continúa sin IA`,
@@ -551,4 +551,190 @@ export async function generateRoastText(
 ): Promise<string | null> {
   const content = await generateRoastContent(config, request);
   return content?.roast ?? null;
+}
+
+// ── Póster de escuadra de /buscar-equipo (party_lobbies) ────────────────────
+
+/** Datos reales de un integrante de la sala para el prompt del póster. */
+export interface SquadMemberFacts {
+  /** Riot ID (`Nombre#TAG`) o `sin vincular` si no tiene cuenta ligada. */
+  riotId: string;
+  /** Rol que ocupa en la sala (Top, Jg, Mid, Adc, Supp, Fill). */
+  roleLabel: string;
+  /** Elo actual (p. ej. `Oro II · 45 LP`) o `sin elo`. */
+  rankText: string;
+  /** Campeones principales (máx. 3); vacío si no se pudieron resolver. */
+  champions: string[];
+}
+
+export interface SquadContentRequest {
+  /** Modalidad de la sala (p. ej. `Flex (5v5)`). */
+  mode: string;
+  /** Nota opcional del creador (máx. 100 caracteres). */
+  note: string | null;
+  /** Integrantes de la escuadra completa. */
+  members: SquadMemberFacts[];
+}
+
+/** Resultado de la llamada única: copy épico + prompt de imagen. */
+export interface SquadContent {
+  /** Frase épica/divertida en español (< 220 caracteres); null si falló. */
+  hypeCopy: string | null;
+  /** Descripción visual en inglés (300–450 caracteres); null si falló. */
+  imagePrompt: string | null;
+}
+
+/** Límite duro del hype copy (< 220 caracteres exigidos por la sala). */
+const MAX_HYPE_LENGTH = 219;
+
+/** Payload JSON esperado de la respuesta estructurada del póster. */
+interface SquadJsonPayload {
+  hypeCopy?: unknown;
+  imagePrompt?: unknown;
+}
+
+/**
+ * Prompt del póster estructurado: UNA sola llamada a `GEMINI_TEXT_MODEL`
+ * (default `gemini-3.5-flash-lite`) que devuelve un JSON con `hypeCopy`
+ * (español, < 220 caracteres, presentación épica/divertida de la escuadra) e
+ * `imagePrompt` (inglés, 300–450 caracteres, los campeones REALES de League
+ * of Legends posando juntos como escuadrón en Summoner's Rift, estilo splash
+ * art épico de Runaterra, sin texto en la imagen).
+ */
+export function buildSquadContentPrompt(request: SquadContentRequest): string {
+  const memberLines = request.members.map((member, index) => {
+    const champions =
+      member.champions.length > 0
+        ? member.champions.join(', ')
+        : 'sin campeón main conocido';
+    return `${index + 1}. Rol ${member.roleLabel}: ${member.riotId} — ${member.rankText}. Campeones principales: ${champions}.`;
+  });
+  const noteLine = request.note?.trim()
+    ? ` Nota del creador: "${truncate(request.note.trim(), 100)}".`
+    : '';
+  return [
+    'Eres el narrador épico del servidor de Discord de League of Legends "LIGOLEYEN".',
+    'Responde UN solo objeto JSON valido (sin markdown y sin texto fuera del JSON) con exactamente dos campos de texto: "hypeCopy" e "imagePrompt".',
+    `La sala interactiva /buscar-equipo «${request.mode}» acaba de llenarse con esta escuadra:${noteLine}`,
+    ...memberLines,
+    'Campo "hypeCopy" (español): UNA frase épica y divertida (máximo 219 caracteres) que presente a la escuadra como el arranque de una final de los Worlds; puede mencionar sus campeones o rangos; sin comillas, sin markdown, sin emojis al inicio y sin mencionar que fue generada por IA.',
+    'Campo "imagePrompt" (inglés, 300-450 caracteres): descripción visual precisa para el generador @cf/black-forest-labs/flux-1-schnell; describe a los campeones REALES de League of Legends de la lista (usa sus nombres en inglés) posando juntos como una escuadra heroica en Summoner\'s Rift, estilo splash art épico de Runaterra, iluminación cinematográfica y pintura digital de altísimo detalle; cierra el campo SIEMPRE con: absolutely no text, no letters, no words, no numbers, no logos, no watermarks and no UI elements; pure artwork only.',
+  ].join(' ');
+}
+
+/** Extrae el objeto JSON tolerando cercas de código y texto residuo. */
+function parseSquadJsonPayload(raw: string): SquadJsonPayload | null {
+  const cleaned = raw.replace(/```[a-zA-Z]*/g, '').trim();
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  if (start === -1 || end <= start) return null;
+  try {
+    return JSON.parse(cleaned.slice(start, end + 1)) as SquadJsonPayload;
+  } catch {
+    return null;
+  }
+}
+
+/** Limpia el hype copy: sin comillas, espacios colapsados y < 220 caracteres. */
+function sanitizeHypeCopy(text: string): string | null {
+  const clean = text
+    .replace(/^["'«»“”]+|["'«»“”]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return null;
+  return truncate(clean, MAX_HYPE_LENGTH);
+}
+
+/** Resuelve el `imagePrompt`: se exige contenido razonable (>= 100 chars). */
+function resolveSquadImagePrompt(raw: unknown): string | null {
+  const cleaned =
+    typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim() : '';
+  if (cleaned.length >= 100) return cleaned.slice(0, 450);
+  return null;
+}
+
+/**
+ * Genera en UNA sola llamada el `hypeCopy` y el `imagePrompt` del póster de
+ * la escuadra con `GEMINI_TEXT_MODEL` (default `gemini-3.5-flash-lite`),
+ * pidiendo JSON estructurado (`responseMimeType` + `responseSchema`; si el
+ * modelo la rechaza con 400 se reintenta solo con `responseMimeType`). Si el
+ * modelo configurado devuelve 404, intenta UNA vez con `gemini-3-flash-preview`.
+ * Nunca lanza: ante cualquier fallo loguea WARN y devuelve null (el orquestador
+ * del póster usa sus respaldos locales).
+ */
+export async function generateSquadContent(
+  config: AppConfig,
+  request: SquadContentRequest,
+): Promise<SquadContent | null> {
+  if (!isGeminiEnabled(config)) return null;
+
+  const prompt = buildSquadContentPrompt(request);
+  const models =
+    config.geminiTextModel === GEMINI_ROAST_FALLBACK_MODEL
+      ? [config.geminiTextModel]
+      : [config.geminiTextModel, GEMINI_ROAST_FALLBACK_MODEL];
+
+  for (let index = 0; index < models.length; index += 1) {
+    const model = models[index] as string;
+    try {
+      let data: GeminiGenerateContentResponse;
+      try {
+        data = await callGenerateContent(config, model, {
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.9,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: 'object',
+              properties: {
+                hypeCopy: { type: 'string' },
+                imagePrompt: { type: 'string' },
+              },
+              required: ['hypeCopy', 'imagePrompt'],
+            },
+          },
+        });
+      } catch (error) {
+        // Despliegues que rechazan `responseSchema` (400): reintenta una vez
+        // con JSON forzado solo por `responseMimeType`.
+        if (error instanceof GeminiApiError && error.status === 400) {
+          data = await callGenerateContent(config, model, {
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            generationConfig: { temperature: 0.9, responseMimeType: 'application/json' },
+          });
+        } else {
+          throw error;
+        }
+      }
+
+      const raw = extractText(data);
+      if (!raw) {
+        logger.warn('Google AI Studio devolvió texto vacío para el póster de la escuadra', {
+          model,
+          blockReason: data.promptFeedback?.blockReason ?? null,
+        });
+        return null;
+      }
+
+      const parsed = parseSquadJsonPayload(raw);
+      return {
+        hypeCopy: sanitizeHypeCopy(
+          typeof parsed?.hypeCopy === 'string' ? parsed.hypeCopy : '',
+        ),
+        imagePrompt: resolveSquadImagePrompt(parsed?.imagePrompt),
+      };
+    } catch (error) {
+      const isNotFound = error instanceof GeminiApiError && error.status === 404;
+      if (isNotFound && index < models.length - 1) {
+        logger.info(
+          `[squad] ${model} devolvió 404; reintentando una vez con ${models[index + 1]}`,
+          { model, fallback: models[index + 1] },
+        );
+        continue;
+      }
+      logGeminiFailure('squad', model, error);
+      return null;
+    }
+  }
+  return null;
 }

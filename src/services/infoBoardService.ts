@@ -124,7 +124,7 @@ function buildWelcomeGuideEmbed(): EmbedBuilder {
         '**🔗 ¿Cómo empezar?**',
         '1. Vincula tu cuenta de Riot con `/vincular Nombre#TAG` (o responde al bot por DM con tu Riot ID).',
         '2. Recibirás el rol de verificado y los roles de tu rango, línea y campeón main.',
-        '3. Explora el servidor con `/stacks`, `/perfil`, `/build`, `/leaderboard` y `/buscar-team`.',
+        '3. Explora el servidor con `/stacks`, `/perfil`, `/build`, `/leaderboard`, `/buscar-team` y `/buscar-equipo`.',
         '',
         '**📌 Canales principales**',
         '• `#roles` — elige tus roles y notificaciones.',

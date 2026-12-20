@@ -2,6 +2,7 @@ import { Collection } from 'discord.js';
 import type { SlashCommand } from '../types/bot.js';
 import { command as build } from './build.js';
 import { command as buscarTeam } from './buscar-team.js';
+import { command as buscarEquipo } from './buscar-equipo.js';
 import { command as clashAviso } from './clash-aviso.js';
 import { command as comentario } from './comentario.js';
 import { command as crearEvento } from './crear-evento.js';
@@ -29,6 +30,7 @@ export const commands: readonly SlashCommand[] = [
   activeGame,
   unlinked,
   buscarTeam,
+  buscarEquipo,
   clashAviso,
   crearEvento,
   reporteSemanal,
