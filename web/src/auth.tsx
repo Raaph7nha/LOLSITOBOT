@@ -16,7 +16,14 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { api, discordLoginUrl } from './api';
+import {
+  ApiError,
+  api,
+  clearStoredToken,
+  discordLoginUrl,
+  getStoredToken,
+  setStoredToken,
+} from './api';
 import type { MeResponse } from './types';
 
 interface AuthContextValue {
@@ -28,6 +35,7 @@ interface AuthContextValue {
   /** Aviso post-login (?auth=ok | ?auth=error), ya limpiado de la URL. */
   authNotice: 'ok' | 'error' | null;
   login: () => void;
+  logout: () => Promise<void>;
   refresh: () => Promise<void>;
 }
 
@@ -40,24 +48,65 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const refresh = useCallback(async () => {
     try {
+      // `credentials: 'include'` + header `Authorization: Bearer` (respaldo
+      // de localStorage) cuando exista token guardado.
       const response = await api.me();
       setMe(response.authenticated ? response : null);
-    } catch {
-      // 401 (sin sesión) o fallo de red: el portal queda en modo anónimo.
-      setMe(null);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401 && getStoredToken()) {
+        // El respaldo Bearer expiró o es inválido: se descarta y se reintenta
+        // solo con la cookie (misma origen), que es la fuente de verdad.
+        clearStoredToken();
+        try {
+          const retry = await api.me();
+          setMe(retry.authenticated ? retry : null);
+        } catch {
+          setMe(null);
+        }
+      } else {
+        // 401 (sin sesión) o fallo de red: el portal queda en modo anónimo.
+        setMe(null);
+      }
     } finally {
       setReady(true);
     }
   }, []);
 
+  /** Cierra sesión en el backend y limpia el respaldo local. */
+  const logout = useCallback(async () => {
+    try {
+      await api.logout();
+    } catch {
+      //aunque el backend falle, la sesión local se limpia igual.
+    }
+    clearStoredToken();
+    setMe(null);
+  }, []);
+
   useEffect(() => {
     const url = new URL(window.location.href);
+    let clean = false;
+
+    // Token de respaldo entregado por el callback en el fragmento (#token=...):
+    // se guarda en localStorage (respaldo ante cookies bloqueadas o front en
+    // otro subdominio) y se borra de la URL de inmediato.
+    if (url.hash.includes('token=')) {
+      const hash = new URLSearchParams(url.hash.replace(/^#/, ''));
+      const token = hash.get('token');
+      if (token) setStoredToken(token);
+      url.hash = '';
+      clean = true;
+    }
+
     const flag = url.searchParams.get('auth');
     if (flag === 'ok' || flag === 'error') {
       setAuthNotice(flag);
       url.searchParams.delete('auth');
-      window.history.replaceState({}, '', url.toString());
+      clean = true;
     }
+
+    if (clean) window.history.replaceState({}, '', url.toString());
+    // Fuerza la comprobación inmediata de sesión al montar el portal.
     void refresh();
   }, [refresh]);
 
@@ -69,9 +118,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isLinked: me?.lol?.linked === true,
       authNotice,
       login: () => window.location.assign(discordLoginUrl()),
+      logout,
       refresh,
     }),
-    [ready, me, authNotice, refresh],
+    [ready, me, authNotice, logout, refresh],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -10,7 +10,10 @@
  *   se sirve desde ese mismo origin, así que sigue siendo same-site).
  *
  * TODAS las peticiones usan `credentials: 'include'` (cookie de sesión
- * `lolsito_session` del backend).
+ * `lolsito_session` del backend). Además, el token firmado que el callback
+ * OAuth2 entrega en el fragmento (`#token=...`) se guarda en `localStorage`
+ * como respaldo y se envía como `Authorization: Bearer` —el backend acepta
+ * cookie O header en `/api/auth/me`, `requireSession` y `logout`.
  */
 
 import type {
@@ -38,6 +41,37 @@ export const API_BASE: string = configured
     ? ''
     : PRODUCTION_API;
 
+/** Clave del respaldo del token de sesión en localStorage. */
+const TOKEN_STORAGE_KEY = 'lolsito_token';
+
+/** Token de sesión guardado como respaldo (null si no hay o storage bloqueado). */
+export function getStoredToken(): string | null {
+  try {
+    const token = window.localStorage.getItem(TOKEN_STORAGE_KEY);
+    return token ? token : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Guarda el token firmado entregado por el callback OAuth2 (#token=...). */
+export function setStoredToken(token: string): void {
+  try {
+    window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+  } catch {
+    // localStorage bloqueado: la cookie same-origin sigue funcionando.
+  }
+}
+
+/** Descarta el respaldo local (logout o token inválido/expirado). */
+export function clearStoredToken(): void {
+  try {
+    window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch {
+    // ignorar
+  }
+}
+
 /** Error de API con el `{ error, message }` uniforme del backend. */
 export class ApiError extends Error {
   constructor(
@@ -57,11 +91,15 @@ export function apiErrorMessage(error: unknown, fallback: string): string {
 }
 
 async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  // Respaldo Bearer: el token firmado que el callback dejó en localStorage.
+  // El backend prioriza la cookie, pero acepta este header igual.
+  const token = getStoredToken();
   const response = await fetch(`${API_BASE}${path}`, {
     credentials: 'include',
     ...init,
     headers: {
       ...(init.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(init.headers ?? {}),
     },
   });
@@ -94,6 +132,8 @@ export function discordLoginUrl(): string {
 
 export const api = {
   me: (): Promise<MeResponse> => apiFetch<MeResponse>('/api/auth/me'),
+  logout: (): Promise<{ ok: boolean }> =>
+    apiFetch<{ ok: boolean }>('/api/auth/logout', { method: 'POST', body: '{}' }),
   leaderboard: (): Promise<LeaderboardResponse> => apiFetch<LeaderboardResponse>('/api/leaderboard'),
   posts: (): Promise<PostsResponse> => apiFetch<PostsResponse>('/api/posts'),
   publishRanking: (): Promise<PublishRankingResult> =>

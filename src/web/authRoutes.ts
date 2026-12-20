@@ -12,7 +12,9 @@ import {
   createSessionPayload,
   discordAvatarUrl,
   expiredCookie,
+  extractSessionToken,
   parseCookies,
+  requestIsSecure,
   randomState,
   signSessionToken,
   verifySessionToken,
@@ -27,9 +29,12 @@ import {
  *   `code` por un access token, obtiene `id`/`username`/`avatar` del usuario,
  *   comprueba si tiene cuenta Riot vinculada en Neon, firma un token de
  *   sesión HMAC-SHA256 con `DISCORD_CLIENT_SECRET` y redirige de forma segura
- *   a `WEB_ORIGIN` (`/?auth=ok` o `/?auth=error`).
- * - `GET /api/auth/me`: perfil autenticado + vínculo de LoL (null si no está
- *   vinculado).
+ *   a `WEB_ORIGIN` (`/?auth=ok#token=...` o `/?auth=error`). El token firmado
+ *   también viaja en el fragmento como respaldo Bearer para el front (los
+ *   fragments no llegan al servidor ni quedan en logs).
+ * - `GET /api/auth/me`: perfil autenticado (cookie de sesión o respaldo
+ *   `Authorization: Bearer`) + vínculo de LoL (null si no está vinculado).
+ * - `POST /api/auth/logout`: expira la cookie de sesión (idempotente).
  */
 
 /** Endpoints oficiales de Discord OAuth2. */
@@ -39,11 +44,6 @@ const DISCORD_USER_URL = 'https://discord.com/api/users/@me';
 
 /** Presupuesto de tiempo de las llamadas a Discord (ms). */
 const DISCORD_TIMEOUT_MS = 15_000;
-
-/** ¿Las cookies deben ir marcadas `Secure` (frontend tras HTTPS)? */
-function cookieSecure(config: AppConfig): boolean {
-  return config.webOrigin.startsWith('https://');
-}
 
 /**
  * Callback por defecto cuando no hay `DISCORD_REDIRECT_URI`: en Render se
@@ -74,7 +74,7 @@ interface DiscordApiUser {
  */
 export async function handleDiscordLogin(
   ctx: WebContext,
-  _req: IncomingMessage,
+  req: IncomingMessage,
   res: ServerResponse,
 ): Promise<void> {
   const { config } = ctx;
@@ -83,6 +83,9 @@ export async function handleDiscordLogin(
     return;
   }
 
+  // HTTPS detectado tras el balanceador de Render (X-Forwarded-Proto) o por
+  // el esquema de WEB_ORIGIN: marca la cookie de estado OAuth como `Secure`.
+  const secure = requestIsSecure(req, config.webOrigin);
   const state = randomState();
   const redirectUri = config.discordRedirectUri ?? defaultRedirectUri();
   const authorize = new URL(DISCORD_AUTHORIZE_URL);
@@ -97,7 +100,7 @@ export async function handleDiscordLogin(
     'Set-Cookie',
     buildCookie(OAUTH_STATE_COOKIE, state, {
       maxAgeSeconds: OAUTH_STATE_MAX_AGE_SECONDS,
-      secure: cookieSecure(config),
+      secure,
       sameSite: 'Lax',
     }),
   );
@@ -168,6 +171,10 @@ export async function handleDiscordCallback(
   const url = new URL(req.url ?? '/', 'http://localhost');
   const originBase = webOriginBase(config);
   const failRedirect = `${originBase}/?auth=error`;
+  // HTTPS detrás del balanceador de Render (X-Forwarded-Proto; equivalente
+  // funcional a `trust proxy = 1`): la cookie de sesión —7 días, HttpOnly,
+  // SameSite=Lax, Path=/— viaja marcada `Secure`.
+  const secure = requestIsSecure(req, config.webOrigin);
 
   if (!config.discordClientSecret) {
     sendError(res, 503, 'oauth_not_configured');
@@ -180,7 +187,7 @@ export async function handleDiscordCallback(
   const expectedState = cookies[OAUTH_STATE_COOKIE];
   if (!state || !expectedState || state !== expectedState) {
     logger.warn('Callback OAuth2 con state inválido o ausente');
-    res.setHeader('Set-Cookie', expiredCookie(OAUTH_STATE_COOKIE));
+    res.setHeader('Set-Cookie', expiredCookie(OAUTH_STATE_COOKIE, { secure }));
     res.writeHead(302, { Location: failRedirect });
     res.end();
     return;
@@ -189,7 +196,7 @@ export async function handleDiscordCallback(
   const code = url.searchParams.get('code');
   const oauthError = url.searchParams.get('error');
   if (oauthError || !code) {
-    res.setHeader('Set-Cookie', expiredCookie(OAUTH_STATE_COOKIE));
+    res.setHeader('Set-Cookie', expiredCookie(OAUTH_STATE_COOKIE, { secure }));
     res.writeHead(302, { Location: failRedirect });
     res.end();
     return;
@@ -221,29 +228,36 @@ export async function handleDiscordCallback(
       [
         buildCookie(SESSION_COOKIE, token, {
           maxAgeSeconds: SESSION_MAX_AGE_SECONDS,
-          secure: cookieSecure(config),
+          secure,
           sameSite: 'Lax',
         }),
-        expiredCookie(OAUTH_STATE_COOKIE),
+        expiredCookie(OAUTH_STATE_COOKIE, { secure }),
       ].join(', '),
     );
     logger.info('Sesión web iniciada vía Discord OAuth2', {
       discordId: profile.id,
       linked,
     });
-    res.writeHead(302, { Location: `${originBase}/?auth=ok` });
+    // El token firmado también viaja en el FRAGMENTO (#token=...) como
+    // respaldo: el front lo guarda en localStorage y lo envía como
+    // `Authorization: Bearer` cuando la cookie no viaja (otro subdominio o
+    // cookies bloqueadas), y lo borra de la URL de inmediato.
+    res.writeHead(302, {
+      Location: `${originBase}/?auth=ok#token=${encodeURIComponent(token)}`,
+    });
     res.end();
   } catch (error) {
     logger.error('Falló el callback OAuth2 de Discord', { error });
-    res.setHeader('Set-Cookie', expiredCookie(OAUTH_STATE_COOKIE));
+    res.setHeader('Set-Cookie', expiredCookie(OAUTH_STATE_COOKIE, { secure }));
     res.writeHead(302, { Location: failRedirect });
     res.end();
   }
 }
 
 /**
- * `GET /api/auth/me`: perfil autenticado (cookie de sesión) y su vínculo de
- * LoL. Sin sesión válida → 401 `{ authenticated: false }`.
+ * `GET /api/auth/me`: perfil autenticado (cookie de sesión o respaldo
+ * `Authorization: Bearer`) y su vínculo de LoL. Sin sesión válida → 401
+ * `{ authenticated: false }`.
  */
 export async function handleMe(
   ctx: WebContext,
@@ -251,7 +265,8 @@ export async function handleMe(
   res: ServerResponse,
 ): Promise<void> {
   const { config } = ctx;
-  const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
+  // Cookie de sesión (mismo origen) o respaldo Bearer del front (localStorage).
+  const token = extractSessionToken(req);
   if (!token || !config.discordClientSecret) {
     sendJson(res, 401, { authenticated: false });
     return;
@@ -283,4 +298,26 @@ export async function handleMe(
         }
       : { linked: false, riotId: null, linkedAt: null },
   });
+}
+
+/**
+ * `POST /api/auth/logout`: expira la cookie de sesión (y el state OAuth
+ * pendiente). Es idempotente —no exige sesión previa— para que cerrar sesión
+ * nunca falle; el front limpia además su respaldo de `localStorage`.
+ */
+export async function handleLogout(
+  ctx: WebContext,
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
+  const secure = requestIsSecure(req, ctx.config.webOrigin);
+  res.setHeader(
+    'Set-Cookie',
+    [
+      expiredCookie(SESSION_COOKIE, { secure }),
+      expiredCookie(OAUTH_STATE_COOKIE, { secure }),
+    ].join(', '),
+  );
+  logger.info('Sesión web cerrada desde el portal');
+  sendJson(res, 200, { ok: true });
 }

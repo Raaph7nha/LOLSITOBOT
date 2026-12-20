@@ -6,7 +6,12 @@ import { logger } from '../utils/logger.js';
 import type { WebContext } from './context.js';
 import { HttpError, sendError } from './http.js';
 import { handleClashConfirm, handleClashCurrent, handleClashReset } from './clashRoutes.js';
-import { handleDiscordCallback, handleDiscordLogin, handleMe } from './authRoutes.js';
+import {
+  handleDiscordCallback,
+  handleDiscordLogin,
+  handleLogout,
+  handleMe,
+} from './authRoutes.js';
 import { handleLeaderboard, handlePosts, handlePublishRanking } from './apiRoutes.js';
 import { isSpaAvailable, tryServeStatic } from './static.js';
 
@@ -18,7 +23,8 @@ import { isSpaAvailable, tryServeStatic } from './static.js';
  * API REST del portal bajo `/api/*` con CORS restringido a `WEB_ORIGIN` y
  * `credentials: true`:
  *
- * - `/api/auth/discord` · `/api/auth/discord/callback` · `/api/auth/me`
+ * - `/api/auth/discord` · `/api/auth/discord/callback` · `/api/auth/me` ·
+ *   `/api/auth/logout`
  * - `/api/leaderboard` · `/api/posts` · `/api/posts/publish-ranking`
  * - `/api/clash/current` · `/api/clash/confirm` · `/api/clash/reset`
  *
@@ -46,6 +52,7 @@ function buildRoutes(): Route[] {
     { method: 'GET', path: '/api/auth/discord', handler: handleDiscordLogin },
     { method: 'GET', path: '/api/auth/discord/callback', handler: handleDiscordCallback },
     { method: 'GET', path: '/api/auth/me', handler: handleMe },
+    { method: 'POST', path: '/api/auth/logout', handler: handleLogout },
     // ── API pública del portal ──
     { method: 'GET', path: '/api/leaderboard', handler: handleLeaderboard },
     { method: 'GET', path: '/api/posts', handler: handlePosts },

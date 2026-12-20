@@ -50,7 +50,7 @@ interface TopNavProps {
 }
 
 export default function TopNav({ tab, onTab }: TopNavProps) {
-  const { ready, me, isAuthenticated } = useAuth();
+  const { ready, me, isAuthenticated, logout } = useAuth();
 
   const navButton = (item: { key: TabKey; label: string }, mobile: boolean) => {
     const active = tab === item.key;
@@ -103,29 +103,42 @@ export default function TopNav({ tab, onTab }: TopNavProps) {
           {!ready ? (
             <div className="h-9 w-36 animate-pulse rounded-full bg-rift-800" />
           ) : isAuthenticated && me?.user ? (
-            <div className="flex items-center gap-3 rounded-full border border-gold-dark/60 bg-rift-900/70 py-1 pl-1 pr-4">
-              <img
-                src={me.user.avatarUrl}
-                alt={`Avatar de ${me.user.displayName}`}
-                className="h-8 w-8 rounded-full ring-2 ring-gold-dark/80"
-                loading="lazy"
-              />
-              <span className="flex flex-col leading-tight">
-                <span className="max-w-[140px] truncate text-sm font-semibold text-parchment">
-                  {me.lol?.linked && me.lol.riotId
-                    ? splitRiotId(me.lol.riotId).name
-                    : me.user.displayName}
+            <div className="flex items-center gap-2">
+              {/* Avatar + Riot ID vinculado (o aviso de vinculación pendiente) */}
+              <div className="flex items-center gap-3 rounded-full border border-gold-dark/60 bg-rift-900/70 py-1 pl-1 pr-4">
+                <img
+                  src={me.user.avatarUrl}
+                  alt={`Avatar de ${me.user.displayName}`}
+                  className="h-8 w-8 rounded-full ring-2 ring-gold-dark/80"
+                  loading="lazy"
+                />
+                <span className="flex flex-col leading-tight">
+                  <span className="max-w-[140px] truncate text-sm font-semibold text-parchment">
+                    {me.lol?.linked && me.lol.riotId
+                      ? splitRiotId(me.lol.riotId).name
+                      : me.user.displayName}
+                  </span>
+                  <span
+                    className={`text-[10px] tracking-wider ${
+                      me.lol?.linked ? 'text-hextech' : 'text-gold'
+                    }`}
+                  >
+                    {me.lol?.linked && me.lol.riotId
+                      ? `#${splitRiotId(me.lol.riotId).tag} · vinculado`
+                      : 'vincula tu Riot ID con /vincular'}
+                  </span>
                 </span>
-                <span
-                  className={`text-[10px] tracking-wider ${
-                    me.lol?.linked ? 'text-hextech' : 'text-mist'
-                  }`}
-                >
-                  {me.lol?.linked && me.lol.riotId
-                    ? `#${splitRiotId(me.lol.riotId).tag} · vinculado`
-                    : 'sin vincular · /vincular'}
-                </span>
-              </span>
+              </div>
+              {/* Cierre de sesión discreto: expira cookie + respaldo local */}
+              <button
+                type="button"
+                onClick={() => void logout()}
+                title="Cerrar sesión"
+                aria-label="Cerrar sesión"
+                className="rounded-full border border-gold-dark/50 px-3 py-1.5 font-display text-[10px] tracking-[0.2em] text-mist transition hover:border-red-400/60 hover:text-red-300"
+              >
+                SALIR
+              </button>
             </div>
           ) : (
             <a href={discordLoginUrl()} className="btn-gold animate-glow-pulse">

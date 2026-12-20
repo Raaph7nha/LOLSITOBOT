@@ -148,6 +148,23 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       delete normalized[key];
     }
   }
+
+  // Sanitización explícita de URLs: WEB_ORIGIN y DISCORD_REDIRECT_URI se
+  // recortan ANTES de validarlas como URL (espacios accidentales al copiar
+  // valores en .env son comunes); si quedan vacías se tratan como no
+  // definidas (default de WEB_ORIGIN y derivación del redirect desde
+  // RENDER_EXTERNAL_URL).
+  for (const key of ['WEB_ORIGIN', 'DISCORD_REDIRECT_URI'] as const) {
+    const value = normalized[key];
+    if (typeof value !== 'string') continue;
+    const trimmed = value.trim();
+    if (trimmed) {
+      normalized[key] = trimmed;
+    } else {
+      delete normalized[key];
+    }
+  }
+
   const parsed = envSchema.safeParse(normalized);
   if (!parsed.success) {
     const details = parsed.error.issues

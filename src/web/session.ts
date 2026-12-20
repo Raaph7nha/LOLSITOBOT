@@ -1,15 +1,16 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import type { IncomingMessage } from 'node:http';
 
 /**
  * Sesiones ligeras del portal web LIGOLEYEN (Fase 1).
  *
  * - Token de sesión: `base64url(JSON payload).HMAC-SHA256(payload, secret)`
  *   firmado con `DISCORD_CLIENT_SECRET`. Sin estado en servidor: al verificar
-+ *   se recalcula la firma y se comprueba `exp`.
-+ * - Cookies HttpOnly + SameSite=Lax (`Secure` solo tras HTTPS): la cookie de
-+ *   sesión dura 7 días; la de estado OAuth (`lolsito_oauth_state`) dura 10
-+ *   minutos y protege el callback contra CSRF.
-+ */
+ *   se recalcula la firma y se comprueba `exp`.
+ * - Cookies HttpOnly + SameSite=Lax (`Secure` solo tras HTTPS): la cookie de
+ *   sesión dura 7 días; la de estado OAuth (`lolsito_oauth_state`) dura 10
+ *   minutos y protege el callback contra CSRF.
+ */
 
 /** Cookie HttpOnly con el token de sesión firmado. */
 export const SESSION_COOKIE = 'lolsito_session';
@@ -130,6 +131,38 @@ export function parseCookies(header: string | undefined): Record<string, string>
     }
   }
   return cookies;
+}
+
+/**
+ * Token de sesión de la request: primero la cookie HttpOnly (mismo origen es
+ * lo normal) y, como respaldo para frontends en otros subdominios o con
+ * cookies bloqueadas por el navegador, el header `Authorization: Bearer
+ * <token>` que el front guarda en localStorage tras el callback OAuth2.
+ */
+export function extractSessionToken(req: IncomingMessage): string | null {
+  const fromCookie = parseCookies(req.headers.cookie)[SESSION_COOKIE];
+  if (fromCookie) return fromCookie;
+  const header = req.headers.authorization;
+  if (typeof header !== 'string') return null;
+  const match = /^Bearer\s+(.+)$/i.exec(header.trim());
+  const token = match?.[1]?.trim();
+  return token ? token : null;
+}
+
+/**
+ * ¿La request llegó por HTTPS? Equivalente funcional a `app.set('trust
+ * proxy', 1)` de Express: este servidor es `node:http` puro (sin Express),
+ * así que la confianza se resuelve leyendo el PRIMER valor de
+ * `X-Forwarded-Proto`, que es el que añade el balanceador de Render. Si no
+ * hay proxy (desarrollo local) se usa el esquema de `WEB_ORIGIN`.
+ */
+export function requestIsSecure(req: IncomingMessage, webOrigin: string): boolean {
+  const forwarded = req.headers['x-forwarded-proto'];
+  const raw = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+  const first = raw?.split(',')[0]?.trim().toLowerCase();
+  if (first === 'https') return true;
+  if (first === 'http') return false;
+  return webOrigin.startsWith('https://');
 }
 
 export interface CookieOptions {

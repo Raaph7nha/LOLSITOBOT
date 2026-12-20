@@ -49,7 +49,14 @@ histórico para el healthcheck de Render.
 
 ### Notas
 
-- Todas las peticiones usan `credentials: 'include'` (cookie `lolsito_session`).
+- Todas las peticiones usan `credentials: 'include'` (cookie `lolsito_session`:
+  HttpOnly · SameSite=Lax · Path=/ · `Secure` detrás del proxy HTTPS de Render
+  · 7 días de vida).
+- El callback OAuth2 entrega además el token firmado en el fragmento
+  `#token=...`: el front lo guarda en `localStorage` como respaldo y lo envía
+  como `Authorization: Bearer` (útil si el portal y la API viven en
+  subdominios distintos o el navegador bloquea cookies). El botón **SALIR**
+  (`POST /api/auth/logout`) cierra sesión en ambos soportes.
 - Los retratos de campeones se cargan del CDN público de Data Dragon
   (`ddragon.leagueoflegends.com`), versión más reciente con fallback `14.24.1`.
 - El muro de posts muestra el copy de `gemini-3.5-flash-lite` guardado en

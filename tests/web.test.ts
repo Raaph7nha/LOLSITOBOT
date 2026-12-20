@@ -9,7 +9,9 @@ import {
   createSessionPayload,
   discordAvatarUrl,
   expiredCookie,
+  extractSessionToken,
   parseCookies,
+  requestIsSecure,
   signSessionToken,
   verifySessionToken,
 } from '../src/web/session.js';
@@ -136,6 +138,57 @@ describe('helpers HTTP del portal', () => {
     expect(error.status).toBe(409);
     expect(error.code).toBe('slot_taken');
     expect(error.message).toBe('ocupado');
+  });
+});
+
+describe('token de sesión: cookie o Authorization Bearer', () => {
+  const fakeRequest = (headers: Record<string, string | undefined>) =>
+    ({ headers } as unknown as Parameters<typeof extractSessionToken>[0]);
+
+  it('prefiere la cookie HttpOnly sobre el header', () => {
+    const req = fakeRequest({
+      cookie: `${SESSION_COOKIE}=de-la-cookie`,
+      authorization: 'Bearer de-la-header',
+    });
+    expect(extractSessionToken(req)).toBe('de-la-cookie');
+  });
+
+  it('cae al header Authorization: Bearer cuando no hay cookie', () => {
+    expect(extractSessionToken(fakeRequest({ authorization: 'Bearer abc.def' }))).toBe('abc.def');
+  });
+
+  it('acepta Bearer en minúsculas y con espacios extra', () => {
+    expect(extractSessionToken(fakeRequest({ authorization: 'bearer   abc.def ' }))).toBe('abc.def');
+  });
+
+  it('rechaza otros esquemas y headers ausentes', () => {
+    expect(extractSessionToken(fakeRequest({ authorization: 'Basic abc' }))).toBeNull();
+    expect(extractSessionToken(fakeRequest({}))).toBeNull();
+  });
+});
+
+describe('HTTPS detrás del proxy de Render (trust proxy = 1)', () => {
+  const fakeRequest = (headers: Record<string, string | undefined>) =>
+    ({ headers } as unknown as Parameters<typeof requestIsSecure>[0]);
+
+  it('X-Forwarded-Proto https marca Secure aunque WEB_ORIGIN sea local', () => {
+    expect(
+      requestIsSecure(fakeRequest({ 'x-forwarded-proto': 'https' }), 'http://localhost:5173'),
+    ).toBe(true);
+  });
+
+  it('sin proxy se usa el esquema de WEB_ORIGIN', () => {
+    expect(requestIsSecure(fakeRequest({}), 'https://lolsitobot.onrender.com')).toBe(true);
+    expect(requestIsSecure(fakeRequest({}), 'http://localhost:5173')).toBe(false);
+  });
+
+  it('manda el PRIMER salto de X-Forwarded-Proto', () => {
+    expect(
+      requestIsSecure(fakeRequest({ 'x-forwarded-proto': 'https, http' }), 'http://localhost:5173'),
+    ).toBe(true);
+    expect(
+      requestIsSecure(fakeRequest({ 'x-forwarded-proto': 'http, https' }), 'https://x.app'),
+    ).toBe(false);
   });
 });
 
