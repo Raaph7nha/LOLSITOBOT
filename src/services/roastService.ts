@@ -21,6 +21,8 @@ import { logger } from '../utils/logger.js';
 import { computeStreak } from '../utils/streak.js';
 import { bogotaParts, formatBogotaDateTime } from '../utils/time.js';
 import { pickRandom } from '../utils/text.js';
+import { evaluateAlertDelivery } from './alertPolicyService.js';
+import { queueDigestEvent } from './digestService.js';
 import {
   publishCardToForumGallery,
   type ForumGalleryTagName,
@@ -519,8 +521,12 @@ export async function publishRoast(
 
 /**
  * Orquestador completo para una partida recién reportada: cooldown estricto de
- * 1 hora por persona + dedup por `match_id`, detección del trigger real, texto
- * con `GEMINI_TEXT_MODEL` (fallback local) e imagen del campeón. Nunca lanza:
+ * 1 hora por persona + dedup por `match_id`, detección del trigger real,
+ * política anti-spam (`alertPolicyService`: `alert_mode`, cooldown por
+ * trigger, cupo de 24 h, digest nocturno/anti-spotlight y límite global del
+ * canal), texto con `GEMINI_TEXT_MODEL` (fallback local) e imagen del campeón.
+ * Las alertas menores retenidas se encolan en `pending_digest_events`
+ * (`digestService`) en lugar de publicarse con mención suelta. Nunca lanza:
  * cualquier fallo queda logueado y el ciclo del worker continúa.
  */
 export async function maybeRoastPendingMatch(
@@ -577,7 +583,25 @@ export async function maybeRoastPendingMatch(
   });
   if (!trigger) return;
 
-  // 4) Texto + imagePrompt en UNA sola llamada estructurada a GEMINI_TEXT_MODEL
+  // 4) Política anti-spam ANTES de gastar la llamada a Gemini: `alert_mode`
+  //    (off/quiet), cooldown por (discord_id, trigger_type), cupo de 24 h,
+  //    franja nocturna/ventana anti-spotlight y límite global del canal.
+  //    `drop` = descarte limpio; `queue` = acumular en pending_digest_events.
+  const delivery = await evaluateAlertDelivery(context, {
+    discordId,
+    triggerType: trigger.triggerType,
+    alertMode: item.user.alertMode,
+  });
+  if (delivery.action === 'drop') {
+    logger.info('[alerts] alerta omitida por la política anti-spam', {
+      discordId,
+      triggerType: trigger.triggerType,
+      reason: delivery.reason,
+    });
+    return;
+  }
+
+  // 5) Texto + imagePrompt en UNA sola llamada estructurada a GEMINI_TEXT_MODEL
   //    (default gemini-3.5-flash-lite): `{ roast, imagePrompt }`. El texto usa
   //    el fallback local aleatorio si Gemini no está disponible o falla.
   const geminiContent = await generateRoastContent(context.config, {
@@ -588,7 +612,21 @@ export async function maybeRoastPendingMatch(
   });
   const text = geminiContent?.roast ?? buildFallbackRoastText(trigger, item.payload);
 
-  // 5) Imagen del campeón (el `imagePrompt` de Gemini se pasa al generador de
-  //    Cloudflare Workers AI) + Embed en el canal de reportes + registro del cooldown.
+  // 6) Alerta retenida (quiet/nocturno/anti-spotlight/límite del canal): se
+  //    acumula en `pending_digest_events` SIN imagen ni mención suelta; el
+  //    digest resumen la publicará cuando haya ≥2 jugadores o salga la noche.
+  if (delivery.action === 'queue') {
+    await queueDigestEvent(
+      context,
+      trigger,
+      text,
+      `${item.user.gameName}#${item.user.tagLine}`,
+    );
+    return;
+  }
+
+  // 7) Publicación inmediata: imagen del campeón (el `imagePrompt` de Gemini
+  //    se pasa al generador de Cloudflare Workers AI) + Embed en el canal de
+  //    reportes + foro opcional + registro del cooldown.
   await publishRoast(context, trigger, text, geminiContent?.imagePrompt ?? null);
 }

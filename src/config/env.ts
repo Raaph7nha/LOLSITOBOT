@@ -56,6 +56,27 @@ const envSchema = z.object({
    * desactivada (los canales fijos siguen publicando como siempre).
    */
   FORUM_GALLERY_CHANNEL_ID: snowflake.optional(),
+  /**
+   * Anti-spam de las alertas automáticas de LOLSITO (todas opcionales, con
+   * defaults seguros; vacías = valor por defecto):
+   * - `ALERT_COOLDOWN_HOURS`: cooldown por `(discord_id, trigger_type)`.
+   * - `ALERT_DAILY_QUOTA`: cupo de alertas públicas por usuario cada 24 h
+   *   (los eventos mayores —Carry MVP— lo omiten).
+   * - `ALERT_CHANNEL_LIMIT` / `ALERT_CHANNEL_WINDOW_MINUTES`: límite global
+   *   de mensajes del canal de reportes en una ventana deslizante.
+   * - `ALERT_ACTIVITY_WINDOW_HOURS`: ventana anti-spotlight (si solo 1
+   *   usuario vinculado tuvo actividad en ella, las alertas menores van a
+   *   digest).
+   * - `ALERT_NIGHT_START_HOUR` / `ALERT_NIGHT_END_HOUR`: franja nocturna
+   *   America/Bogota en la que las alertas menores se acumulan en digest.
+   */
+  ALERT_COOLDOWN_HOURS: z.coerce.number().int().min(1).max(168).default(8),
+  ALERT_DAILY_QUOTA: z.coerce.number().int().min(0).max(100).default(2),
+  ALERT_CHANNEL_LIMIT: z.coerce.number().int().min(1).max(50).default(2),
+  ALERT_CHANNEL_WINDOW_MINUTES: z.coerce.number().int().min(5).max(1440).default(30),
+  ALERT_ACTIVITY_WINDOW_HOURS: z.coerce.number().int().min(1).max(24).default(3),
+  ALERT_NIGHT_START_HOUR: z.coerce.number().int().min(0).max(23).default(0),
+  ALERT_NIGHT_END_HOUR: z.coerce.number().int().min(0).max(24).default(7),
   RIOT_API_KEY: z.string().trim().min(1, 'falta la API Key de Riot'),
   RIOT_PLATFORM: z.enum(RIOT_PLATFORMS).default('la1'),
   RIOT_REGION: z.enum(RIOT_REGIONS).default('americas'),
@@ -110,6 +131,20 @@ export interface AppConfig {
    * LOLSITO; null = galería desactivada (publicación solo en canales fijos).
    */
   forumGalleryChannelId: string | null;
+  /** Cooldown por `(discord_id, trigger_type)` en horas (default 8). */
+  alertCooldownHours: number;
+  /** Cupo de alertas públicas por usuario cada 24 h (default 2; majors omiten). */
+  alertDailyQuota: number;
+  /** Máximo de mensajes de alerta por ventana del canal de reportes. */
+  alertChannelLimit: number;
+  /** Ventana deslizante del límite global del canal, en minutos. */
+  alertChannelWindowMinutes: number;
+  /** Ventana anti-spotlight en horas (1 usuario activo ⇒ digest). */
+  alertActivityWindowHours: number;
+  /** Hora de inicio de la franja nocturna America/Bogota (inclusive, 0–23). */
+  alertNightStartHour: number;
+  /** Hora de fin de la franja nocturna America/Bogota (exclusive, 0–24). */
+  alertNightEndHour: number;
   riotApiKey: string;
   riotPlatform: RiotPlatform;
   riotRegion: RiotRegion;
@@ -150,6 +185,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     'VOICE_CREATOR_CHANNEL_ID',
     'CHAT_CHANNEL_ID',
     'FORUM_GALLERY_CHANNEL_ID',
+    'ALERT_COOLDOWN_HOURS',
+    'ALERT_DAILY_QUOTA',
+    'ALERT_CHANNEL_LIMIT',
+    'ALERT_CHANNEL_WINDOW_MINUTES',
+    'ALERT_ACTIVITY_WINDOW_HOURS',
+    'ALERT_NIGHT_START_HOUR',
+    'ALERT_NIGHT_END_HOUR',
     'DISCORD_CLIENT_SECRET',
     'DISCORD_REDIRECT_URI',
     'GEMINI_API_KEY',
@@ -203,6 +245,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     voiceCreatorChannelId: value.VOICE_CREATOR_CHANNEL_ID ?? '1557891661445603428',
     chatChannelId: value.CHAT_CHANNEL_ID ?? null,
     forumGalleryChannelId: value.FORUM_GALLERY_CHANNEL_ID ?? null,
+    alertCooldownHours: value.ALERT_COOLDOWN_HOURS,
+    alertDailyQuota: value.ALERT_DAILY_QUOTA,
+    alertChannelLimit: value.ALERT_CHANNEL_LIMIT,
+    alertChannelWindowMinutes: value.ALERT_CHANNEL_WINDOW_MINUTES,
+    alertActivityWindowHours: value.ALERT_ACTIVITY_WINDOW_HOURS,
+    alertNightStartHour: value.ALERT_NIGHT_START_HOUR,
+    alertNightEndHour: value.ALERT_NIGHT_END_HOUR,
     riotApiKey: value.RIOT_API_KEY,
     riotPlatform: value.RIOT_PLATFORM,
     riotRegion: value.RIOT_REGION,

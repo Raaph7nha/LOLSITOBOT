@@ -2,6 +2,16 @@ import type { RankSnapshot, RankedQueueType } from './riot.js';
 
 export type RankedQueueKey = 'solo' | 'flex';
 
+/**
+ * Preferencia de alertas automáticas de LOLSITO por usuario (`linked_users.alert_mode`):
+ * - `normal`: alertas públicas con mención (comportamiento histórico), sujetas a
+ *   cooldown/cupo/límites y a digest nocturno/anti-spotlight.
+ * - `quiet`: nunca alertas sueltas con mención; los eventos se acumulan en
+ *   `pending_digest_events` y salen solo en el digest resumen (sin menciones).
+ * - `off`: sin alertas públicas (los eventos se descartan limpiamente).
+ */
+export type UserAlertMode = 'normal' | 'quiet' | 'off';
+
 export interface RankSet {
   solo: RankSnapshot;
   flex: RankSnapshot;
@@ -21,6 +31,28 @@ export interface LinkedUser {
    * confirmación de vinculación con carta de perfil; null = pendiente.
    */
   linkDmNotifiedAt: string | null;
+  /** Preferencia de alertas automáticas (default `normal`); la gestiona `/alertas`. */
+  alertMode: UserAlertMode;
+}
+
+/**
+ * Evento de alerta pendiente de digest (tabla `pending_digest_events`): acumula
+ * las alertas menores retenidas por el anti-spotlight (franja nocturna, ventana
+ * de un solo usuario, `alert_mode = quiet` o límite global del canal) hasta
+ * publicarlas en un único mensaje resumen sin menciones.
+ */
+export interface PendingDigestEvent {
+  id: number;
+  discordId: string;
+  triggerType: string;
+  championName: string | null;
+  matchId: string | null;
+  /** Texto del comentario (puede contener la mención `<@discordId>` original). */
+  content: string;
+  /** Nombre visible (`GameName#TAG`) para el digest sin menciones crudas. */
+  displayName: string;
+  createdAt: string;
+  publishedAt: string | null;
 }
 
 export type MatchReportStatus = 'pending' | 'sent' | 'ignored' | 'baseline';

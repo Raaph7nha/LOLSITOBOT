@@ -26,6 +26,7 @@ import type {
   StackRoom,
   TempVoiceChannel,
 } from '../types/app.js';
+import type { PendingDigestEvent, UserAlertMode } from '../types/app.js';
 import type { RankSnapshot } from '../types/riot.js';
 
 // node-postgres devuelve INT8 (BIGINT) como string para no perder precisión.
@@ -195,6 +196,27 @@ CREATE INDEX IF NOT EXISTS idx_ai_roast_logs_discord_created
 CREATE INDEX IF NOT EXISTS idx_ai_roast_logs_match
   ON ai_roast_logs (match_id);
 
+-- Cola del digest anti-spotlight/nocturno de las alertas automáticas de
+-- LOLSITO: eventos menores retenidos (franja nocturna America/Bogota, ventana
+-- de un solo usuario activo, alert_mode = quiet o límite global del canal)
+-- que se publican en un único mensaje resumen SIN menciones cuando hay ≥2
+-- jugadores pendientes/activos o al salir de la franja nocturna. Solo texto:
+-- las imágenes no forman parte del digest.
+CREATE TABLE IF NOT EXISTS pending_digest_events (
+  id SERIAL PRIMARY KEY,
+  discord_id TEXT NOT NULL,
+  trigger_type TEXT NOT NULL,
+  champion_name TEXT NULL,
+  match_id TEXT NULL,
+  content TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  published_at TIMESTAMPTZ NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pending_digest_unpublished
+  ON pending_digest_events (published_at, created_at);
+
 -- Portal web LIGOLEYEN (Fase 1): roster de Clash activo con 5 estandartes
 -- (JSONB rol → jugador). El registro inicial 'open' se siembra de forma
 -- idempotente al arrancar (ensureClashRosterSeed); solo se guardan URLs.
@@ -325,6 +347,10 @@ ALTER TABLE clash_events ADD COLUMN IF NOT EXISTS banner_public_id TEXT;
 -- copy generado por GEMINI_TEXT_MODEL junto al registro de cooldown, para que
 -- GET /api/posts lo muestre sin volver a generar nada.
 ALTER TABLE ai_roast_logs ADD COLUMN IF NOT EXISTS content TEXT;
+-- Preferencia de alertas automáticas por usuario (/alertas): normal (alertas
+-- con mención), quiet (solo digest sin menciones) u off (sin alertas
+-- públicas). Default normal = comportamiento histórico intacto.
+ALTER TABLE linked_users ADD COLUMN IF NOT EXISTS alert_mode TEXT NOT NULL DEFAULT 'normal';
 `;
 
 const LINKED_USER_INSERT_SQL = `
@@ -362,6 +388,19 @@ interface LinkedUserRecord {
   linked_at: string;
   linked_by_discord_id: string | null;
   link_dm_notified_at: Date | string | null;
+  alert_mode: string;
+}
+
+interface PendingDigestEventRecord {
+  id: number;
+  discord_id: string;
+  trigger_type: string;
+  champion_name: string | null;
+  match_id: string | null;
+  content: string;
+  display_name: string;
+  created_at: Date | string;
+  published_at: Date | string | null;
 }
 
 interface RankStateRecord {
@@ -734,13 +773,15 @@ export class BotDatabase {
   async replaceLinkedAccount(
     user: Omit<
       LinkedUser,
-      'historyInitialized' | 'linkedAt' | 'linkedByDiscordId' | 'linkDmNotifiedAt'
+      'historyInitialized' | 'linkedAt' | 'linkedByDiscordId' | 'linkDmNotifiedAt' | 'alertMode'
     >,
     ranks: RankSnapshot[],
     baselineMatchIds: string[],
     historyInitialized: boolean,
     linkedByDiscordId: string | null = null,
   ): Promise<void> {
+    // Conserva la preferencia de alertas (/alertas) al re-vincular la cuenta.
+    const existing = await this.getLinkedUserByDiscordId(user.discordId);
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
@@ -757,6 +798,12 @@ export class BotDatabase {
         now,
         linkedByDiscordId,
       ]);
+      if (existing) {
+        await client.query('UPDATE linked_users SET alert_mode = $1 WHERE discord_id = $2', [
+          existing.alertMode,
+          user.discordId,
+        ]);
+      }
 
       for (const rank of ranks) {
         await client.query(RANK_UPSERT_SQL, rankParams(rank, now));
@@ -2053,6 +2100,192 @@ export class BotDatabase {
     };
   }
 
+  // ── Anti-spam y digest de alertas LOLSITO ────────────────────────────────
+
+  /** Guarda la preferencia de alertas de un usuario (`/alertas`). */
+  async setLinkedUserAlertMode(discordId: string, mode: UserAlertMode): Promise<void> {
+    await this.pool.query('UPDATE linked_users SET alert_mode = $1 WHERE discord_id = $2', [
+      mode,
+      discordId,
+    ]);
+  }
+
+  /**
+   * Alertas COMPROMETIDAS de un usuario en las últimas `withinMs`: las ya
+   * publicadas (`ai_roast_logs`) + las pendientes de digest aún sin publicar
+   * (`pending_digest_events`). Lo consume el cupo por 24 h del anti-spam.
+   */
+  async countUserAlertsCommittedSince(discordId: string, withinMs: number): Promise<number> {
+    const rows = await this.selectRows<{ total: number }>(
+      `SELECT
+         (SELECT COUNT(*) FROM ai_roast_logs
+           WHERE discord_id = $1
+             AND created_at > NOW() - ($2::bigint * INTERVAL '1 millisecond'))
+         +
+         (SELECT COUNT(*) FROM pending_digest_events
+           WHERE discord_id = $1
+             AND published_at IS NULL
+             AND created_at > NOW() - ($2::bigint * INTERVAL '1 millisecond'))
+       AS total`,
+      [discordId, withinMs],
+    );
+    return Number(rows[0]?.total ?? 0);
+  }
+
+  /**
+   * Alertas publicadas en `ai_roast_logs` dentro de la ventana; `discordId =
+   * null` cuenta TODOS los usuarios (límite global del canal de reportes).
+   */
+  async countPublishedAlertsSince(
+    discordId: string | null,
+    withinMs: number,
+  ): Promise<number> {
+    const rows = await this.selectRows<{ total: number }>(
+      `SELECT COUNT(*)::int AS total FROM ai_roast_logs
+        WHERE ($1::text IS NULL OR discord_id = $1)
+          AND created_at > NOW() - ($2::bigint * INTERVAL '1 millisecond')`,
+      [discordId, withinMs],
+    );
+    return Number(rows[0]?.total ?? 0);
+  }
+
+  /**
+   * True si existe una alerta reciente para `(discordId, triggerType)` dentro
+   * de `withinMs`, publicada O pendiente de digest: cooldown por
+   * persona+trigger del anti-spam (default 8 h).
+   */
+  async hasRecentAlertForTrigger(
+    discordId: string,
+    triggerType: string,
+    withinMs: number,
+  ): Promise<boolean> {
+    const rows = await this.selectRows<{ recent: boolean }>(
+      `SELECT
+         EXISTS(
+           SELECT 1 FROM ai_roast_logs
+            WHERE discord_id = $1 AND trigger_type = $2
+              AND created_at > NOW() - ($3::bigint * INTERVAL '1 millisecond')
+         )
+         OR
+         EXISTS(
+           SELECT 1 FROM pending_digest_events
+            WHERE discord_id = $1 AND trigger_type = $2
+              AND created_at > NOW() - ($3::bigint * INTERVAL '1 millisecond')
+         )
+       AS recent`,
+      [discordId, triggerType, withinMs],
+    );
+    return rows[0]?.recent === true;
+  }
+
+  /**
+   * Miembros vinculados DISTINTOS con actividad de partida en la ventana
+   * (`match_reports.played_at > sinceMs`, epoch ms): lo usa el filtro
+   * anti-spotlight (≤1 activo ⇒ las alertas menores van a digest).
+   */
+  async countActiveLinkedUsersSince(sinceMs: number): Promise<number> {
+    const rows = await this.selectRows<{ active: number }>(
+      `SELECT COUNT(DISTINCT discord_id)::int AS active
+        FROM match_reports
+       WHERE played_at IS NOT NULL AND played_at > $1`,
+      [sinceMs],
+    );
+    return Number(rows[0]?.active ?? 0);
+  }
+
+  /** Encola un evento de alerta pendiente de digest (anti-spotlight/nocturno). */
+  async insertPendingDigestEvent(entry: {
+    discordId: string;
+    triggerType: string;
+    championName?: string | null;
+    matchId?: string | null;
+    content: string;
+    displayName: string;
+  }): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO pending_digest_events
+         (discord_id, trigger_type, champion_name, match_id, content, display_name)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [
+        entry.discordId,
+        entry.triggerType,
+        entry.championName ?? null,
+        entry.matchId ?? null,
+        entry.content,
+        entry.displayName,
+      ],
+    );
+  }
+
+  /** Eventos pendientes de digest (sin publicar), del más antiguo al más nuevo. */
+  async listPendingDigestEvents(limit: number): Promise<PendingDigestEvent[]> {
+    const rows = await this.selectRows<PendingDigestEventRecord>(
+      `SELECT * FROM pending_digest_events
+        WHERE published_at IS NULL
+        ORDER BY created_at ASC, id ASC
+        LIMIT $1`,
+      [limit],
+    );
+    return rows.map((row) => this.mapPendingDigestEvent(row));
+  }
+
+  /** Total de eventos pendientes de digest (sin publicar). */
+  async countPendingDigestEvents(): Promise<number> {
+    const rows = await this.selectRows<{ total: number }>(
+      'SELECT COUNT(*)::int AS total FROM pending_digest_events WHERE published_at IS NULL',
+    );
+    return Number(rows[0]?.total ?? 0);
+  }
+
+  /** Usuarios DISTINTOS con eventos pendientes de digest (disparo ≥2 → digest). */
+  async countPendingDigestDistinctUsers(): Promise<number> {
+    const rows = await this.selectRows<{ total: number }>(
+      `SELECT COUNT(DISTINCT discord_id)::int AS total
+        FROM pending_digest_events WHERE published_at IS NULL`,
+    );
+    return Number(rows[0]?.total ?? 0);
+  }
+
+  /** Marca como publicados los eventos incluidos en el digest recién enviado. */
+  async markDigestEventsPublished(ids: readonly number[]): Promise<void> {
+    if (ids.length === 0) return;
+    await this.pool.query(
+      `UPDATE pending_digest_events SET published_at = NOW()
+        WHERE id = ANY($1::int[]) AND published_at IS NULL`,
+      [ids as number[]],
+    );
+  }
+
+  /**
+   * Borra los eventos pendientes NO publicados de un usuario (lo usa `/alertas
+   * modo:off`: quien apaga sus alertas no debe aparecer en próximos digests).
+   */
+  async deletePendingDigestEventsByUser(discordId: string): Promise<number> {
+    const result = await this.pool.query(
+      'DELETE FROM pending_digest_events WHERE discord_id = $1 AND published_at IS NULL',
+      [discordId],
+    );
+    return result.rowCount ?? 0;
+  }
+
+  private mapPendingDigestEvent(row: PendingDigestEventRecord): PendingDigestEvent {
+    return {
+      id: row.id,
+      discordId: row.discord_id,
+      triggerType: row.trigger_type,
+      championName: row.champion_name,
+      matchId: row.match_id,
+      content: row.content,
+      displayName: row.display_name,
+      createdAt:
+        row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
+      publishedAt:
+        row.published_at instanceof Date
+          ? row.published_at.toISOString()
+          : row.published_at ?? null,
+    };
+  }
+
   /**
    * Cuántos eventos personalizados (distinto de `excludeEventId`) referencian
    * el mismo `banner_public_id`: permite saber si el asset de Cloudinary aún
@@ -2115,6 +2348,8 @@ export class BotDatabase {
         row.link_dm_notified_at instanceof Date
           ? row.link_dm_notified_at.toISOString()
           : row.link_dm_notified_at ?? null,
+      alertMode:
+        row.alert_mode === 'quiet' || row.alert_mode === 'off' ? row.alert_mode : 'normal',
     };
   }
 

@@ -40,8 +40,11 @@ export interface ForumGalleryCard {
   imageUrl: string | null;
   /** Color del embed (coherente con el trigger/evento). */
   color: number;
-  /** Etiqueta del foro a auto-asignar si existe por nombre. */
-  tag: ForumGalleryTagName;
+  /**
+   * Etiqueta del foro a auto-asignar si existe por nombre; `null` = publicar
+   * sin etiquetas (p. ej. el digest anti-spotlight).
+   */
+  tag: ForumGalleryTagName | null;
   /** Campos extra del embed (estadísticas de la partida, estandartes, …). */
   fields?: ReadonlyArray<{ name: string; value: string }>;
   /** Pie de página opcional del embed. */
@@ -148,8 +151,11 @@ export async function publishCardToForumGallery(
     return notPublished('error');
   }
 
-  // 3) Etiqueta del foro por coincidencia de nombre (Carry/Derrotas/Clash/Roast).
-  const matchedTag = findForumTagByName(forum.availableTags ?? [], card.tag);
+  // 3) Etiqueta del foro por coincidencia de nombre (Carry/Derrotas/Clash/Roast);
+  //    `tag: null` (digest) publica sin etiquetas.
+  const matchedTag = card.tag
+    ? findForumTagByName(forum.availableTags ?? [], card.tag)
+    : null;
   const appliedTags = matchedTag ? [matchedTag.id] : [];
   if (!matchedTag) {
     logger.debug('[forum] el foro no tiene una etiqueta con el nombre esperado', {

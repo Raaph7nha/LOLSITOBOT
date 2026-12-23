@@ -9,6 +9,7 @@ import type {
   ScheduledJob,
 } from '../types/app.js';
 import { runCustomEventReminders } from '../services/customEventService.js';
+import { runDigestSweep } from '../services/digestService.js';
 import { runPartyLobbyExpiry } from '../services/partyLobbyService.js';
 import { sendWeeklyReport } from '../services/weeklyReportService.js';
 import { logger } from '../utils/logger.js';
@@ -243,6 +244,17 @@ export class SchedulerWorker {
         logger.error('Falló el barrido de expiración de salas /buscar-equipo', {
           error,
         });
+      }
+
+      // Digest anti-spotlight/nocturno de las alertas LOLSITO: publica los
+      // eventos pendientes de `pending_digest_events` (sin menciones) cuando
+      // hay ≥2 jugadores pendientes/activos, al salir de la franja nocturna
+      // America/Bogota o cuando la cola de día estanca. Try/catch propio: un
+      // fallo aquí no afecta al scheduler.
+      try {
+        await runDigestSweep(this.options.context);
+      } catch (error) {
+        logger.error('Falló el barrido del digest de alertas LOLSITO', { error });
       }
     } catch (error) {
       logger.error('Falló el tick del scheduler', { error });
