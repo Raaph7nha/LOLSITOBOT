@@ -347,6 +347,11 @@ ALTER TABLE clash_events ADD COLUMN IF NOT EXISTS banner_public_id TEXT;
 -- copy generado por GEMINI_TEXT_MODEL junto al registro de cooldown, para que
 -- GET /api/posts lo muestre sin volver a generar nada.
 ALTER TABLE ai_roast_logs ADD COLUMN IF NOT EXISTS content TEXT;
+-- Enlace al hilo del foro de galería (FORUM_GALLERY_CHANNEL_ID) de cada
+-- publicación: lo llenan las publicaciones en vivo y el backfill único
+-- /migrar-galeria (npm run backfill:forum). NULL = aún no migrado (o
+-- publicada solo por el fallback de emergencia del canal).
+ALTER TABLE ai_roast_logs ADD COLUMN IF NOT EXISTS forum_thread_id TEXT NULL;
 -- Preferencia de alertas automáticas por usuario (/alertas): normal (alertas
 -- con mención), quiet (solo digest sin menciones) u off (sin alertas
 -- públicas). Default normal = comportamiento histórico intacto.
@@ -553,6 +558,25 @@ export interface RoastLogRecord {
   /** Copy publicado (muro de posts); null en registros históricos. */
   content: string | null;
   createdAt: string;
+  /** Hilo del foro de galería en que se publicó; null = solo canal/fallback. */
+  forumThreadId: string | null;
+}
+
+/**
+ * Fila de `ai_roast_logs` pendiente de migrar al foro de galería (backfill
+ * `/migrar-galeria`): registro histórico SIN `forum_thread_id`, cruzado con su
+ * vinculación para obtener el nombre visible del digest/post sin menciones.
+ */
+export interface RoastBackfillRow {
+  id: number;
+  discordId: string;
+  triggerType: string;
+  championName: string | null;
+  matchId: string | null;
+  content: string | null;
+  createdAt: string;
+  /** `GameName#TAG` desde `linked_users` ('Jugador' si el vínculo ya no existe). */
+  displayName: string;
 }
 
 interface CustomEventRecord {
@@ -2020,16 +2044,20 @@ export class BotDatabase {
     matchId?: string | null;
     /** Copy publicado (muro de posts del portal web); null si no hay texto. */
     content?: string | null;
+    /** Hilo del foro de galería en que se publicó; null = solo canal/fallback. */
+    forumThreadId?: string | null;
   }): Promise<void> {
     await this.pool.query(
-      `INSERT INTO ai_roast_logs (discord_id, trigger_type, champion_name, match_id, content)
-       VALUES ($1, $2, $3, $4, $5)`,
+      `INSERT INTO ai_roast_logs
+         (discord_id, trigger_type, champion_name, match_id, content, forum_thread_id)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
       [
         entry.discordId,
         entry.triggerType,
         entry.championName ?? null,
         entry.matchId ?? null,
         entry.content ?? null,
+        entry.forumThreadId ?? null,
       ],
     );
   }
@@ -2047,8 +2075,10 @@ export class BotDatabase {
       match_id: string | null;
       content: string | null;
       created_at: Date | string;
+      forum_thread_id: string | null;
     }>(
-      `SELECT id, discord_id, trigger_type, champion_name, match_id, content, created_at
+      `SELECT id, discord_id, trigger_type, champion_name, match_id, content, created_at,
+              forum_thread_id
        FROM ai_roast_logs
        ORDER BY created_at DESC, id DESC
        LIMIT $1`,
@@ -2070,9 +2100,11 @@ export class BotDatabase {
       match_id: string | null;
       content: string | null;
       created_at: Date | string;
+      forum_thread_id: string | null;
     }>(
       `SELECT DISTINCT ON (discord_id)
-         id, discord_id, trigger_type, champion_name, match_id, content, created_at
+         id, discord_id, trigger_type, champion_name, match_id, content, created_at,
+         forum_thread_id
        FROM ai_roast_logs
        ORDER BY discord_id, created_at DESC, id DESC`,
     );
@@ -2087,6 +2119,7 @@ export class BotDatabase {
     match_id: string | null;
     content: string | null;
     created_at: Date | string;
+    forum_thread_id: string | null;
   }): RoastLogRecord {
     return {
       id: row.id,
@@ -2097,7 +2130,65 @@ export class BotDatabase {
       content: row.content ?? null,
       createdAt:
         row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
+      forumThreadId: row.forum_thread_id ?? null,
     };
+  }
+
+  // ── Backfill único del foro de galería (/migrar-galeria) ─────────────────
+
+  /**
+   * Registros históricos de `ai_roast_logs` SIN `forum_thread_id`, en orden
+   * cronológico (los más antiguos primero), cruzados con `linked_users` para
+   * obtener el nombre visible (`GameName#TAG`) sin menciones crudas.
+   */
+  async listRoastsForForumBackfill(limit: number): Promise<RoastBackfillRow[]> {
+    const rows = await this.selectRows<{
+      id: number;
+      discord_id: string;
+      trigger_type: string;
+      champion_name: string | null;
+      match_id: string | null;
+      content: string | null;
+      created_at: Date | string;
+      display_name: string | null;
+    }>(
+      `SELECT r.id, r.discord_id, r.trigger_type, r.champion_name, r.match_id,
+              r.content, r.created_at,
+              COALESCE(u.game_name || '#' || u.tag_line, 'Jugador') AS display_name
+       FROM ai_roast_logs r
+       LEFT JOIN linked_users u ON u.discord_id = r.discord_id
+       WHERE r.forum_thread_id IS NULL
+       ORDER BY r.created_at ASC, r.id ASC
+       LIMIT $1`,
+      [limit],
+    );
+    return rows.map((row) => ({
+      id: row.id,
+      discordId: row.discord_id,
+      triggerType: row.trigger_type,
+      championName: row.champion_name,
+      matchId: row.match_id,
+      content: row.content,
+      createdAt:
+        row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
+      displayName: row.display_name ?? 'Jugador',
+    }));
+  }
+
+  /** Guarda el `forum_thread_id` del hilo creado tras una migración exitosa. */
+  async setRoastForumThreadId(roastId: number, forumThreadId: string): Promise<void> {
+    await this.pool.query(
+      'UPDATE ai_roast_logs SET forum_thread_id = $1 WHERE id = $2',
+      [forumThreadId, roastId],
+    );
+  }
+
+  /** Total de registros históricos pendientes de migrar al foro. */
+  async countRoastsWithoutForumThread(): Promise<number> {
+    const rows = await this.selectRows<{ total: number }>(
+      'SELECT COUNT(*)::int AS total FROM ai_roast_logs WHERE forum_thread_id IS NULL',
+    );
+    return Number(rows[0]?.total ?? 0);
   }
 
   // ── Anti-spam y digest de alertas LOLSITO ────────────────────────────────

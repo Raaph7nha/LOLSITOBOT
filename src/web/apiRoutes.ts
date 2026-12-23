@@ -9,6 +9,7 @@ import { computeStreak } from '../utils/streak.js';
 import type { WebContext } from './context.js';
 import { requireSession } from './guards.js';
 import { HttpError, sendJson } from './http.js';
+import { publishCardToForumGallery } from '../services/forumGalleryService.js';
 import { roastBannerHash } from '../services/roastImageService.js';
 
 /**
@@ -22,8 +23,10 @@ import { roastBannerHash } from '../services/roastImageService.js';
  *   (`ai_roast_logs` cruzado con su imagen en Cloudinary) para el muro de
  *   noticias.
  * - `POST /api/posts/publish-ranking`: protegido (sesión de usuario vinculado
- *   o administrador del guild); publica un embed con el Top LP y la mayor
- *   racha de derrotas actual en #reportes-lolsito (`1557880079407906909`).
+ *   o administrador del guild); publica el Top LP y la mayor racha de
+ *   derrotas actual en el foro de galería (`FORUM_GALLERY_CHANNEL_ID`,
+ *   etiqueta `Ranking`), con #reportes-lolsito (`1557880079407906909`) como
+ *   fallback de emergencia.
  */
 
 /** Nº de partidas del historial usadas para campeón principal y racha. */
@@ -239,9 +242,11 @@ async function canPublishRanking(ctx: WebContext, discordId: string): Promise<bo
 }
 
 /**
- * `POST /api/posts/publish-ranking`: protegido. Genera y envía a
- * #reportes-lolsito un embed con el Top LP (SoloQ) y la mayor racha de
- * derrotas actual.
+ * `POST /api/posts/publish-ranking`: protegido. Genera el ranking (Top LP
+ * SoloQ + mayor racha de derrotas actual) y lo publica en el Canal de Foro en
+ * modo galería (`FORUM_GALLERY_CHANNEL_ID`, destino principal, etiqueta
+ * `Ranking` auto-asignada). `#reportes-lolsito` (`1557880079407906909`) queda
+ * como fallback de emergencia (foro no configurado/inexistente/con fallo).
  */
 export async function handlePublishRanking(
   ctx: WebContext,
@@ -271,27 +276,63 @@ export async function handlePublishRanking(
     .filter((row) => row.streak?.kind === 'loss')
     .sort((a, b) => (b.streak?.count ?? 0) - (a.streak?.count ?? 0))[0] ?? null;
 
+  const topLpValue = topLp?.solo
+    ? `**${topLp.riotId}** — ${formatRank(topLp.solo)}`
+    : 'Sin clasificatorias registradas todavía.';
+  const streakValue =
+    worstLossStreak?.streak && worstLossStreak.streak.kind === 'loss'
+      ? `**${worstLossStreak.riotId}** — ${worstLossStreak.streak.count} derrota${
+          worstLossStreak.streak.count === 1 ? '' : 's'
+        } seguidas. ¡A respirar Grieta!`
+      : 'Nadie está en racha de derrotas ahora mismo. 💪';
+
+  // 1) Destino PRINCIPAL: tarjeta del ranking en el foro de galería
+  //    (`forum.threads.create` con la etiqueta `Ranking` auto-asignada).
+  const forumResult = await publishCardToForumGallery(
+    client,
+    ctx.config.forumGalleryChannelId,
+    {
+      name: '📊 Ranking LOLSITO',
+      text: 'Top LP (SoloQ) y mayor racha de derrotas actual, publicados desde el portal web de LIGOLEYEN.',
+      imageUrl: null,
+      color: COLORS.brand,
+      tag: 'Ranking',
+      fields: [
+        { name: '🏆 Top LP (SoloQ)', value: topLpValue },
+        { name: '📉 Mayor racha de derrotas actual', value: streakValue },
+      ],
+      footer: `Publicado por ${session.username} vía portal LIGOLEYEN`,
+    },
+  );
+  if (forumResult.published && forumResult.threadId) {
+    logger.info('Ranking publicado en la galería del foro desde el portal web', {
+      publishedBy: session.sub,
+      threadId: forumResult.threadId,
+    });
+    sendJson(res, 200, {
+      ok: true,
+      destination: 'forum',
+      threadId: forumResult.threadId,
+      threadUrl: forumResult.threadUrl,
+      channelId: ctx.config.forumGalleryChannelId,
+    });
+    return;
+  }
+  if (ctx.config.forumGalleryChannelId !== null) {
+    logger.warn(
+      'El foro de galería no está disponible; fallback del ranking a #reportes-lolsito',
+      { skippedReason: forumResult.skippedReason },
+    );
+  }
+
+  // 2) Fallback de emergencia (o destino único sin foro): embed en
+  //    #reportes-lolsito, comportamiento histórico intacto.
   const embed = new EmbedBuilder()
     .setColor(COLORS.brand)
     .setTitle('📊 Ranking LOLSITO — publicación desde el portal web')
     .addFields(
-      {
-        name: '🏆 Top LP (SoloQ)',
-        value: topLp?.solo
-          ? `**${topLp.riotId}** — ${formatRank(topLp.solo)}`
-          : 'Sin clasificatorias registradas todavía.',
-        inline: false,
-      },
-      {
-        name: '📉 Mayor racha de derrotas actual',
-        value:
-          worstLossStreak?.streak && worstLossStreak.streak.kind === 'loss'
-            ? `**${worstLossStreak.riotId}** — ${worstLossStreak.streak.count} derrota${
-                worstLossStreak.streak.count === 1 ? '' : 's'
-              } seguidas. ¡A respirar Grieta!`
-            : 'Nadie está en racha de derrotas ahora mismo. 💪',
-        inline: false,
-      },
+      { name: '🏆 Top LP (SoloQ)', value: topLpValue, inline: false },
+      { name: '📉 Mayor racha de derrotas actual', value: streakValue, inline: false },
     )
     .setFooter({ text: `Publicado por ${session.username} vía portal LIGOLEYEN` })
     .setTimestamp();
@@ -312,5 +353,10 @@ export async function handlePublishRanking(
     publishedBy: session.sub,
     messageId: message.id,
   });
-  sendJson(res, 200, { ok: true, messageId: message.id, channelId: REPORTES_LOLSITO_CHANNEL_ID });
+  sendJson(res, 200, {
+    ok: true,
+    destination: 'channel',
+    messageId: message.id,
+    channelId: REPORTES_LOLSITO_CHANNEL_ID,
+  });
 }

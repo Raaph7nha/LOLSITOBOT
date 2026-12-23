@@ -82,8 +82,14 @@ export interface MeResponse {
 
 export interface PublishRankingResult {
   ok: boolean;
-  messageId: string;
-  channelId: string;
+  /** Destino real de la publicación: foro de galería (principal) o canal (fallback). */
+  destination?: 'forum' | 'channel';
+  /** Mensaje en #reportes-lolsito (fallback/sin foro). */
+  messageId?: string;
+  /** Hilo del foro de galería (destino principal). */
+  threadId?: string;
+  threadUrl?: string;
+  channelId?: string;
 }
 
 export type ClashRole = 'TOP' | 'JUNGLE' | 'MIDDLE' | 'BOTTOM' | 'UTILITY';

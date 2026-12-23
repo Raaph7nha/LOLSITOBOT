@@ -193,20 +193,24 @@ export async function execute(
       return;
     }
 
-    // 6) Diagnóstico efímero para quien ejecutó el comando.
+    // 6) Diagnóstico efímero para quien ejecutó el comando: el foro de
+    //    galería es el destino principal; #reportes-lolsito solo aparece
+    //    como destino único (sin foro) o fallback de emergencia.
     const guildId = interaction.guildId ?? context.config.discordGuildId;
-    const reportesLine = sent.message
-      ? `Comentario publicado en <#${REPORTES_LOLSITO_CHANNEL_ID}> · [ver mensaje](https://discord.com/channels/${guildId}/${REPORTES_LOLSITO_CHANNEL_ID}/${sent.message.id})`
-      : `⚠️ El canal de reportes <#${REPORTES_LOLSITO_CHANNEL_ID}> no recibió el mensaje (revisa los logs \`:reportes-lolsito\`)`;
-    const forumLine = sent.forum
-      ? `\n🖼️ Tarjeta publicada en la galería del foro · [ver post](${sent.forum.threadUrl})${
+    const forumConfigured = context.config.forumGalleryChannelId !== null;
+    const primaryLine = sent.forum
+      ? `🖼️ Tarjeta publicada en la galería del foro (destino principal) · [ver post](${sent.forum.threadUrl})${
           sent.forum.tagName ? ` · etiqueta \`${sent.forum.tagName}\`` : ''
         }`
-      : '';
+      : sent.message
+        ? `Comentario publicado en <#${REPORTES_LOLSITO_CHANNEL_ID}>${
+            forumConfigured ? ' (fallback de emergencia: foro no disponible)' : ''
+          } · [ver mensaje](https://discord.com/channels/${guildId}/${REPORTES_LOLSITO_CHANNEL_ID}/${sent.message.id})`
+        : '⚠️ No se pudo publicar en ningún destino (revisa los logs `[roast]`/`[forum]` en Render).';
     const diagnostic = new EmbedBuilder()
       .setColor(COLORS.info)
       .setTitle('🧪 /comentario — diagnóstico')
-      .setDescription(reportesLine + forumLine)
+      .setDescription(primaryLine)
       .addFields(
         {
           name: '👤 Jugador elegido',

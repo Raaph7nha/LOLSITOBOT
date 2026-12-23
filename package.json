@@ -20,6 +20,8 @@
     "deploy-commands:prod": "node dist/scripts/deploy-commands.js",
     "announce:portal": "node dist/scripts/announcePortal.js",
     "announce:portal:dev": "tsx src/scripts/announcePortal.ts",
+    "backfill:forum": "node dist/scripts/backfillForumGallery.js",
+    "backfill:forum:dev": "tsx src/scripts/backfillForumGallery.ts",
     "test": "vitest run",
     "test:watch": "vitest"
   },

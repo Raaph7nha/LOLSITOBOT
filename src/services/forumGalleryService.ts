@@ -1,4 +1,10 @@
-import { ChannelType, EmbedBuilder, type Client, type ForumChannel } from 'discord.js';
+import {
+  ChannelType,
+  EmbedBuilder,
+  type Client,
+  type ForumChannel,
+  type MessageMentionOptions,
+} from 'discord.js';
 import { truncate } from '../utils/format.js';
 import { logger } from '../utils/logger.js';
 
@@ -16,17 +22,33 @@ import { logger } from '../utils/logger.js';
  *   muestre como portada de la galería.
  * - `appliedTags`: la etiqueta del foro cuyo nombre coincida (sin distinguir
  *   mayúsculas/acentos) con una de `FORUM_GALLERY_TAGS` (`Carry`, `Derrotas`,
- *   `Clash`, `Roast`); si ninguna coincide, el post se publica sin etiquetas.
+ *   `Clash`, `Roast`, `Ranking`, `Digest`); si ninguna coincide, el post se
+ *   publica sin etiquetas.
+ * - `allowedMentions` opcional del mensaje del hilo (p. ej. la mención del
+ *   jugador en las tarjetas en vivo, o `{ parse: [] }` en digest/backfill).
  *
- * Todo es OPT-IN: sin `FORUM_GALLERY_CHANNEL_ID` (o si el canal no es
+ * Con `FORUM_GALLERY_CHANNEL_ID` configurado este foro es el DESTINO
+ * PRINCIPAL de las publicaciones de LOLSITO (alertas automáticas,
+ * `/comentario`, `POST /api/posts/publish-ranking` y digest): `#reportes-lolsito`
+ * queda solo como fallback de emergencia. Sin la variable (o si el canal no es
  * `ChannelType.GuildForum`) la función devuelve `published: false` sin tocar
- * nada. El envío a los canales fijos (#reportes-lolsito / #clash-torneos) NO
- * se modifica: la galería es un destino PARALELO/respaldo adicional y ningún
- * fallo de este servicio lanza ni interrumpe el flujo llamador.
+ * nada y el llamador usa su fallback. Ningún fallo lanza ni interrumpe el
+ * flujo llamador.
  */
 
-/** Etiquetas de foro que se auto-asignan a las tarjetas (coincidencia por nombre). */
-export const FORUM_GALLERY_TAGS = ['Carry', 'Derrotas', 'Clash', 'Roast'] as const;
+/**
+ * Etiquetas de foro que se auto-asignan a las publicaciones (coincidencia por
+ * nombre): tarjetas de roast (`Carry`, `Derrotas`, `Roast`), escuadra Clash
+ * (`Clash`), ranking del portal (`Ranking`) y digest anti-spotlight (`Digest`).
+ */
+export const FORUM_GALLERY_TAGS = [
+  'Carry',
+  'Derrotas',
+  'Clash',
+  'Roast',
+  'Ranking',
+  'Digest',
+] as const;
 
 export type ForumGalleryTagName = (typeof FORUM_GALLERY_TAGS)[number];
 
@@ -49,6 +71,12 @@ export interface ForumGalleryCard {
   fields?: ReadonlyArray<{ name: string; value: string }>;
   /** Pie de página opcional del embed. */
   footer?: string | null;
+  /**
+   * Controles de menciones del mensaje del hilo (pasados a
+   * `forum.threads.create`): las tarjetas en vivo llevan la mención del
+   * jugador; digest y backfill usan `{ parse: [] }` para no pinguear a nadie.
+   */
+  allowedMentions?: MessageMentionOptions;
 }
 
 /** Resultado estructurado del intento de publicación (nunca lanza). */
@@ -170,7 +198,10 @@ export async function publishCardToForumGallery(
   try {
     const thread = await forum.threads.create({
       name: truncate(card.name, 100),
-      message: { embeds: [buildForumCardEmbed(card)] },
+      message: {
+        embeds: [buildForumCardEmbed(card)],
+        ...(card.allowedMentions ? { allowedMentions: card.allowedMentions } : {}),
+      },
       appliedTags,
     });
     const threadUrl = `https://discord.com/channels/${forum.guildId}/${thread.id}`;

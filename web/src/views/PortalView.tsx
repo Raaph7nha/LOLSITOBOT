@@ -208,7 +208,7 @@ export default function PortalView() {
     try {
       await api.publishRanking();
       setPublishState('sent');
-      setPublishMessage({ ok: true, text: '✅ Ranking enviado a #reportes-lolsito.' });
+      setPublishMessage({ ok: true, text: '✅ Ranking publicado en la galería de LOLSITO.' });
       window.setTimeout(() => setPublishState('idle'), 6000);
     } catch (err) {
       setPublishState('idle');

@@ -25,12 +25,13 @@ import type { RoastContext } from './roastService.js';
  * - el evento pendiente más antiguo supera la ventana del canal (no deja
  *   estancar la cola de día).
  *
- * El digest sale en `#reportes-lolsito` (`1557880079407906909`, destino fijo
- * intacto) y, de forma opcional, como hilo del foro de galería
- * (`FORUM_GALLERY_CHANNEL_ID`, sin etiqueta). Tras un envío exitoso cada
- * evento se marca publicado y se registra en `ai_roast_logs` (cooldown + muro
- * de posts del portal web: los datos del portal siguen intactos). Ninguna
- * función lanza.
+ * Destino PRINCIPAL del digest: el Canal de Foro en modo galería
+ * (`FORUM_GALLERY_CHANNEL_ID`, hilo con la etiqueta `Digest`). `#reportes-lolsito`
+ * (`1557880079407906909`) queda como destino único mientras el foro no esté
+ * configurado o como fallback de emergencia si el foro falla. Tras un envío
+ * exitoso cada evento se marca publicado y se registra en `ai_roast_logs`
+ * (cooldown + muro de posts del portal web: los datos del portal siguen
+ * intactos, ahora con su `forum_thread_id`). Ninguna función lanza.
  */
 
 /** Máximo de eventos pendientes incluidos en un solo digest. */
@@ -110,9 +111,10 @@ export async function queueDigestEvent(
 
 /**
  * Publica el digest resumen de los eventos pendientes (máximo
- * `MAX_DIGEST_EVENTS`, sin menciones) en `#reportes-lolsito` y, si está
- * configurado, en el foro de galería. Nunca lanza: si el envío al canal
- * principal falla, los eventos quedan pendientes y el próximo barrido
+ * `MAX_DIGEST_EVENTS`, sin menciones) en el foro de galería (destino
+ * principal, etiqueta `Digest`) o, si el foro no está configurado/falló, en
+ * `#reportes-lolsito` (fallback de emergencia). Nunca lanza: si ambos
+ * destinos fallan, los eventos quedan pendientes y el próximo barrido
  * reintenta. Devuelve true si el digest se publicó.
  */
 export async function publishDigest(context: BotContext, reason: DigestReason): Promise<boolean> {
@@ -158,24 +160,54 @@ export async function publishDigest(context: BotContext, reason: DigestReason): 
       })
       .setTimestamp();
 
-    // 1) Canal fijo #reportes-lolsito (intacto): un solo mensaje, sin pings.
+    // 1) Destino PRINCIPAL (cuando está configurado): hilo del foro de
+    //    galería con la etiqueta `Digest` (auto-asignada por nombre si
+    //    existe). Sin pings: el digest nunca menciona a nadie.
     let sent = false;
-    try {
-      const channel = await context.client.channels.fetch(REPORTES_LOLSITO_CHANNEL_ID);
-      if (!channel || !channel.isSendable()) {
-        logger.warn('[digest] el canal de reportes no existe o no admite mensajes', {
-          channelId: REPORTES_LOLSITO_CHANNEL_ID,
-        });
-      } else {
-        await channel.send({ embeds: [embed], allowedMentions: { parse: [] } });
-        sent = true;
+    let digestThreadId: string | null = null;
+    const forumResult = await publishCardToForumGallery(
+      context.client,
+      context.config.forumGalleryChannelId,
+      {
+        name: night ? '🌙 Digest LOLSITO' : '📋 Digest LOLSITO',
+        text: blocks.join(''),
+        imageUrl: null,
+        color,
+        tag: 'Digest',
+        footer: 'LOLSITO · digest anti-spotlight sin menciones',
+        allowedMentions: { parse: [] },
+      },
+    );
+    if (forumResult.published) {
+      sent = true;
+      digestThreadId = forumResult.threadId;
+    } else if (context.config.forumGalleryChannelId !== null) {
+      logger.warn(
+        '[digest] el foro de galería no está disponible; fallback del digest a #reportes-lolsito',
+        { skippedReason: forumResult.skippedReason },
+      );
+    }
+
+    // 2) #reportes-lolsito: destino único mientras no haya foro configurado o
+    //    FALLBACK DE EMERGENCIA si el foro falló. Un solo mensaje, sin pings.
+    if (!sent) {
+      try {
+        const channel = await context.client.channels.fetch(REPORTES_LOLSITO_CHANNEL_ID);
+        if (!channel || !channel.isSendable()) {
+          logger.warn('[digest] el canal de reportes no existe o no admite mensajes', {
+            channelId: REPORTES_LOLSITO_CHANNEL_ID,
+          });
+        } else {
+          await channel.send({ embeds: [embed], allowedMentions: { parse: [] } });
+          sent = true;
+        }
+      } catch (error) {
+        logger.error('[digest] no se pudo publicar el digest en el canal de reportes', { error });
       }
-    } catch (error) {
-      logger.error('[digest] no se pudo publicar el digest en el canal de reportes', { error });
     }
     if (!sent) return false; // los eventos quedan pendientes; reintento en el barrido
 
-    // 2) Marca los eventos incluidos como publicados y regístralos en
+    // 3) Marca los eventos incluidos como publicados y regístralos en
     //    `ai_roast_logs` (cooldown + muro de posts del portal web, intactos).
     try {
       await context.database.markDigestEventsPublished(included.map((event) => event.id));
@@ -187,6 +219,7 @@ export async function publishDigest(context: BotContext, reason: DigestReason): 
             championName: event.championName,
             matchId: event.matchId,
             content: event.content,
+            forumThreadId: digestThreadId,
           })
           .catch((error: unknown) =>
             logger.warn('[digest] falló el registro de un evento del digest', { error }),
@@ -197,21 +230,12 @@ export async function publishDigest(context: BotContext, reason: DigestReason): 
       logger.warn('[digest] falló marcando/registrando los eventos del digest', { error });
     }
 
-    // 3) Foro opcional: hilo digest sin etiqueta (la galería es opcional).
-    await publishCardToForumGallery(context.client, context.config.forumGalleryChannelId, {
-      name: night ? '🌙 Digest LOLSITO' : '📋 Digest LOLSITO',
-      text: blocks.join(''),
-      imageUrl: null,
-      color,
-      tag: null,
-      footer: 'LOLSITO · digest anti-spotlight sin menciones',
-    });
-
     logger.info('[digest] digest publicado', {
       reason,
       night,
       events: included.length,
       pendingLeft: events.length - included.length,
+      destination: digestThreadId ? 'forum' : 'reportes-lolsito',
     });
     return true;
   } catch (error) {

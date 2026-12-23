@@ -11,6 +11,7 @@ import { command as crearEvento } from './crear-evento.js';
 import { command as deslink } from './desvincular.js';
 import { command as eventos } from './eventos.js';
 import { command as leaderboard } from './leaderboard.js';
+import { command as migrarGaleria } from './migrar-galeria.js';
 import { command as panelRoles } from './panel-roles.js';
 import { command as activeGame } from './partida-activa.js';
 import { command as profile } from './perfil.js';
@@ -42,6 +43,7 @@ export const commands: readonly SlashCommand[] = [
   panelRoles,
   eventos,
   stacks,
+  migrarGaleria,
 ];
 
 export const commandCollection = new Collection<string, SlashCommand>(
