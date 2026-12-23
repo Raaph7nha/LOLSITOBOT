@@ -51,6 +51,12 @@ export interface PendingDigestEvent {
   content: string;
   /** Nombre visible (`GameName#TAG`) para el digest sin menciones crudas. */
   displayName: string;
+  /**
+   * Estadísticas clave compactas del evento (p. ej.
+   * `KDA 10/16/13 · Solo/Dúo · 4 derrotas seguidas`); null si el evento no
+   * las tenía. Se muestran en las líneas del digest.
+   */
+  statsText: string | null;
   createdAt: string;
   publishedAt: string | null;
 }

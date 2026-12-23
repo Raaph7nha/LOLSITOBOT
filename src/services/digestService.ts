@@ -6,6 +6,10 @@ import { truncate } from '../utils/format.js';
 import { logger } from '../utils/logger.js';
 import { isAlertNightTime } from './alertPolicyService.js';
 import { publishCardToForumGallery } from './forumGalleryService.js';
+import {
+  buildDigestThreadName,
+  stripForumMentions,
+} from './forumCardFormatter.js';
 import type { RoastContext } from './roastService.js';
 
 /**
@@ -61,25 +65,20 @@ const DIGEST_TRIGGER_LABELS: Record<string, string> = {
 /** Guard de concurrencia: un solo digest en vuelo por proceso (Render = 1). */
 let digestInFlight = false;
 
-/** Quita menciones crudas (`<@id>`, `@everyone`, `@here`) del texto del evento. */
-function stripMentions(text: string, displayName: string): string {
-  return text
-    .replace(/<@!?\d+>/g, displayName)
-    .replace(/@(everyone|here)/g, '')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
-}
-
 /**
  * Encola una alerta menor retenida por la política anti-spam y, si ya hay ≥2
  * jugadores con eventos pendientes, publica el digest de inmediato. Nunca
  * lanza: el fallo se loguea y la alerta queda pendiente de reintento.
+ *
+ * `statsText` guarda las estadísticas clave compactas del evento (KDA, cola,
+ * racha) para que el digest muestre nombre del invocador + stats + comentario.
  */
 export async function queueDigestEvent(
   context: BotContext,
   trigger: RoastContext,
   text: string,
   displayName: string,
+  statsText: string | null = null,
 ): Promise<void> {
   try {
     await context.database.insertPendingDigestEvent({
@@ -89,6 +88,7 @@ export async function queueDigestEvent(
       matchId: trigger.matchId,
       content: text,
       displayName,
+      statsText,
     });
     logger.info('[digest] alerta encolada para el digest anti-spotlight', {
       discordId: trigger.discordId,
@@ -133,14 +133,17 @@ export async function publishDigest(context: BotContext, reason: DigestReason): 
 
     // Construye las entradas hasta llenar la descripción del embed (siempre
     // incluye al menos la primera; el resto se pospone al próximo digest).
+    // Cada línea lleva nombre del invocador, campeón, estadísticas clave y el
+    // comentario completo (sin menciones crudas).
     const included: PendingDigestEvent[] = [];
     const blocks: string[] = [];
     let descriptionLength = 0;
     for (const event of events) {
       const label = DIGEST_TRIGGER_LABELS[event.triggerType] ?? event.triggerType;
-      const cleanText = stripMentions(event.content, event.displayName);
+      const cleanText = stripForumMentions(event.content, event.displayName);
+      const statsPart = event.statsText ? ` · ${event.statsText}` : '';
       const block =
-        `**${event.displayName}** · ${event.championName ?? 'Campeón'} · ${label}\n` +
+        `**${event.displayName}** · ${event.championName ?? 'Campeón'}${statsPart} · ${label}\n` +
         `> ${truncate(cleanText, ENTRY_TEXT_MAX)}\n\n`;
       if (included.length > 0 && descriptionLength + block.length > MAX_DESCRIPTION_CHARS) break;
       blocks.push(block);
@@ -151,12 +154,17 @@ export async function publishDigest(context: BotContext, reason: DigestReason): 
       blocks.push(`_+${events.length - included.length} eventos más en el próximo digest_`);
     }
 
+    // Título identificable del hilo: conteos de eventos e invocadores
+    // (nunca un título genérico repetido entre digest).
+    const summonerCount = new Set(included.map((event) => event.displayName)).size;
+    const threadName = buildDigestThreadName(night, included.length, summonerCount);
+
     const embed = new EmbedBuilder()
       .setColor(color)
       .setTitle(title)
       .setDescription(blocks.join(''))
       .setFooter({
-        text: `Digest anti-spotlight · ${included.length} evento(s) · sin menciones para no saturar el canal`,
+        text: 'LOLSITO · digest anti-spotlight sin menciones',
       })
       .setTimestamp();
 
@@ -169,12 +177,12 @@ export async function publishDigest(context: BotContext, reason: DigestReason): 
       context.client,
       context.config.forumGalleryChannelId,
       {
-        name: night ? '🌙 Digest LOLSITO' : '📋 Digest LOLSITO',
+        name: threadName,
         text: blocks.join(''),
         imageUrl: null,
         color,
         tag: 'Digest',
-        footer: 'LOLSITO · digest anti-spotlight sin menciones',
+        footer: 'LOLSITO · digest anti-spotlight',
         allowedMentions: { parse: [] },
       },
     );

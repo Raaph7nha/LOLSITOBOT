@@ -12,12 +12,15 @@ import {
   detectRoastTrigger,
   sendRoastMessage,
   TRIGGER_LABELS,
+  triggerStreakText,
   type RoastContext,
 } from '../services/roastService.js';
+import type { ForumCardStats } from '../services/forumCardFormatter.js';
 import type { MatchPerformance, MatchReportRow } from '../types/app.js';
 import type { BotContext, SlashCommand } from '../types/bot.js';
 import type { MatchDetails } from '../types/riot.js';
 import { logger } from '../utils/logger.js';
+import { queueLabel } from '../utils/format.js';
 import { extractMatchPerformance } from '../utils/matchStats.js';
 import { pickRandom } from '../utils/text.js';
 
@@ -173,17 +176,28 @@ export async function execute(
     });
     const text = geminiContent?.roast ?? buildFallbackRoastText(trigger, latest.performance);
 
+    // Identidad + estadísticas clave para la tarjeta del foro (título
+    // `<emoji> <RiotId> · <KDA o Racha> <Campeón>` y fields en línea) con los
+    // datos reales de la última partida analizada.
+    const forumStats: ForumCardStats = {
+      displayName: `${user.gameName}#${user.tagLine}`,
+      championName,
+      kda: `${latest.performance.kills}/${latest.performance.deaths}/${latest.performance.assists}`,
+      queueLp: queueLabel(latest.performance.queueId),
+      streak: triggerStreakText(trigger),
+    };
+
     // 5) Imagen con el mismo pipeline (caché → Cloudflare Workers AI con el
     //    `imagePrompt` de Gemini → Cloudinary → Data Dragon) y publicación en
-    //    el canal de reportes + galería opcional del foro (modo manual: el
-    //    post se titula "🎯 /comentario"). `sendRoastMessage` NO registra en
-    //    `ai_roast_logs` (pruebas seguidas).
+    //    la galería del foro (destino principal) con el título identificable
+    //    del invocador; `sendRoastMessage` NO registra en `ai_roast_logs`
+    //    (pruebas seguidas).
     const sent = await sendRoastMessage(
       context,
       trigger,
       text,
       geminiContent?.imagePrompt ?? null,
-      { forumManual: true },
+      { forumManual: true, stats: forumStats },
     );
     if (!sent) {
       await interaction.editReply({

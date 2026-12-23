@@ -67,8 +67,12 @@ export interface ForumGalleryCard {
    * sin etiquetas (p. ej. el digest anti-spotlight).
    */
   tag: ForumGalleryTagName | null;
-  /** Campos extra del embed (estadísticas de la partida, estandartes, …). */
-  fields?: ReadonlyArray<{ name: string; value: string }>;
+  /**
+   * Campos extra del embed (estadísticas de la partida, estandartes, …).
+   * `inline: true` los muestra compactos en línea (Invocador, Campeón, KDA,
+   * Cola / LP, Racha); default `false`.
+   */
+  fields?: ReadonlyArray<{ name: string; value: string; inline?: boolean }>;
   /** Pie de página opcional del embed. */
   footer?: string | null;
   /**
@@ -131,7 +135,11 @@ export function buildForumCardEmbed(card: ForumGalleryCard): EmbedBuilder {
   // como portada del post en el modo galería del foro.
   if (card.imageUrl) embed.setImage(card.imageUrl);
   for (const field of card.fields ?? []) {
-    embed.addFields({ name: truncate(field.name, 256), value: truncate(field.value, 1024), inline: false });
+    embed.addFields({
+      name: truncate(field.name, 256),
+      value: truncate(field.value, 1024),
+      inline: field.inline ?? false,
+    });
   }
   if (card.footer) embed.setFooter({ text: truncate(card.footer, 2048) });
   return embed;

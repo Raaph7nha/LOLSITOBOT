@@ -27,6 +27,14 @@ import {
   publishCardToForumGallery,
   type ForumGalleryTagName,
 } from './forumGalleryService.js';
+import {
+  buildForumStatFields,
+  buildForumStatsText,
+  buildForumThreadName,
+  EMPTY_FORUM_CARD_STATS,
+  stripForumMentions,
+  type ForumCardStats,
+} from './forumCardFormatter.js';
 import { generateRoastContent } from './geminiService.js';
 import { getRoastImage } from './roastImageService.js';
 
@@ -135,6 +143,21 @@ export function forumCardMetaForTrigger(
     triggerType
   ];
   return meta ?? { name: '🎯 Comentario LOLSITO', tag: 'Roast' };
+}
+
+/** Emoji del trigger (primer token del título en `TRIGGER_META`); 🎯 genérico. */
+export function triggerEmoji(triggerType: string): string {
+  const meta = (TRIGGER_META as Record<string, { title: string }>)[triggerType];
+  return meta?.title.split(' ')[0] || '🎯';
+}
+
+/**
+ * Texto de racha del trigger (p. ej. `4 derrotas seguidas`, extraído de sus
+ * estadísticas); null cuando el trigger no lleva racha.
+ */
+export function triggerStreakText(trigger: RoastContext): string | null {
+  const line = trigger.statsLines.find((entry) => entry.includes('derrotas seguidas'));
+  return line ? line.trim() : null;
 }
 
 /** Etiqueta legible por trigger (diagnóstico del `/comentario`). */
@@ -422,7 +445,7 @@ export async function sendRoastMessage(
   trigger: RoastContext,
   text: string,
   imagePrompt?: string | null,
-  options: { forumManual?: boolean } = {},
+  options: { forumManual?: boolean; stats?: ForumCardStats | null } = {},
 ): Promise<RoastSendResult | null> {
   const forumEnabled = context.config.forumGalleryChannelId !== null;
 
@@ -459,17 +482,33 @@ export async function sendRoastMessage(
   //    auto-asignada por nombre y mención controlada del jugador.
   if (forumEnabled) {
     const forumMeta = forumCardMetaForTrigger(trigger.triggerType);
+    const stats = options.stats ?? EMPTY_FORUM_CARD_STATS;
     const forumResult = await publishCardToForumGallery(
       context.client,
       context.config.forumGalleryChannelId,
       {
-        name: options.forumManual ? MANUAL_FORUM_CARD_NAME : forumMeta.name,
-        text,
+        // Título identificable: `<emoji> <RiotId> · <KDA o Racha/LP> <Campeón>`
+        // (recorte limpio a 100 chars; genérico solo como último recurso).
+        name: buildForumThreadName(
+          triggerEmoji(trigger.triggerType),
+          stats,
+          options.forumManual ? MANUAL_FORUM_CARD_NAME : forumMeta.name,
+        ),
+        // Comentario completo de `gemini-3.5-flash-lite` SIN menciones
+        // crudas: `<@id>` → nombre visible del invocador.
+        text: stripForumMentions(text, stats.displayName),
         imageUrl: image.imageUrl,
         color: meta.color,
         tag: forumMeta.tag,
-        fields: [{ name: '📊 Datos de la partida', value: trigger.statsLines.join('\n') }],
-        footer: 'LOLSITO · tarjeta visual publicada automáticamente',
+        fields: [
+          ...buildForumStatFields(stats),
+          {
+            name: '📊 Datos de la partida',
+            value: trigger.statsLines.join('\n'),
+            inline: false,
+          },
+        ],
+        footer: 'LOLSITO',
         allowedMentions: { users: [trigger.discordId] },
       },
     );
@@ -540,8 +579,11 @@ export async function publishRoast(
   trigger: RoastContext,
   text: string,
   imagePrompt?: string | null,
+  forumStats?: ForumCardStats | null,
 ): Promise<boolean> {
-  const sent = await sendRoastMessage(context, trigger, text, imagePrompt ?? null);
+  const sent = await sendRoastMessage(context, trigger, text, imagePrompt ?? null, {
+    stats: forumStats,
+  });
   if (!sent) return false;
 
   try {
@@ -663,7 +705,19 @@ export async function maybeRoastPendingMatch(
   });
   const text = geminiContent?.roast ?? buildFallbackRoastText(trigger, item.payload);
 
-  // 6) Alerta retenida (quiet/nocturno/anti-spotlight/límite del canal): se
+  // 6) Identidad + estadísticas clave para el formateador del foro
+  //    (`forumCardFormatter`): título `<emoji> <RiotId> · <KDA o Racha/LP>
+  //    <Campeón>` y fields en línea (Invocador, Campeón, KDA, Cola / LP,
+  //    Racha) con los datos reales del payload de la partida.
+  const forumStats: ForumCardStats = {
+    displayName: item.payload.riotId || `${item.user.gameName}#${item.user.tagLine}`,
+    championName,
+    kda: `${item.payload.kills}/${item.payload.deaths}/${item.payload.assists}`,
+    queueLp: queueLabel(item.payload.queueId),
+    streak: triggerStreakText(trigger),
+  };
+
+  // 7) Alerta retenida (quiet/nocturno/anti-spotlight/límite del canal): se
   //    acumula en `pending_digest_events` SIN imagen ni mención suelta; el
   //    digest resumen la publicará cuando haya ≥2 jugadores o salga la noche.
   if (delivery.action === 'queue') {
@@ -671,13 +725,20 @@ export async function maybeRoastPendingMatch(
       context,
       trigger,
       text,
-      `${item.user.gameName}#${item.user.tagLine}`,
+      forumStats.displayName ?? 'Jugador',
+      buildForumStatsText(forumStats),
     );
     return;
   }
 
-  // 7) Publicación inmediata: imagen del campeón (el `imagePrompt` de Gemini
-  //    se pasa al generador de Cloudflare Workers AI) + Embed en el canal de
-  //    reportes + foro opcional + registro del cooldown.
-  await publishRoast(context, trigger, text, geminiContent?.imagePrompt ?? null);
+  // 8) Publicación inmediata: imagen del campeón (el `imagePrompt` de Gemini
+  //    se pasa al generador de Cloudflare Workers AI) + tarjeta del foro /
+  //    fallback de canal + registro del cooldown con `forum_thread_id`.
+  await publishRoast(
+    context,
+    trigger,
+    text,
+    geminiContent?.imagePrompt ?? null,
+    forumStats,
+  );
 }

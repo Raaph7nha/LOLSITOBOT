@@ -352,6 +352,9 @@ ALTER TABLE ai_roast_logs ADD COLUMN IF NOT EXISTS content TEXT;
 -- /migrar-galeria (npm run backfill:forum). NULL = aún no migrado (o
 -- publicada solo por el fallback de emergencia del canal).
 ALTER TABLE ai_roast_logs ADD COLUMN IF NOT EXISTS forum_thread_id TEXT NULL;
+-- Estadísticas clave compactas de cada evento pendiente (KDA, cola, racha):
+-- alimentan las líneas del digest con nombre del invocador + stats.
+ALTER TABLE pending_digest_events ADD COLUMN IF NOT EXISTS stats_text TEXT NULL;
 -- Preferencia de alertas automáticas por usuario (/alertas): normal (alertas
 -- con mención), quiet (solo digest sin menciones) u off (sin alertas
 -- públicas). Default normal = comportamiento histórico intacto.
@@ -404,6 +407,7 @@ interface PendingDigestEventRecord {
   match_id: string | null;
   content: string;
   display_name: string;
+  stats_text: string | null;
   created_at: Date | string;
   published_at: Date | string | null;
 }
@@ -2292,11 +2296,13 @@ export class BotDatabase {
     matchId?: string | null;
     content: string;
     displayName: string;
+    /** Estadísticas compactas (KDA/cola/racha); null si no aplican. */
+    statsText?: string | null;
   }): Promise<void> {
     await this.pool.query(
       `INSERT INTO pending_digest_events
-         (discord_id, trigger_type, champion_name, match_id, content, display_name)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
+         (discord_id, trigger_type, champion_name, match_id, content, display_name, stats_text)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
       [
         entry.discordId,
         entry.triggerType,
@@ -2304,6 +2310,7 @@ export class BotDatabase {
         entry.matchId ?? null,
         entry.content,
         entry.displayName,
+        entry.statsText ?? null,
       ],
     );
   }
@@ -2368,6 +2375,7 @@ export class BotDatabase {
       matchId: row.match_id,
       content: row.content,
       displayName: row.display_name,
+      statsText: row.stats_text ?? null,
       createdAt:
         row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
       publishedAt:

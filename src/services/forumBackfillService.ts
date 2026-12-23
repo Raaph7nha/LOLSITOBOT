@@ -4,9 +4,19 @@ import type { AppConfig } from '../config/env.js';
 import type { BotDatabase, RoastBackfillRow } from '../db/database.js';
 import { truncate } from '../utils/format.js';
 import { logger } from '../utils/logger.js';
-import { forumCardMetaForTrigger, TRIGGER_META } from './roastService.js';
+import {
+  forumCardMetaForTrigger,
+  TRIGGER_META,
+  triggerEmoji,
+} from './roastService.js';
 import type { DdragonService } from './ddragonService.js';
 import { publishCardToForumGallery } from './forumGalleryService.js';
+import {
+  buildForumStatFields,
+  buildForumThreadName,
+  stripForumMentions,
+  type ForumCardStats,
+} from './forumCardFormatter.js';
 import {
   dataDragonSplashUrl,
   normalizeChampionSplashKey,
@@ -25,16 +35,20 @@ import {
  * fuera de la consulta.
  *
  * Cada hilo se crea con `forum.threads.create({ name, message: { embeds,
- * allowedMentions }, appliedTags })`:
- * - título corto y limpio por trigger (sin menciones crudas `<@id>`),
+ * allowedMentions }, appliedTags })` con el mismo formateador que las
+ * publicaciones nuevas (`forumCardFormatter`):
+ * - título identificable `<emoji> <RiotId> · <Campeón>` (recorte limpio a 100
+ *   caracteres; los registros históricos no guardan KDA/cola/racha, así que
+ *   el segmento central se omite),
  * - embed con el copy histórico de IA (las menciones `<@id>` se sustituyen por
  *   `GameName#TAG`; los registros sin `content` llevan un texto de respaldo),
+ *   y fields en línea `Invocador`/`Campeón` cuando existen,
  * - portada con la `secure_url` de Cloudinary cacheada en `event_banners`
  *   (clave `roast:{campeon}:{trigger}`) o fallback a splash de Data Dragon,
  * - etiqueta auto-asignada (`Carry`, `Derrotas`, `Roast`) si existe en el
  *   foro, y
  * - `allowedMentions: { parse: [] }`: el historial NO vuelve a pinguear a
- *   nadie.
+ *   nadie. El footer conserva la marca `LOLSITO` (sin leyendas de backfill).
  *
  * Entre hilo y hilo hay una pausa segura de `3000 ms` para respetar los rate
  * limits de Discord. Lo consumen el comando admin `/migrar-galeria` y el CLI
@@ -74,15 +88,6 @@ export interface ForumBackfillSummary {
   failed: number;
   /** Registros históricos que aún esperan migración. */
   remaining: number;
-}
-
-/** Sustituye menciones crudas (`<@id>`, `@everyone`, `@here`) por el nombre visible. */
-function stripMentions(text: string, displayName: string): string {
-  return text
-    .replace(/<@!?\d+>/g, displayName)
-    .replace(/@(everyone|here)/g, '')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
 }
 
 /**
@@ -162,20 +167,31 @@ export async function runForumGalleryBackfill(
     const meta = forumCardMetaForTrigger(row.triggerType);
     const displayName = row.displayName || 'Jugador';
     const text = row.content?.trim()
-      ? stripMentions(row.content, displayName)
-      : `Registro histórico LOLSITO · ${meta.name}${row.championName ? ` · ${row.championName}` : ''}`;
+      ? stripForumMentions(row.content, displayName)
+      : `Comentario LOLSITO · ${meta.name}${row.championName ? ` · ${row.championName}` : ''}`;
     const imageUrl = await resolveBackfillImageUrl(ctx, row.championName, row.triggerType);
     const color =
       (TRIGGER_META as Record<string, { title: string; color: number }>)[row.triggerType]
         ?.color ?? COLORS.brand;
 
+    // Identidad disponible en el registro histórico: invocador + campeón
+    // (KDA/cola/racha no se guardaron en `ai_roast_logs`; se omiten).
+    const stats: ForumCardStats = {
+      displayName,
+      championName: row.championName,
+      kda: null,
+      queueLp: null,
+      streak: null,
+    };
+
     const result = await publishCardToForumGallery(ctx.client, ctx.config.forumGalleryChannelId, {
-      name: meta.name,
+      name: buildForumThreadName(triggerEmoji(row.triggerType), stats, '🎯 Comentario LOLSITO'),
       text: truncate(text, 4000),
       imageUrl,
       color,
       tag: meta.tag,
-      footer: 'LOLSITO · registro histórico migrado (backfill)',
+      fields: buildForumStatFields(stats),
+      footer: 'LOLSITO',
       allowedMentions: { parse: [] },
     });
 
