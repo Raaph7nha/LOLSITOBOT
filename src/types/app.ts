@@ -256,6 +256,20 @@ export interface TempVoiceChannel {
   createdAt: Date;
 }
 
+// ── Salas de voz temporales de juegos (game_voice_rooms) ────────────────────
+
+/**
+ * Sala de voz temporal Join-to-Create de un juego de la comunidad (Roblox /
+ * TFT / Dofus Retro / Valorant). Solo los canales registrados aquí se borran
+ * al vaciarse (ni antes ni después): los canales fijos del servidor nunca se
+ * tocan, ni siquiera después de un reinicio de Render.
+ */
+export interface GameVoiceRoom {
+  channelId: string;
+  guildId: string;
+  ownerId: string;
+}
+
 // ── Estado del mensaje vivo de la guía del servidor (server_info_state) ─────
 
 /**

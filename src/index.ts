@@ -37,6 +37,10 @@ import {
   handleStackRoomClose,
   handleStackRoomSelect,
 } from './services/stackRoomService.js';
+import {
+  GameVoiceRoomService,
+  handleGameRolesSelect,
+} from './services/gameHubSetupService.js';
 import { handleStacksButton } from './services/stackService.js';
 import { TeamLobbyService } from './services/teamLobbyService.js';
 import { handlePartyLobbyButton } from './services/partyLobbyService.js';
@@ -217,6 +221,9 @@ async function main(): Promise<void> {
   const context: BotContext = { ...services, client, teamLobbies };
   // Salas privadas por solicitud (CREAR -> sala bloqueada + panel de stack).
   const stackRooms = new StackRoomService({ context });
+  // Salas de voz temporales Join-to-Create de los juegos de la comunidad
+  // (Roblox / TFT / Dofus Retro / Valorant), con registro persistente en Neon.
+  const gameVoiceRooms = new GameVoiceRoomService({ context });
 
   client.once(Events.ClientReady, async (readyClient) => {
     logger.info('Bot conectado a Discord', {
@@ -336,6 +343,16 @@ async function main(): Promise<void> {
           await handleEventosSelect(interaction, context);
         } catch (error) {
           logger.error('Falló la interacción del menú de eventos', {
+            customId: interaction.customId,
+            error,
+          });
+        }
+      } else if (interaction.customId === 'game_roles_select') {
+        // Selector multi-juego del panel LIGOLEYEN (game_roles_select)
+        try {
+          await handleGameRolesSelect(interaction);
+        } catch (error) {
+          logger.error('Falló la interacción del selector multijuego', {
             customId: interaction.customId,
             error,
           });
@@ -491,6 +508,12 @@ async function main(): Promise<void> {
     } catch (error) {
       logger.error('Falló el manejo de voiceStateUpdate (salas privadas)', { error });
     }
+    try {
+      // Salas temporales Join-to-Create de los juegos (Roblox/TFT/Dofus/Valorant).
+      await gameVoiceRooms.handleVoiceStateUpdate(oldState, newState);
+    } catch (error) {
+      logger.error('Falló el manejo de voiceStateUpdate (juegos)', { error });
+    }
   });
 
   await client.login(config.discordToken);
@@ -525,6 +548,10 @@ async function main(): Promise<void> {
   // Sweeper de salas privadas de stack: pasada inmediata + barrido cada 30 s.
   stackRooms.startSweeper();
 
+  // Sweeper de salas temporales de juegos: pasada inmediata + barrido cada 30 s
+  // (registro persistente en Neon; solo borra canales registrados por el bot).
+  gameVoiceRooms.startSweeper();
+
   const shutdown = (signal: string): void => {
     logger.info(`Recibida señal ${signal}; cerrando el bot`);
     worker.stop();
@@ -532,6 +559,7 @@ async function main(): Promise<void> {
     schedulerWorker.stop();
     teamLobbies.stopSweeper();
     stackRooms.stopSweeper();
+    gameVoiceRooms.stopSweeper();
     web.close();
     void (async () => {
       await services.database.close().catch(() => undefined);

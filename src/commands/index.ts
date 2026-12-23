@@ -18,6 +18,7 @@ import { command as profile } from './perfil.js';
 import { command as reporteSemanal } from './reporte-semanal.js';
 import { command as unlinked } from './sin-vincular.js';
 import { command as syncRoles } from './sync-roles.js';
+import { command as setupJuegos } from './setup-juegos.js';
 import { command as stacks } from './stacks.js';
 import { command as link } from './vincular.js';
 import { command as duo } from './winrate-duo.js';
@@ -41,6 +42,7 @@ export const commands: readonly SlashCommand[] = [
   reporteSemanal,
   syncRoles,
   panelRoles,
+  setupJuegos,
   eventos,
   stacks,
   migrarGaleria,

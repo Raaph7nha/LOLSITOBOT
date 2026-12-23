@@ -13,6 +13,7 @@ import type {
   CustomEvent,
   CustomEventRsvp,
   DefaultScheduledJob,
+  GameVoiceRoom,
   LinkedUser,
   LiveScoutAlert,
   MatchReportRow,
@@ -259,6 +260,18 @@ CREATE TABLE IF NOT EXISTS temp_voice_channels (
 );
 
 CREATE INDEX IF NOT EXISTS idx_temp_voice_empty_since ON temp_voice_channels (empty_since);
+
+-- Salas de voz temporales Join-to-Create de los juegos de la comunidad
+-- (Roblox / TFT / Dofus Retro / Valorant): los IDs creados por el bot se
+-- registran aquí para sobrevivir a reinicios de Render. Solo se borran canales
+-- registrados en esta tabla, de modo que los canales fijos del servidor nunca
+-- se tocan (ni siquiera tras un reinicio).
+CREATE TABLE IF NOT EXISTS game_voice_rooms (
+  channel_id TEXT PRIMARY KEY,
+  guild_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 
 -- Estado del mensaje vivo de la guía del servidor (canal de información):
 -- dedupe de la mención @everyone de la primera publicación y hash SHA-256
@@ -1612,6 +1625,42 @@ export class BotDatabase {
       ownerId: row.owner_id,
       emptySince: row.empty_since,
       createdAt: row.created_at,
+    }));
+  }
+
+  // ── Salas de voz temporales de juegos (game_voice_rooms) ─────────────────
+
+  /** Registra (o re-registra) una sala temporal Join-to-Create de un juego. */
+  async registerGameVoiceRoom(room: {
+    channelId: string;
+    guildId: string;
+    ownerId: string;
+  }): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO game_voice_rooms (channel_id, guild_id, owner_id, created_at)
+       VALUES ($1, $2, $3, NOW())
+       ON CONFLICT (channel_id) DO UPDATE SET
+         guild_id = EXCLUDED.guild_id,
+         owner_id = EXCLUDED.owner_id`,
+      [room.channelId, room.guildId, room.ownerId],
+    );
+  }
+
+  async deleteGameVoiceRoom(channelId: string): Promise<void> {
+    await this.pool.query('DELETE FROM game_voice_rooms WHERE channel_id = $1', [channelId]);
+  }
+
+  /** Todas las salas temporales de juegos registradas (recarga tras reinicio). */
+  async listGameVoiceRooms(): Promise<GameVoiceRoom[]> {
+    const rows = await this.selectRows<{
+      channel_id: string;
+      guild_id: string;
+      owner_id: string;
+    }>('SELECT channel_id, guild_id, owner_id FROM game_voice_rooms');
+    return rows.map((row) => ({
+      channelId: row.channel_id,
+      guildId: row.guild_id,
+      ownerId: row.owner_id,
     }));
   }
 
