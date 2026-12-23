@@ -49,6 +49,13 @@ const envSchema = z.object({
   WEEKLY_REPORT_CHANNEL_ID: snowflake.optional(),
   VOICE_CREATOR_CHANNEL_ID: snowflake.optional(),
   CHAT_CHANNEL_ID: snowflake.optional(),
+  /**
+   * Canal de FORO (GuildForum) en modo galería donde el bot publica las
+   * tarjetas visuales de LOLSITO (Carry MVP, Racha de derrotas, /comentario y
+   * Clash 5/5) como hilos con portada. Opcional: vacío/ausente = galería
+   * desactivada (los canales fijos siguen publicando como siempre).
+   */
+  FORUM_GALLERY_CHANNEL_ID: snowflake.optional(),
   RIOT_API_KEY: z.string().trim().min(1, 'falta la API Key de Riot'),
   RIOT_PLATFORM: z.enum(RIOT_PLATFORMS).default('la1'),
   RIOT_REGION: z.enum(RIOT_REGIONS).default('americas'),
@@ -98,6 +105,11 @@ export interface AppConfig {
   voiceCreatorChannelId: string;
   /** Canal #chat-ligoleyen (anuncios de stacks); null = búsqueda por nombre. */
   chatChannelId: string | null;
+  /**
+   * Canal de foro de Discord (modo galería) para las tarjetas visuales de
+   * LOLSITO; null = galería desactivada (publicación solo en canales fijos).
+   */
+  forumGalleryChannelId: string | null;
   riotApiKey: string;
   riotPlatform: RiotPlatform;
   riotRegion: RiotRegion;
@@ -137,6 +149,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     'WEEKLY_REPORT_CHANNEL_ID',
     'VOICE_CREATOR_CHANNEL_ID',
     'CHAT_CHANNEL_ID',
+    'FORUM_GALLERY_CHANNEL_ID',
     'DISCORD_CLIENT_SECRET',
     'DISCORD_REDIRECT_URI',
     'GEMINI_API_KEY',
@@ -189,6 +202,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     weeklyReportChannelId: value.WEEKLY_REPORT_CHANNEL_ID ?? '1557880079407906909',
     voiceCreatorChannelId: value.VOICE_CREATOR_CHANNEL_ID ?? '1557891661445603428',
     chatChannelId: value.CHAT_CHANNEL_ID ?? null,
+    forumGalleryChannelId: value.FORUM_GALLERY_CHANNEL_ID ?? null,
     riotApiKey: value.RIOT_API_KEY,
     riotPlatform: value.RIOT_PLATFORM,
     riotRegion: value.RIOT_REGION,

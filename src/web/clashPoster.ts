@@ -3,6 +3,7 @@ import { CLASH_ROLES, COLORS } from '../config/constants.js';
 import type { ClashRoster, ClashRosterRole } from '../types/app.js';
 import { logger } from '../utils/logger.js';
 import { uploadEventBanner } from '../services/cloudinaryService.js';
+import { publishCardToForumGallery } from '../services/forumGalleryService.js';
 import { generateSquadContent, type SquadMemberFacts } from '../services/geminiService.js';
 import {
   dataDragonSplashUrl,
@@ -24,6 +25,10 @@ import type { WebContext } from './context.js';
  * 4. Fallback garantizado: splash oficial de Data Dragon del primer campeón.
  * 5. Anuncio oficial en #clash-torneos (`config.eventsChannelId`, default
  *    `1557904479213461615`) mencionando a los 5 integrantes.
+ * 6. Tarjeta visual OPCIONAL en el Canal de Foro en modo galería
+ *    (`FORUM_GALLERY_CHANNEL_ID`): post "⚔️ Clash 5/5" con el póster de
+ *    Cloudinary (`ligoleyen/squads`) como portada y la etiqueta `Clash`
+ *    auto-asignada; #clash-torneos queda intacto como respaldo/paralelo.
  *
  * Se ejecuta fire-and-forget después de la transición atómica `open →
  * confirmed`; cualquier fallo se loguea y nunca rompe la respuesta HTTP.
@@ -152,8 +157,26 @@ export async function runClashFullRosterPipeline(
     await database.setClashRosterPoster(roster.id, posterUrl).catch(() => undefined);
   }
 
-  // 5) Anuncio oficial en #clash-torneos mencionando a los 5 integrantes.
+  // 5) Anuncio oficial en #clash-torneos mencionando a los 5 integrantes
+  //    (destino fijo intacto: respaldo/paralelo de la galería del foro).
   await announceClashRoster(ctx, roster, posterUrl, content?.hypeCopy ?? null);
+
+  // 6) Tarjeta visual opcional en la galería del foro (post "⚔️ Clash 5/5"
+  //    con la etiqueta `Clash` auto-asignada por nombre). Nunca lanza.
+  if (ctx.client) {
+    await publishCardToForumGallery(ctx.client, ctx.config.forumGalleryChannelId, {
+      name: '⚔️ Clash 5/5 — Escuadra Confirmada',
+      text:
+        content?.hypeCopy ??
+        '¡Las 5 líneas están ocupadas! El roster oficial de Clash ya tiene escuadra completa.',
+      imageUrl: posterUrl,
+      color: COLORS.gold,
+      tag: 'Clash',
+      fields: [{ name: '🛡️ Estandartes', value: rosterLines(roster).join('\n') }],
+      footer: 'Generado automáticamente por el portal web de LIGOLEYEN',
+    });
+  }
+
   console.info('[clash] poster pipeline finished', {
     rosterId: roster.id,
     posterUrl,

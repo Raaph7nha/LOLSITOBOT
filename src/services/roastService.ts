@@ -21,6 +21,10 @@ import { logger } from '../utils/logger.js';
 import { computeStreak } from '../utils/streak.js';
 import { bogotaParts, formatBogotaDateTime } from '../utils/time.js';
 import { pickRandom } from '../utils/text.js';
+import {
+  publishCardToForumGallery,
+  type ForumGalleryTagName,
+} from './forumGalleryService.js';
 import { generateRoastContent } from './geminiService.js';
 import { getRoastImage } from './roastImageService.js';
 
@@ -42,7 +46,10 @@ import { getRoastImage } from './roastImageService.js';
  * `match_id` (tabla `ai_roast_logs`), texto con `GEMINI_TEXT_MODEL`
  * (default `gemini-3.5-flash-lite`; fallback local aleatorio ante fallos) e
  * imagen temática del campeón (caché → Cloudflare Workers AI → Data Dragon).
- * Solo se publica en el canal de reportes: #chat-ligoleyen queda libre para
+ * Destino principal: el canal de reportes #reportes-lolsito (intacto, como
+ * respaldo/paralelo). De forma OPCIONAL (env `FORUM_GALLERY_CHANNEL_ID`) la
+ * misma tarjeta visual se publica también como post de un Canal de Foro en
+ * modo galería (`forum.threads.create`); #chat-ligoleyen queda libre para
  * chat normal y los demás canales fijos no se tocan.
  */
 
@@ -93,6 +100,24 @@ const TRIGGER_META: Record<RoastTriggerType, { title: string; color: number }> =
   solo_grind: { title: '🎮 SoloQ sin rescate', color: COLORS.info },
   partida_reciente: { title: '🎯 Última partida', color: COLORS.brand },
 };
+
+/**
+ * Título corto y llamativo + etiqueta de foro para la tarjeta visual de cada
+ * trigger en el Canal de Foro en modo galería (`FORUM_GALLERY_CHANNEL_ID`).
+ * La etiqueta se auto-asigna solo si el foro tiene una etiqueta con ese
+ * nombre (`Carry`, `Derrotas`, `Clash`, `Roast`).
+ */
+const FORUM_CARD_META: Record<RoastTriggerType, { name: string; tag: ForumGalleryTagName }> = {
+  carry_mvp: { name: '🏆 Carry MVP', tag: 'Carry' },
+  rough_game: { name: '💀 Partida para el Recuerdo', tag: 'Derrotas' },
+  lose_streak: { name: '📉 Racha de Derrotas', tag: 'Derrotas' },
+  late_night: { name: '🌙 Madrugada en la Grieta', tag: 'Roast' },
+  solo_grind: { name: '🎮 SoloQ sin Rescate', tag: 'Roast' },
+  partida_reciente: { name: '🎯 Última Partida', tag: 'Roast' },
+};
+
+/** Título del post del foro en el modo manual `/comentario`. */
+const MANUAL_FORUM_CARD_NAME = '🎯 /comentario';
 
 /** Etiqueta legible por trigger (diagnóstico del `/comentario`). */
 export const TRIGGER_LABELS: Record<RoastTriggerType, string> = {
@@ -346,21 +371,41 @@ async function fetchRoastChannel(context: BotContext): Promise<SendableChannels 
   }
 }
 
+/** Resultado del envío de una tarjeta: canal de reportes + galería opcional. */
+export interface RoastSendResult {
+  /** Mensaje publicado en #reportes-lolsito; null si ese canal falló. */
+  message: Message | null;
+  /** URL final de la imagen (Cloudinary o Data Dragon). */
+  imageUrl: string;
+  /** Origen de la imagen. */
+  source: 'cache' | 'cloudflare' | 'datadragon';
+  /** Post creado en la galería del foro; null si no está configurada o falló. */
+  forum: { threadId: string; threadUrl: string; tagName: string | null } | null;
+}
+
 /**
  * Envía el Embed limpio (comentario + estadísticas breves + imagen del
- * campeón) al canal de reportes con mención al jugador. NO registra el roast en
- * `ai_roast_logs`: lo usan tanto el flujo automático (que después registra el
- * cooldown) como el modo manual `/comentario` (que omite el registro a
- * propósito para permitir pruebas seguidas). Nunca lanza.
+ * campeón) al canal de reportes con mención al jugador y, de forma OPCIONAL
+ * (`FORUM_GALLERY_CHANNEL_ID`), publica la misma tarjeta visual como post de
+ * un Canal de Foro en modo galería (destino paralelo; el canal fijo queda
+ * intacto como respaldo). NO registra el roast en `ai_roast_logs`: lo usan
+ * tanto el flujo automático (que después registra el cooldown) como el modo
+ * manual `/comentario` (que omite el registro a propósito para permitir
+ * pruebas seguidas). Nunca lanza: devuelve null solo si AMBOS destinos
+ * fallaron (o no hay ninguno disponible).
  */
 export async function sendRoastMessage(
   context: BotContext,
   trigger: RoastContext,
   text: string,
   imagePrompt?: string | null,
-): Promise<{ message: Message; imageUrl: string; source: 'cache' | 'cloudflare' | 'datadragon' } | null> {
+  options: { forumManual?: boolean } = {},
+): Promise<RoastSendResult | null> {
   const channel = await fetchRoastChannel(context);
-  if (!channel) return null;
+  const forumEnabled = context.config.forumGalleryChannelId !== null;
+  // Sin canal de reportes Y sin galería configurada: nada que publicar
+  // (comportamiento histórico intacto).
+  if (!channel && !forumEnabled) return null;
 
   // Imagen temática del campeón: caché → Cloudflare Workers AI (con el
   // `imagePrompt` enriquecido por Gemini si existe) → Data Dragon.
@@ -376,33 +421,64 @@ export async function sendRoastMessage(
   });
 
   const meta = TRIGGER_META[trigger.triggerType];
-  const embed = new EmbedBuilder()
-    .setColor(meta.color)
-    .setTitle(meta.title)
-    .setDescription(text)
-    .addFields({
-      name: '📊 Datos de la partida',
-      value: trigger.statsLines.join('\n'),
-      inline: false,
-    })
-    .setImage(image.imageUrl)
-    .setTimestamp();
 
-  try {
-    const message = await channel.send({
-      content: `<@${trigger.discordId}>`,
-      embeds: [embed],
-      allowedMentions: { users: [trigger.discordId] },
-    });
-    return { message, imageUrl: image.imageUrl, source: image.source };
-  } catch (error) {
-    logger.error('[roast] no se pudo publicar el comentario en el canal de reportes', {
-      discordId: trigger.discordId,
-      triggerType: trigger.triggerType,
-      error,
-    });
-    return null;
+  // 1) Destino histórico (intacto): #reportes-lolsito con mención al jugador.
+  let message: Message | null = null;
+  if (channel) {
+    const embed = new EmbedBuilder()
+      .setColor(meta.color)
+      .setTitle(meta.title)
+      .setDescription(text)
+      .addFields({
+        name: '📊 Datos de la partida',
+        value: trigger.statsLines.join('\n'),
+        inline: false,
+      })
+      .setImage(image.imageUrl)
+      .setTimestamp();
+
+    try {
+      message = await channel.send({
+        content: `<@${trigger.discordId}>`,
+        embeds: [embed],
+        allowedMentions: { users: [trigger.discordId] },
+      });
+    } catch (error) {
+      logger.error('[roast] no se pudo publicar el comentario en el canal de reportes', {
+        discordId: trigger.discordId,
+        triggerType: trigger.triggerType,
+        error,
+      });
+    }
   }
+
+  // 2) Destino paralelo opcional: tarjeta visual como post del Canal de Foro
+  //    en modo galería (texto de `gemini-3.5-flash-lite` + portada de
+  //    Cloudinary + etiqueta por coincidencia de nombre). Nunca lanza.
+  const forumMeta = FORUM_CARD_META[trigger.triggerType];
+  const forum = await publishCardToForumGallery(context.client, context.config.forumGalleryChannelId, {
+    name: options.forumManual ? MANUAL_FORUM_CARD_NAME : forumMeta.name,
+    text,
+    imageUrl: image.imageUrl,
+    color: meta.color,
+    tag: forumMeta.tag,
+    fields: [{ name: '📊 Datos de la partida', value: trigger.statsLines.join('\n') }],
+    footer: 'LOLSITO · tarjeta visual publicada automáticamente',
+  });
+
+  if (!message && !forum.published) return null;
+  return {
+    message,
+    imageUrl: image.imageUrl,
+    source: image.source,
+    forum: forum.published
+      ? {
+          threadId: forum.threadId as string,
+          threadUrl: forum.threadUrl as string,
+          tagName: forum.appliedTagName,
+        }
+      : null,
+  };
 }
 
 /**

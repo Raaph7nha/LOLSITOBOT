@@ -33,8 +33,10 @@ import { pickRandom } from '../utils/text.js';
  * A diferencia del flujo automático, este comando NO aplica el cooldown de
  * 1 hora ni el dedup por `match_id`, y NO registra en `ai_roast_logs`: permite
  * pruebas seguidas sin bloqueos. La publicación final sale en el canal fijo
- * de reportes LOLSITO (`1557880079407906909`) y la respuesta efímera muestra un
- * diagnóstico completo al ejecutante.
+ * de reportes LOLSITO (`1557880079407906909`) y, de forma opcional
+ * (`FORUM_GALLERY_CHANNEL_ID`), como tarjeta "🎯 /comentario" en la galería
+ * del Canal de Foro. La respuesta efímera muestra un diagnóstico completo al
+ * ejecutante.
  */
 
 /** Partidas reales (Match-V5) analizadas por `/comentario`. */
@@ -173,26 +175,38 @@ export async function execute(
 
     // 5) Imagen con el mismo pipeline (caché → Cloudflare Workers AI con el
     //    `imagePrompt` de Gemini → Cloudinary → Data Dragon) y publicación en
-    //    el canal de reportes. `sendRoastMessage` NO registra en `ai_roast_logs`
-    //    (pruebas seguidas).
-    const sent = await sendRoastMessage(context, trigger, text, geminiContent?.imagePrompt ?? null);
+    //    el canal de reportes + galería opcional del foro (modo manual: el
+    //    post se titula "🎯 /comentario"). `sendRoastMessage` NO registra en
+    //    `ai_roast_logs` (pruebas seguidas).
+    const sent = await sendRoastMessage(
+      context,
+      trigger,
+      text,
+      geminiContent?.imagePrompt ?? null,
+      { forumManual: true },
+    );
     if (!sent) {
       await interaction.editReply({
         content:
-          '❌ No pude publicar el comentario en el canal de reportes. Revisa los logs `[roast]` en Render.',
+          '❌ No pude publicar el comentario ni en el canal de reportes ni en la galería del foro. Revisa los logs `[roast]`/`[forum]` en Render.',
       });
       return;
     }
 
     // 6) Diagnóstico efímero para quien ejecutó el comando.
     const guildId = interaction.guildId ?? context.config.discordGuildId;
-    const messageLink = `https://discord.com/channels/${guildId}/${REPORTES_LOLSITO_CHANNEL_ID}/${sent.message.id}`;
+    const reportesLine = sent.message
+      ? `Comentario publicado en <#${REPORTES_LOLSITO_CHANNEL_ID}> · [ver mensaje](https://discord.com/channels/${guildId}/${REPORTES_LOLSITO_CHANNEL_ID}/${sent.message.id})`
+      : `⚠️ El canal de reportes <#${REPORTES_LOLSITO_CHANNEL_ID}> no recibió el mensaje (revisa los logs \`:reportes-lolsito\`)`;
+    const forumLine = sent.forum
+      ? `\n🖼️ Tarjeta publicada en la galería del foro · [ver post](${sent.forum.threadUrl})${
+          sent.forum.tagName ? ` · etiqueta \`${sent.forum.tagName}\`` : ''
+        }`
+      : '';
     const diagnostic = new EmbedBuilder()
       .setColor(COLORS.info)
       .setTitle('🧪 /comentario — diagnóstico')
-      .setDescription(
-        `Comentario publicado en <#${REPORTES_LOLSITO_CHANNEL_ID}> · [ver mensaje](${messageLink})`,
-      )
+      .setDescription(reportesLine + forumLine)
       .addFields(
         {
           name: '👤 Jugador elegido',
