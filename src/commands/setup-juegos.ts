@@ -38,7 +38,7 @@ import { pluralize } from '../utils/format.js';
 export const data = new SlashCommandBuilder()
   .setName('setup-juegos')
   .setDescription(
-    '(Admin) Crea/verifica roles, categorías, canales y panel multijuego (Roblox, TFT, Dofus Retro, Valorant)',
+    'Configura roles, canales y el selector de juegos (Roblox, TFT, Dofus, Valorant)',
   )
   .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild);
 
