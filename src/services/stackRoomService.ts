@@ -16,6 +16,7 @@ import {
   type VoiceState,
 } from 'discord.js';
 import {
+  CHAT_LIGOLEYEN_CHANNEL_ID,
   COLORS,
   FIXED_LOL_CHANNEL_IDS,
   UNLIMITED_MAX_SLOTS,
@@ -35,16 +36,21 @@ import { logger } from '../utils/logger.js';
  * categoría fija de LoL, visible pero bloqueada (`@everyone` sin Connect).
  *
  * El líder configura el stack con un panel interactivo (DM; fallback al canal
- * de comandos mencionándolo). En #chat-ligoleyen se publica una tarjeta del
- * grupo activo (líder, modo, integrantes, cupos) con el botón `🙋 Pedir unirme`
- * (customId `stacks_join:voice:<channelId>`, enrutado por el handler global de
- * stacks): el líder aprueba con ✅/❌ y el solicitante recibe Connect + el
- * enlace de la sala.
+ * de comandos mencionándolo). En el canal principal
+ * `1557880018032402503` (`CHAT_LIGOLEYEN_CHANNEL_ID`, resuelto por ID fijo:
+ * caché → fetch, sin búsqueda por nombre ni por env) se publica una tarjeta
+ * del grupo activo (líder, modo, integrantes, cupos) con el botón
+ * `🙋 Pedir unirme` (customId `stacks_join:voice:<channelId>`, enrutado por el
+ * handler global de stacks): el líder aprueba con ✅/❌ y el solicitante
+ * recibe Connect + el enlace de la sala. El `announcement_message_id` guardado
+ * en `stack_rooms` permite editar ese MISMO mensaje cuando cambia la
+ * configuración (evitando spam duplicado).
  *
  * Lifecycle: al vaciarse la sala (temporizador de 30 s o botón 🚪 Cerrar sala,
- * respaldado por el sweeper) se eliminan el canal de voz (tolerando
- * 10003/50013), el mensaje de anuncio (tolerando 10008) y el registro activo
- * en `stack_rooms`.
+ * respaldado por el sweeper) se elimina el canal de voz (tolerando
+ * 10003/50013), el anuncio del canal principal se edita marcándolo como
+ * cerrado con los botones deshabilitados (tolerando 10008) y se borra el
+ * registro activo en `stack_rooms`.
  */
 
 /** Categoría fija de voz de LoL donde se crean las salas privadas. */
@@ -69,8 +75,12 @@ const STACK_ROOM_SLOT_VALUES: readonly string[] = ['2', '5'];
 /** Valor especial del selector de capacidad: ∞ Ilimitado (userLimit = 0). */
 const UNLIMITED_SLOT_VALUE = 'unlimited';
 
-/** Pista de nombre del canal donde se publica la tarjeta del grupo. */
-const CHAT_CHANNEL_NAME_HINT = 'chat-ligoleyen';
+/**
+ * Canal principal donde se publica/actualiza la tarjeta del grupo: ID fijo
+ * `1557880018032402503` (resuelto por ID; ya NO se busca por nombre ni por
+ * env `CHAT_CHANNEL_ID`).
+ */
+const STACK_ANNOUNCEMENT_CHANNEL_ID = CHAT_LIGOLEYEN_CHANNEL_ID;
 
 export class StackRoomService {
   /**
@@ -157,7 +167,8 @@ export class StackRoomService {
    * Crea la sala privada en la categoría fija: `@everyone` ve pero no puede
    * conectarse, el creador puede ver/conectarse (la gestiona el bot) y el bot
    * tiene control total. Guarda el stack en `stack_rooms`, envía el panel de
-   * configuración y publica la tarjeta del grupo en #chat-ligoleyen.
+   * configuración y publica la tarjeta del grupo en el canal principal
+   * `1557880018032402503`.
    */
   private async createPrivateStackRoom(guild: Guild, member: GuildMember): Promise<void> {
     try {
@@ -216,8 +227,8 @@ export class StackRoomService {
         leaderId: member.id,
       });
 
-      // Panel de configuración (DM/fallback) + tarjeta inicial en
-      // #chat-ligoleyen en paralelo: menos latencia percibida al crear la sala.
+      // Panel de configuración (DM/fallback) + tarjeta inicial en el canal
+      // principal en paralelo: menos latencia percibida al crear la sala.
       const sideEffects = await Promise.allSettled([
         this.sendStackRoomPanel(member, voice.id),
         publishStackAnnouncement(this.options.context, guild, voice.id),
@@ -365,7 +376,8 @@ export class StackRoomService {
  * Router global de `interactionCreate` (selects `stackroom_mode/slots/
  * looking:<channelId>`). Solo el líder configura; cada selección se aplica al
  * instante (BD + nombre/userLimit del canal) y se refleja en `/stacks` y en el
- * anuncio de #chat-ligoleyen.
+ * anuncio del canal principal `1557880018032402503` (se edita el mensaje
+ * guardado, sin spam duplicado).
  */
 export async function handleStackRoomSelect(
   interaction: StringSelectMenuInteraction,
@@ -468,7 +480,7 @@ export async function handleStackRoomSelect(
   await interaction.update(buildStackRoomPanel(updated));
 
   // 2) Guardado en Neon + edición del canal de voz + sincronización de la
-  //    tarjeta en #chat-ligoleyen en paralelo (Promise.allSettled): ninguno
+  //    tarjeta del canal principal en paralelo (Promise.allSettled): ninguno
   //    bloquea la respuesta; los fallos quedan en WARN sin romper el panel.
   const effects = await Promise.allSettled([
     context.database.updateStackRoomConfig(room.channelId, {
@@ -500,8 +512,9 @@ export async function handleStackRoomSelect(
 /**
  * Router global de `interactionCreate` (botón 🚪 `stackroom_close:<channelId>`
  * del panel de configuración). Solo el líder puede cerrarla; elimina el canal
- * de voz (10003/50013 tolerados), el anuncio de #chat-ligoleyen (10008
- * tolerado) y el registro activo en Neon.
+ * de voz (10003/50013 tolerados), marca el anuncio del canal principal como
+ * cerrado con los botones deshabilitados (10008 tolerado) y borra el registro
+ * activo en Neon.
  */
 export async function handleStackRoomClose(
   interaction: ButtonInteraction,
@@ -549,10 +562,11 @@ export async function handleStackRoomClose(
 
 /**
  * Cierra una sala de stack: borra el canal de voz temporal (tolerando 10003
- * Unknown Channel / 50013 Missing Permissions), el mensaje de anuncio en
- * #chat-ligoleyen (tolerando 10008 Unknown Message) y el registro activo en
- * Neon. Nunca lanza; devuelve false si el canal no pudo borrarse (se conserva
- * el registro para reintentar en el próximo barrido).
+ * Unknown Channel / 50013 Missing Permissions), edita el anuncio del canal
+ * principal marcándolo como cerrado con los botones deshabilitados (tolerando
+ * 10008 Unknown Message) y borra el registro activo en Neon. Nunca lanza;
+ * devuelve false si el canal no pudo borrarse (se conserva el registro para
+ * reintentar en el próximo barrido).
  */
 async function closeStackRoom(
   context: BotContext,
@@ -596,7 +610,8 @@ async function closeStackRoom(
     });
   }
 
-  // 2) Mensaje de anuncio en #chat-ligoleyen (10008: ya no existe).
+  // 2) Anuncio del canal principal: se edita marcando la sala como cerrada y
+  //    deshabilitando los botones (10008: el anuncio ya no existe).
   if (room.announcementChannelId && room.announcementMessageId) {
     try {
       const channel = await context.client.channels
@@ -604,12 +619,21 @@ async function closeStackRoom(
         .catch(() => null);
       if (channel && channel.isSendable()) {
         const message = await channel.messages.fetch(room.announcementMessageId);
-        await message.delete();
+        await message.edit({
+          embeds: [
+            new EmbedBuilder()
+              .setColor(COLORS.neutral)
+              .setTitle('🔒 Sala cerrada')
+              .setDescription('La sala ya no existe; el anuncio fue deshabilitado.')
+              .setTimestamp(new Date()),
+          ],
+          components: [],
+        });
       }
     } catch (error) {
       const code = getDiscordErrorCode(error);
       if (code !== 10008) {
-        logger.warn('No se pudo borrar el anuncio del stack', {
+        logger.warn('No se pudo marcar el anuncio del stack como cerrado', {
           channelId: room.channelId,
           code,
           error,
@@ -630,46 +654,35 @@ async function closeStackRoom(
 }
 
 /**
- * Resuelve #chat-ligoleyen: override opcional por env (`CHAT_CHANNEL_ID`) o
- * búsqueda del canal de texto cuyo nombre contenga `chat-ligoleyen`.
+ * Resuelve el canal principal de anuncios (`1557880018032402503`, ID fijo):
+ * caché → `guild.channels.fetch`. Ya NO se busca por nombre ni por env.
+ * Devuelve null solo si el canal no existe (el llamador loguea el error).
  */
-async function resolveChatChannel(context: BotContext, guild: Guild): Promise<TextChannel | null> {
-  const norm = (value: string): string => value.trim().toLowerCase();
+async function resolveChatChannel(guild: Guild): Promise<TextChannel | null> {
+  const cached = guild.channels.cache.get(STACK_ANNOUNCEMENT_CHANNEL_ID);
+  if (cached && cached.type === ChannelType.GuildText) return cached;
+  const fetched = await guild
+    .channels.fetch(STACK_ANNOUNCEMENT_CHANNEL_ID)
+    .catch(() => null);
+  return fetched && fetched.type === ChannelType.GuildText ? fetched : null;
+}
 
-  // 1) Override opcional por env.
-  const configuredId = context.config.chatChannelId;
-  if (configuredId) {
-    const channel =
-      guild.channels.cache.get(configuredId) ??
-      (await guild.channels.fetch(configuredId).catch(() => null));
-    if (channel && channel.type === ChannelType.GuildText) return channel;
-  }
-
-  // 2) Canal de texto cuyo nombre contenga la pista (caché → fetch completo).
-  const cachedMatches = [...guild.channels.cache.values()].filter(
-    (channel): channel is TextChannel =>
-      channel.type === ChannelType.GuildText && norm(channel.name).includes(CHAT_CHANNEL_NAME_HINT),
+/** ¿El bot puede anunciar en el canal? (SendMessages + EmbedLinks). */
+function canBotAnnounceIn(channel: TextChannel, guild: Guild): boolean {
+  const me = guild.members.me;
+  if (!me) return false;
+  const permissions = channel.permissionsFor(me);
+  return Boolean(
+    permissions?.has([PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks]),
   );
-  if (cachedMatches.length > 0) return cachedMatches[0] ?? null;
-
-  const fetched = await guild.channels.fetch().catch(() => null);
-  if (!fetched) return null;
-  for (const channel of fetched.values()) {
-    if (
-      channel &&
-      channel.type === ChannelType.GuildText &&
-      norm(channel.name).includes(CHAT_CHANNEL_NAME_HINT)
-    ) {
-      return channel;
-    }
-  }
-  return null;
 }
 
 /**
- * Publica la tarjeta del grupo activo en #chat-ligoleyen (líder, modo,
- * integrantes, cupos + botón `🙋 Pedir unirme` enrutado por `stacks_join`) y
- * guarda `announcement_channel_id`/`announcement_message_id` en `stack_rooms`.
+ * Publica la tarjeta del grupo activo en el canal principal
+ * `1557880018032402503` (líder, modo, integrantes, cupos + botón
+ * `🙋 Pedir unirme` enrutado por `stacks_join`) y guarda
+ * `announcement_channel_id`/`announcement_message_id` en `stack_rooms` para
+ * editar ese MISMO mensaje cuando cambie la configuración.
  */
 async function publishStackAnnouncement(
   context: BotContext,
@@ -679,11 +692,23 @@ async function publishStackAnnouncement(
   try {
     const room = await context.database.getStackRoom(voiceChannelId);
     if (!room) return;
-    const chatChannel = await resolveChatChannel(context, guild);
+    const chatChannel = await resolveChatChannel(guild);
     if (!chatChannel) {
-      logger.warn('No se encontró el canal #chat-ligoleyen para el anuncio del stack', {
+      // Bloqueante real: el canal principal no existe (ID fijo).
+      logger.error('El canal principal de anuncios no existe; no se pudo publicar el anuncio del stack', {
         guildId: guild.id,
+        channelId: STACK_ANNOUNCEMENT_CHANNEL_ID,
       });
+      return;
+    }
+    if (!canBotAnnounceIn(chatChannel, guild)) {
+      logger.error(
+        'El bot no tiene SendMessages/EmbedLinks en el canal principal; no se pudo publicar el anuncio del stack',
+        {
+          guildId: guild.id,
+          channelId: chatChannel.id,
+        },
+      );
       return;
     }
     const voice =
@@ -701,7 +726,7 @@ async function publishStackAnnouncement(
       components: buildStackAnnouncementComponents(room, memberIds),
     });
     await context.database.setStackRoomAnnouncement(voiceChannelId, chatChannel.id, message.id);
-    logger.info('Anuncio de stack publicado en #chat-ligoleyen', {
+    logger.info('Anuncio de stack publicado en el canal principal', {
       voiceChannelId,
       announcementChannelId: chatChannel.id,
       announcementMessageId: message.id,
@@ -711,19 +736,16 @@ async function publishStackAnnouncement(
   }
 }
 
-/** Actualiza el anuncio de #chat-ligoleyen (configuración o conteo cambiaron). */
+/**
+ * Actualiza el anuncio del canal principal `1557880018032402503` (configuración
+ * o conteo cambiaron) editando el MISMO mensaje guardado
+ * (`announcement_message_id`), evitando spam duplicado. Si el anuncio guardado
+ * apunta a un canal distinto al principal (salas creadas antes del fix), el
+ * mensaje ya no existe, o la sala nunca anunció, se re-publica en el canal
+ * principal y el mensaje viejo se borra best-effort.
+ */
 async function refreshStackAnnouncement(context: BotContext, room: StackRoom): Promise<void> {
-  if (!room.announcementChannelId || !room.announcementMessageId) return;
   try {
-    const channel = await context.client.channels
-      .fetch(room.announcementChannelId)
-      .catch(() => null);
-    if (!channel || !channel.isSendable()) return;
-    const message = await channel.messages
-      .fetch(room.announcementMessageId)
-      .catch(() => null);
-    if (!message) return; // 10008: ya no existe; el sweeper limpiará el registro
-
     const guild = context.client.guilds.cache.get(room.guildId);
     if (!guild) return;
     const voice =
@@ -736,9 +758,84 @@ async function refreshStackAnnouncement(context: BotContext, room: StackRoom): P
       .map((m) => m.id);
     const leaderName = await resolveDisplayName(guild, room.leaderId);
 
-    await message.edit({
+    // 1) Anuncio guardado útil y ya en el canal principal: solo éditalo.
+    if (
+      room.announcementChannelId === STACK_ANNOUNCEMENT_CHANNEL_ID &&
+      room.announcementMessageId
+    ) {
+      const channel = await context.client.channels
+        .fetch(room.announcementChannelId)
+        .catch(() => null);
+      if (channel && channel.isSendable()) {
+        const message = await channel.messages
+          .fetch(room.announcementMessageId)
+          .catch(() => null);
+        if (message) {
+          await message.edit({
+            embeds: [buildStackAnnouncementEmbed(room, memberIds, leaderName)],
+            components: buildStackAnnouncementComponents(room, memberIds),
+          });
+          return;
+        }
+      }
+    }
+
+    // 2) Re-publicación en el canal principal (anuncio viejo en otro canal,
+    //    mensaje borrado o sala sin anuncio previo).
+    const chatChannel = await resolveChatChannel(guild);
+    if (!chatChannel) {
+      logger.error(
+        'El canal principal de anuncios no existe; no se pudo actualizar el anuncio del stack',
+        {
+          guildId: guild.id,
+          channelId: STACK_ANNOUNCEMENT_CHANNEL_ID,
+        },
+      );
+      return;
+    }
+    if (!canBotAnnounceIn(chatChannel, guild)) {
+      logger.error(
+        'El bot no tiene SendMessages/EmbedLinks en el canal principal; no se pudo actualizar el anuncio del stack',
+        {
+          guildId: guild.id,
+          channelId: chatChannel.id,
+        },
+      );
+      return;
+    }
+
+    const message = await chatChannel.send({
       embeds: [buildStackAnnouncementEmbed(room, memberIds, leaderName)],
       components: buildStackAnnouncementComponents(room, memberIds),
+    });
+    await context.database.setStackRoomAnnouncement(room.channelId, chatChannel.id, message.id);
+
+    // Limpieza best-effort del anuncio viejo (estaba en otro canal): evita
+    // tarjetas duplicadas tras la migración al canal principal.
+    if (
+      room.announcementChannelId &&
+      room.announcementMessageId &&
+      room.announcementChannelId !== chatChannel.id
+    ) {
+      try {
+        const oldChannel = await context.client.channels
+          .fetch(room.announcementChannelId)
+          .catch(() => null);
+        if (oldChannel && oldChannel.isSendable()) {
+          const oldMessage = await oldChannel.messages
+            .fetch(room.announcementMessageId)
+            .catch(() => null);
+          await oldMessage?.delete().catch(() => undefined);
+        }
+      } catch {
+        // 10008 u otros: el anuncio viejo ya no existe; nada que limpiar.
+      }
+    }
+
+    logger.info('Anuncio de stack re-publicado en el canal principal', {
+      voiceChannelId: room.channelId,
+      announcementChannelId: chatChannel.id,
+      announcementMessageId: message.id,
     });
   } catch (error) {
     logger.warn('No se pudo actualizar el anuncio del stack', {
@@ -749,10 +846,10 @@ async function refreshStackAnnouncement(context: BotContext, room: StackRoom): P
 }
 
 /**
- * Lee la sala y actualiza su anuncio (cambio de conteo de miembros). También
- * lo invoca el flujo de aprobación de `stackService` para sincronizar el conteo
- * en #chat-ligoleyen tras aceptar a un solicitante (no-op si la sala no está
- * registrada en `stack_rooms`).
+ * Lee la sala y actualiza su anuncio del canal principal (cambio de conteo de
+ * miembros). También lo invoca el flujo de aprobación de `stackService` para
+ * sincronizar el conteo tras aceptar a un solicitante (no-op si la sala no
+ * está registrada en `stack_rooms`).
  */
 export async function refreshStackAnnouncementById(
   context: BotContext,
@@ -785,7 +882,7 @@ function buildStackRoomPanel(room: StackRoom): {
         `🔍 ¿Busca gente?: **${room.lookingForPlayers ? 'Sí' : 'No'}**`,
         '',
         recruiting
-          ? 'Mientras busques gente, la sala aparece en `/stacks` con 🔒 y su tarjeta se publica en #chat-ligoleyen: los demás piden unirse y tú apruebas.'
+          ? 'Mientras busques gente, la sala aparece en `/stacks` con 🔒 y su tarjeta se publica en el canal principal: los demás piden unirse y tú apruebas.'
           : 'La sala no aparece en `/stacks` ni se publica en el chat mientras no busque gente.',
       ].join('\n'),
     )
@@ -831,7 +928,7 @@ function buildStackRoomPanel(room: StackRoom): {
   return { embeds: [embed], components };
 }
 
-/** Tarjeta del grupo activo publicada en #chat-ligoleyen. */
+/** Tarjeta del grupo activo publicada en el canal principal `1557880018032402503`. */
 function buildStackAnnouncementEmbed(
   room: StackRoom,
   memberIds: readonly string[],
