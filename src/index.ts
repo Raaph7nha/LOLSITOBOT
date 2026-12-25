@@ -40,6 +40,7 @@ import {
 import {
   GameVoiceRoomService,
   handleGameRolesSelect,
+  handleGameVoiceRoomButton,
 } from './services/gameHubSetupService.js';
 import { handleStacksButton } from './services/stackService.js';
 import { TeamLobbyService } from './services/teamLobbyService.js';
@@ -250,6 +251,11 @@ async function main(): Promise<void> {
     // Canal dedicado de alertas de scouting/stacks (bot_channels -> `scouting`).
     void ensureScoutingChannelsOnReady(readyClient, services.database);
 
+    // Limpieza inmediata de salas temporales de juegos: escanea las categorías
+    // de juegos y elimina de inmediato cualquier sala registrada que esté
+    // vacía (members.size === 0) tras un reinicio de Render.
+    void gameVoiceRooms.cleanupEmptyRoomsOnReady();
+
     // Sincronización única de miembros tras conectar (fire-and-forget con su
     // propio try/catch: un fallo aquí jamás debe romper el arranque). Tras
     // sincronizar, backfill de DMs de confirmación con carta de perfil a los
@@ -301,6 +307,11 @@ async function main(): Promise<void> {
         } else if (interaction.customId.startsWith('stackroom_')) {
           // Panel de salas privadas (Cerrar sala, etc.)
           await handleStackRoomClose(interaction, context);
+        } else if (interaction.customId.startsWith('vc_')) {
+          // Salas temporales de juegos: vc_request:<channelId> («Pedir
+          // permiso») y vc_approve/vc_deny:<channelId>:<requesterId> (decisión
+          // del dueño con ✅/❌).
+          await handleGameVoiceRoomButton(interaction, context);
         } else if (interaction.customId === 'sinvin_invite_all') {
           await handleInviteAll(interaction, context);
         }

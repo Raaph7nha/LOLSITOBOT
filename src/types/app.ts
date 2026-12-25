@@ -268,6 +268,14 @@ export interface GameVoiceRoom {
   channelId: string;
   guildId: string;
   ownerId: string;
+  /** Categoría padre donde vive la sala (categoría del juego). */
+  categoryId: string | null;
+  /** Canal de texto `chat-*` donde se publicó el anuncio con botón. */
+  announceChannelId: string | null;
+  /** Mensaje de anuncio publicado (embed + botón `vc_request:<channelId>`). */
+  announceMessageId: string | null;
+  /** Momento desde el cual la sala está vacía (NULL si hay gente). */
+  emptySince: Date | null;
 }
 
 // ── Estado del mensaje vivo de la guía del servidor (server_info_state) ─────

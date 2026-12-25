@@ -270,6 +270,10 @@ CREATE TABLE IF NOT EXISTS game_voice_rooms (
   channel_id TEXT PRIMARY KEY,
   guild_id TEXT NOT NULL,
   owner_id TEXT NOT NULL,
+  category_id TEXT,
+  announce_channel_id TEXT,
+  announce_message_id TEXT,
+  empty_since TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -372,6 +376,14 @@ ALTER TABLE pending_digest_events ADD COLUMN IF NOT EXISTS stats_text TEXT NULL;
 -- con mención), quiet (solo digest sin menciones) u off (sin alertas
 -- públicas). Default normal = comportamiento histórico intacto.
 ALTER TABLE linked_users ADD COLUMN IF NOT EXISTS alert_mode TEXT NOT NULL DEFAULT 'normal';
+-- Salas temporales Join-to-Create de juegos: categoría padre (para escanearla
+-- al arrancar), anuncio con botón «Pedir permiso» (canal + mensaje) y contador
+-- de vacíos (empty_since + temporizador de 30 s, mismo patrón que las tablas
+-- de lobbies/stacks). ADD COLUMN IF NOT EXISTS = no-op en bases nuevas.
+ALTER TABLE game_voice_rooms ADD COLUMN IF NOT EXISTS category_id TEXT;
+ALTER TABLE game_voice_rooms ADD COLUMN IF NOT EXISTS announce_channel_id TEXT;
+ALTER TABLE game_voice_rooms ADD COLUMN IF NOT EXISTS announce_message_id TEXT;
+ALTER TABLE game_voice_rooms ADD COLUMN IF NOT EXISTS empty_since TIMESTAMPTZ;
 `;
 
 const LINKED_USER_INSERT_SQL = `
@@ -757,6 +769,17 @@ function matchReportParams(report: NewMatchReport, now: string): unknown[] {
  * lógica que la versión SQLite anterior, pero con consultas asíncronas y
  * parámetros posicionales ($1, $2, …).
  */
+/** Fila cruda de `game_voice_rooms` (salas temporales Join-to-Create). */
+interface GameVoiceRoomRecord {
+  channel_id: string;
+  guild_id: string;
+  owner_id: string;
+  category_id: string | null;
+  announce_channel_id: string | null;
+  announce_message_id: string | null;
+  empty_since: Date | null;
+}
+
 export class BotDatabase {
   private readonly pool: Pool;
 
@@ -1630,19 +1653,70 @@ export class BotDatabase {
 
   // ── Salas de voz temporales de juegos (game_voice_rooms) ─────────────────
 
+  private mapGameVoiceRoom(row: GameVoiceRoomRecord): GameVoiceRoom {
+    return {
+      channelId: row.channel_id,
+      guildId: row.guild_id,
+      ownerId: row.owner_id,
+      categoryId: row.category_id,
+      announceChannelId: row.announce_channel_id,
+      announceMessageId: row.announce_message_id,
+      emptySince: row.empty_since,
+    };
+  }
+
   /** Registra (o re-registra) una sala temporal Join-to-Create de un juego. */
   async registerGameVoiceRoom(room: {
     channelId: string;
     guildId: string;
     ownerId: string;
+    categoryId: string | null;
   }): Promise<void> {
     await this.pool.query(
-      `INSERT INTO game_voice_rooms (channel_id, guild_id, owner_id, created_at)
-       VALUES ($1, $2, $3, NOW())
+      `INSERT INTO game_voice_rooms (channel_id, guild_id, owner_id, category_id, created_at)
+       VALUES ($1, $2, $3, $4, NOW())
        ON CONFLICT (channel_id) DO UPDATE SET
          guild_id = EXCLUDED.guild_id,
-         owner_id = EXCLUDED.owner_id`,
-      [room.channelId, room.guildId, room.ownerId],
+         owner_id = EXCLUDED.owner_id,
+         category_id = EXCLUDED.category_id`,
+      [room.channelId, room.guildId, room.ownerId, room.categoryId],
+    );
+  }
+
+  /** Una sala temporal registrada por channelId (botones persistentes). */
+  async getGameVoiceRoom(channelId: string): Promise<GameVoiceRoom | null> {
+    const rows = await this.selectRows<GameVoiceRoomRecord>(
+      'SELECT * FROM game_voice_rooms WHERE channel_id = $1',
+      [channelId],
+    );
+    return rows[0] ? this.mapGameVoiceRoom(rows[0]) : null;
+  }
+
+  /** Guarda el anuncio publicado (canal `chat-*` + mensaje con botón). */
+  async setGameVoiceRoomAnnouncement(
+    channelId: string,
+    announceChannelId: string,
+    announceMessageId: string,
+  ): Promise<void> {
+    await this.pool.query(
+      'UPDATE game_voice_rooms SET announce_channel_id = $2, announce_message_id = $3 WHERE channel_id = $1',
+      [channelId, announceChannelId, announceMessageId],
+    );
+  }
+
+  /** La sala quedó vacía: empieza a contar la inactividad (30 s). */
+  async markGameVoiceRoomEmpty(channelId: string): Promise<void> {
+    await this.pool.query(
+      'UPDATE game_voice_rooms SET empty_since = NOW() WHERE channel_id = $1',
+      [channelId],
+    );
+  }
+
+  /** Entró alguien: el contador de inactividad se reinicia. */
+  async clearGameVoiceRoomEmpty(channelId: string): Promise<void> {
+    await this.pool.query(
+      'UPDATE game_voice_rooms SET empty_since = NULL WHERE channel_id = $1',
+      [channelId],
     );
   }
 
@@ -1652,16 +1726,12 @@ export class BotDatabase {
 
   /** Todas las salas temporales de juegos registradas (recarga tras reinicio). */
   async listGameVoiceRooms(): Promise<GameVoiceRoom[]> {
-    const rows = await this.selectRows<{
-      channel_id: string;
-      guild_id: string;
-      owner_id: string;
-    }>('SELECT channel_id, guild_id, owner_id FROM game_voice_rooms');
-    return rows.map((row) => ({
-      channelId: row.channel_id,
-      guildId: row.guild_id,
-      ownerId: row.owner_id,
-    }));
+    const rows = await this.selectRows<GameVoiceRoomRecord>(
+      `SELECT channel_id, guild_id, owner_id, category_id,
+              announce_channel_id, announce_message_id, empty_since
+       FROM game_voice_rooms`,
+    );
+    return rows.map((row) => this.mapGameVoiceRoom(row));
   }
 
   // ── Scheduler persistente (scheduled_jobs) ───────────────────────────────

@@ -1,10 +1,13 @@
 import {
   ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
   ChannelType,
   EmbedBuilder,
   MessageFlags,
   PermissionFlagsBits,
   StringSelectMenuBuilder,
+  type ButtonInteraction,
   type CategoryChannel,
   type Guild,
   type GuildBasedChannel,
@@ -19,6 +22,7 @@ import {
 } from 'discord.js';
 import { COLORS } from '../config/constants.js';
 import type { BotContext } from '../types/bot.js';
+import type { GameVoiceRoom } from '../types/app.js';
 import { getDiscordErrorCode } from './discordEventService.js';
 import { truncate } from '../utils/format.js';
 import { logger } from '../utils/logger.js';
@@ -35,10 +39,14 @@ import { logger } from '../utils/logger.js';
  *    abiertos solo para el rol del juego + el bot. Los canales existentes se
  *    reutilizan/buscan por nombre y se sincronizan con `lockPermissions()`.
  * 4. Salas de voz temporales Join-to-Create: al entrar a
- *    `╠-🔊・CREAR PERSONALIZADO` se crea `🔊 Sala de <displayName>` en la misma
- *    categoría; al vaciarse se borra. Los IDs activos viven en memoria y en
- *    Neon (`game_voice_rooms`) para sobrevivir a reinicios SIN borrar nunca
- *    canales fijos (solo se borran canales registrados).
+ *    `╠-🔊・CREAR PERSONALIZADO` se crea `🔊 Sala de <displayName>` privada en
+ *    la misma categoría (visible para todos, Connect denegado), se publica un
+ *    anuncio `🔊 Sala privada de <usuario>` con botón «Pedir permiso» en el
+ *    chat-* de la categoría y, al vaciarse, se elimina automáticamente tras
+ *    30 segundos (temporizador cancelable + barrido de respaldo). Los IDs
+ *    activos viven en un Map en memoria sincronizado con Neon
+ *    (`game_voice_rooms`) para sobrevivir a reinicios SIN borrar nunca canales
+ *    fijos (solo se borran canales registrados).
  * 5. Panel `LIGOLEYEN · Juegos de la Comunidad` con select
  *    `game_roles_select` en el canal de roles fijo `1557863298567766036`.
  *
@@ -627,35 +635,65 @@ export async function handleGameRolesSelect(
 
 // ── Salas de voz temporales Join-to-Create por categoría ────────────────────
 
+/** Inactividad mínima antes de borrar una sala temporal (30 s). */
+const GAME_VOICE_EMPTY_MS = 30_000;
+
+/**
+ * Registro en memoria de una sala temporal: identificado por `channelId`
+ * (nunca por nombre) con su dueño, categoría padre, anuncio publicado y el
+ * temporizador de 30 s pendiente de borrado. Sincronizado con Neon
+ * (`game_voice_rooms`) para sobrevivir a reinicios de Render.
+ */
+interface GameVoiceRoomRecord {
+  ownerId: string;
+  categoryId: string | null;
+  announceChannelId?: string;
+  announceMessageId?: string;
+  /** Temporizador de 30 s programado al quedarse vacía (cancelable). */
+  deleteTimer?: NodeJS.Timeout;
+  /** Momento (ms) en el que la sala quedó vacía (respaldo del barrido). */
+  emptySince?: number;
+}
+
 /**
  * Salas de voz temporales de los juegos: al entrar a cualquiera de los 4
- * canales `╠-🔊・CREAR PERSONALIZADO` se crea `🔊 Sala de <displayName>` en la
- * MISMA categoría (heredando sus permisos) con ManageChannels + MoveMembers
- * para el creador. Al vaciarse (`members.size === 0`) se borra de forma
- * segura (10003/50013 tolerados).
+ * canales `╠-🔊・CREAR PERSONALIZADO` se crea `🔊 Sala de <displayName>`
+ * privada en la MISMA categoría (`@everyone` y rol del juego ven pero no
+ * pueden conectarse; creador y bot con Connect + ManageChannels +
+ * MoveMembers) y se publica un anuncio `🔊 Sala privada de <usuario>` con
+ * botón «Pedir permiso» (`vc_request:<channelId>`) en el chat-* de la
+ * categoría. Al vaciarse se programa un temporizador de 30 s que re-verifica
+ * `members.size === 0`, elimina el canal, marca el anuncio como cerrado
+ * (botón deshabilitado) y borra el registro.
  *
- * Los IDs activos se guardan en memoria y en Neon (`game_voice_rooms`): tras
- * un reinicio de Render el barrido recarga el registro y SOLO toca canales
- * registrados, de modo que los canales fijos del servidor nunca se borran.
+ * El registro vive en memoria (Map por channelId) y en Neon
+ * (`game_voice_rooms`): tras un reinicio de Render el barrido recarga el
+ * registro y SOLO toca canales registrados, de modo que los canales fijos
+ * del servidor nunca se borran.
  */
 export class GameVoiceRoomService {
-  /** Registro en memoria de salas temporales creadas por el bot. */
-  private readonly tempRoomIds = new Set<string>();
+  /** Registro en memoria de salas temporales, sincronizado con Neon. */
+  private readonly rooms = new Map<string, GameVoiceRoomRecord>();
   private sweeperTimer: NodeJS.Timeout | null = null;
   private sweeping = false;
 
   constructor(private readonly options: { context: BotContext }) {}
 
-  /** voiceStateUpdate: disparador CREAR PERSONALIZADO → sala nueva; vacíos → borrar. */
+  /**
+   * voiceStateUpdate: disparador CREAR PERSONALIZADO → sala nueva; entrada a
+   * sala registrada → cancela el temporizador de borrado; salida que deja la
+   * sala vacía → programa el borrado automático a los 30 s.
+   */
   async handleVoiceStateUpdate(oldState: VoiceState, newState: VoiceState): Promise<void> {
     const member = newState.member;
-    if (!member || member.user.bot) return;
+    if (!member) return;
 
     const newChannel = newState.channel;
 
     // 1) Humano entrando a un disparador `╠-🔊・CREAR PERSONALIZADO` (y no
     //    moviéndose dentro del mismo canal): crea la sala temporal y lo mueve.
     if (
+      !member.user.bot &&
       newChannel &&
       newChannel.type === ChannelType.GuildVoice &&
       normalizeChannelName(newChannel.name) === normalizeChannelName(CUSTOM_VOICE_TRIGGER_NAME) &&
@@ -664,21 +702,73 @@ export class GameVoiceRoomService {
       await this.createTempRoom(newChannel.guild, newChannel.parentId, member);
     }
 
-    // 2) Salas temporales registradas que quedaron vacías: borrar.
+    // 2) Alguien entró a una sala registrada: cancela el temporizador de
+    //    borrado pendiente y reinicia el contador de vacíos en Neon.
+    if (newChannel && this.rooms.has(newChannel.id)) {
+      this.cancelDeleteTimer(newChannel.id);
+      await this.options.context.database
+        .clearGameVoiceRoomEmpty(newChannel.id)
+        .catch(() => undefined);
+    }
+
+    // 3) Miembro sale o cambia de canal: si la sala temporal anterior quedó
+    //    con 0 miembros, programa el borrado automático tras 30 s.
     const oldChannel = oldState?.channel ?? null;
-    const affected = new Set<string>();
-    if (newChannel && this.tempRoomIds.has(newChannel.id)) affected.add(newChannel.id);
-    if (oldChannel && this.tempRoomIds.has(oldChannel.id)) affected.add(oldChannel.id);
-    for (const channelId of affected) {
-      const channel = await this.resolveVoiceChannel(channelId);
+    if (oldChannel && this.rooms.has(oldChannel.id)) {
+      const channel = await this.resolveVoiceChannel(oldChannel.id);
       if (!channel) {
-        this.tempRoomIds.delete(channelId);
-        await this.options.context.database
-          .deleteGameVoiceRoom(channelId)
-          .catch(() => undefined);
-        continue;
+        // Canal borrado a mano mientras tanto: cerrar registro + anuncio.
+        await this.closeRoom(oldChannel.id, 'LOLSITO: sala temporal de juego ya no existe');
+        return;
       }
-      if (channel.members.size === 0) await this.deleteTempRoom(channel);
+      if (channel.members.size === 0) {
+        await this.scheduleEmptyDelete(channel.id);
+      } else {
+        this.cancelDeleteTimer(channel.id);
+        await this.options.context.database
+          .clearGameVoiceRoomEmpty(channel.id)
+          .catch(() => undefined);
+      }
+    }
+  }
+
+  /**
+   * Limpieza al arrancar (`ready`): recarga el registro desde Neon y, tras
+   * escanear las categorías de juegos, elimina DE INMEDIATO cualquier sala
+   * temporal registrada que esté vacía (`members.size === 0`). Solo toca IDs
+   * registrados: los canales fijos nunca se borran.
+   */
+  async cleanupEmptyRoomsOnReady(): Promise<void> {
+    const context = this.options.context;
+    try {
+      this.hydrateRoomsFromDatabase();
+
+      const gameCategoryNames = new Set(
+        GAME_HUB_GAMES.map((game) => normalizeChannelName(game.categoryName)),
+      );
+      for (const guild of context.client.guilds.cache.values()) {
+        let channels: (GuildBasedChannel | null)[] = [...guild.channels.cache.values()];
+        if (channels.length === 0) {
+          const fetched = await guild.channels.fetch().catch(() => null);
+          if (fetched) channels = [...fetched.values()];
+        }
+        for (const channel of channels) {
+          if (!channel || channel.type !== ChannelType.GuildVoice || !channel.parentId) continue;
+          const parent = channels.find((candidate) => candidate?.id === channel.parentId);
+          if (!parent || parent.type !== ChannelType.GuildCategory) continue;
+          if (!gameCategoryNames.has(normalizeChannelName(parent.name))) continue;
+          // Solo salas registradas por el bot (nunca canales fijos).
+          if (!this.rooms.has(channel.id)) continue;
+          if (channel.members.size === 0) {
+            logger.info('Sala temporal de juego vacía al arrancar; eliminando de inmediato', {
+              channelId: channel.id,
+            });
+            await this.closeRoom(channel.id, 'LOLSITO: sala temporal de juego vacía al reiniciar');
+          }
+        }
+      }
+    } catch (error) {
+      logger.warn('Falló la limpieza de salas temporales de juegos al arrancar', { error });
     }
   }
 
@@ -698,9 +788,13 @@ export class GameVoiceRoomService {
       clearInterval(this.sweeperTimer);
       this.sweeperTimer = null;
     }
+    for (const record of this.rooms.values()) {
+      if (record.deleteTimer) clearTimeout(record.deleteTimer);
+      record.deleteTimer = undefined;
+    }
   }
 
-  /** Crea la sala temporal en la misma categoría del disparador y mueve al creador. */
+  /** Crea la sala temporal privada y publica el anuncio con botón. */
   private async createTempRoom(
     guild: Guild,
     parentId: string | null,
@@ -709,22 +803,37 @@ export class GameVoiceRoomService {
     try {
       const me = guild.members.me;
       const roomName = truncate(`🔊 Sala de ${member.displayName}`, 60);
+      const gameRole = this.resolveGameRole(guild, parentId);
       const overwrites: OverwriteData[] = [
-        // Creador: ve, habla y gestiona su sala (mover miembros y permisos).
+        // @everyone: VE la sala (para pedir acceso) pero NO puede conectarse.
         {
-          id: member.id,
-          allow: [
-            PermissionFlagsBits.ViewChannel,
-            PermissionFlagsBits.Connect,
-            PermissionFlagsBits.Speak,
-            PermissionFlagsBits.ManageChannels,
-            PermissionFlagsBits.MoveMembers,
-          ],
-          deny: [],
+          id: guild.roles.everyone.id,
+          allow: [PermissionFlagsBits.ViewChannel],
+          deny: [PermissionFlagsBits.Connect],
         },
       ];
+      if (gameRole) {
+        // Rol del juego: igual (anula el Connect que hereda de la categoría).
+        overwrites.push({
+          id: gameRole.id,
+          allow: [PermissionFlagsBits.ViewChannel],
+          deny: [PermissionFlagsBits.Connect],
+        });
+      }
+      // Creador: ve, habla y gestiona su sala (mover miembros y permisos).
+      overwrites.push({
+        id: member.id,
+        allow: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.Connect,
+          PermissionFlagsBits.Speak,
+          PermissionFlagsBits.ManageChannels,
+          PermissionFlagsBits.MoveMembers,
+        ],
+        deny: [],
+      });
       if (me) {
-        // Bot: control total (mover, borrar por el barrido).
+        // Bot: control total (mover, permisos, borrado por el temporizador).
         overwrites.push({
           id: me.id,
           allow: [
@@ -737,8 +846,6 @@ export class GameVoiceRoomService {
           deny: [],
         });
       }
-      // Sin overwrite de @everyone: la sala HEREDA los permisos de la
-      // categoría (oculta para quien no tiene el rol del juego).
 
       const room = await guild.channels.create({
         name: roomName,
@@ -750,9 +857,14 @@ export class GameVoiceRoomService {
       // Mueve al creador a su nueva sala.
       await member.voice?.setChannel(room).catch(() => undefined);
 
-      this.tempRoomIds.add(room.id);
+      this.rooms.set(room.id, { ownerId: member.id, categoryId: parentId });
       await this.options.context.database
-        .registerGameVoiceRoom({ channelId: room.id, guildId: guild.id, ownerId: member.id })
+        .registerGameVoiceRoom({
+          channelId: room.id,
+          guildId: guild.id,
+          ownerId: member.id,
+          categoryId: parentId,
+        })
         .catch((error: unknown) =>
           logger.warn('No se pudo registrar la sala temporal de juego en Neon', {
             channelId: room.id,
@@ -766,6 +878,9 @@ export class GameVoiceRoomService {
         creatorId: member.id,
         parentId,
       });
+
+      // Anuncio con botón «Pedir permiso» en el chat-* de la misma categoría.
+      await this.publishRoomAnnouncement(guild, room, member);
     } catch (error) {
       logger.warn('No se pudo crear la sala temporal de juego', {
         guildId: guild.id,
@@ -775,59 +890,288 @@ export class GameVoiceRoomService {
     }
   }
 
-  /** Borra una sala temporal vacía; tolera 10003/50013 y limpia el registro. */
-  private async deleteTempRoom(channel: VoiceChannel): Promise<void> {
-    this.tempRoomIds.delete(channel.id);
+  /** Rol del juego dueño de la categoría (para negar el Connect heredado). */
+  private resolveGameRole(guild: Guild, categoryId: string | null): Role | null {
+    if (!categoryId) return null;
+    const category = guild.channels.cache.get(categoryId);
+    if (!category || category.type !== ChannelType.GuildCategory) return null;
+    const game = GAME_HUB_GAMES.find(
+      (candidate) =>
+        normalizeChannelName(candidate.categoryName) === normalizeChannelName(category.name),
+    );
+    if (!game) return null;
+    return guild.roles.cache.find((role) => role.name === game.roleName) ?? null;
+  }
+
+  /**
+   * Publica el embed `🔊 Sala privada de <usuario>` con el botón
+   * `vc_request:<channelId>` en el canal de texto principal (`chat-*`) de la
+   * misma categoría padre y guarda el anuncio en el registro (memoria + Neon).
+   */
+  private async publishRoomAnnouncement(
+    guild: Guild,
+    room: VoiceChannel,
+    creator: GuildMember,
+  ): Promise<void> {
     try {
-      await channel.delete('LOLSITO: sala temporal de juego vacía');
-      logger.info('Sala temporal de juego eliminada (vacía)', { channelId: channel.id });
-    } catch (error) {
-      const code = getDiscordErrorCode(error);
-      if (code === 10003 || code === 50013) {
-        logger.warn('La sala temporal de juego ya no existe o sin permisos para borrarla', {
-          channelId: channel.id,
-          code,
+      const chat = await this.findGameChatChannel(guild, room.parentId);
+      if (!chat) {
+        logger.warn('No se encontró el canal chat-* de la categoría para el anuncio', {
+          guildId: guild.id,
+          categoryId: room.parentId,
         });
-      } else {
-        logger.warn('No se pudo borrar la sala temporal de juego', {
-          channelId: channel.id,
-          error,
-        });
-        // Se conserva el registro para reintentar en el próximo barrido.
-        this.tempRoomIds.add(channel.id);
         return;
       }
+
+      const embed = new EmbedBuilder()
+        .setColor(COLORS.brand)
+        .setTitle(`🔊 Sala privada de ${creator.displayName}`)
+        .setDescription(
+          [
+            `Creada por ${creator} al entrar a la voz *CREAR PERSONALIZADO*.`,
+            '',
+            '¿Quieres entrar? Pulsa **🙋 Pedir permiso**: si estás en voz entrarás al instante; si no, el dueño recibirá ✅/❌ para aprobarte.',
+            '',
+            'La sala se elimina automáticamente **30 segundos** después de quedarse vacía.',
+          ].join('\n'),
+        )
+        .setFooter({ text: 'LOLSITO · salas temporales de juegos' })
+        .setTimestamp(new Date());
+
+      const components = [
+        new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(`vc_request:${room.id}`)
+            .setLabel('Pedir permiso')
+            .setEmoji('🙋')
+            .setStyle(ButtonStyle.Success),
+        ),
+      ];
+
+      const message = await chat.send({
+        embeds: [embed],
+        components,
+        allowedMentions: { users: [creator.id] },
+      });
+
+      const record = this.rooms.get(room.id);
+      if (record) {
+        record.announceChannelId = chat.id;
+        record.announceMessageId = message.id;
+      }
+      await this.options.context.database
+        .setGameVoiceRoomAnnouncement(room.id, chat.id, message.id)
+        .catch((error: unknown) =>
+          logger.warn('No se pudo guardar el anuncio de la sala temporal en Neon', {
+            channelId: room.id,
+            error,
+          }),
+        );
+
+      logger.info('Anuncio de sala temporal publicado en el chat de la categoría', {
+        guildId: guild.id,
+        channelId: room.id,
+        announcementChannelId: chat.id,
+        announcementMessageId: message.id,
+      });
+    } catch (error) {
+      logger.warn('No se pudo publicar el anuncio de la sala temporal', {
+        channelId: room.id,
+        error,
+      });
     }
-    await this.options.context.database.deleteGameVoiceRoom(channel.id).catch(() => undefined);
+  }
+
+  /** Canal de texto `chat-*` dentro de la categoría padre (caché → fetch). */
+  private async findGameChatChannel(
+    guild: Guild,
+    parentId: string | null,
+  ): Promise<TextChannel | null> {
+    if (!parentId) return null;
+    const scan = (channels: readonly (GuildBasedChannel | null)[]): TextChannel | null => {
+      for (const channel of channels) {
+        if (
+          channel &&
+          channel.type === ChannelType.GuildText &&
+          channel.parentId === parentId &&
+          normalizeChannelName(channel.name).includes('chat')
+        ) {
+          return channel;
+        }
+      }
+      return null;
+    };
+
+    const cached = scan([...guild.channels.cache.values()]);
+    if (cached) return cached;
+    const fetched = await guild.channels.fetch().catch(() => null);
+    return fetched ? scan([...fetched.values()]) : null;
+  }
+
+  /** Programa el temporizador de 30 s para una sala temporal vacía. */
+  private async scheduleEmptyDelete(channelId: string): Promise<void> {
+    const record = this.rooms.get(channelId);
+    if (!record) return;
+    if (!record.deleteTimer) {
+      record.emptySince = Date.now();
+      record.deleteTimer = setTimeout(() => {
+        record.deleteTimer = undefined;
+        void this.finalizeEmptyRoom(channelId);
+      }, GAME_VOICE_EMPTY_MS);
+      record.deleteTimer.unref?.();
+    }
+    await this.options.context.database
+      .markGameVoiceRoomEmpty(channelId)
+      .catch(() => undefined);
+    logger.info('Sala temporal de juego vacía; borrado automático en 30 s', { channelId });
+  }
+
+  /** Cancela el temporizador de borrado pendiente (entró alguien de nuevo). */
+  private cancelDeleteTimer(channelId: string): void {
+    const record = this.rooms.get(channelId);
+    if (!record?.deleteTimer) return;
+    clearTimeout(record.deleteTimer);
+    record.deleteTimer = undefined;
+    record.emptySince = undefined;
+  }
+
+  /**
+   * Callback del temporizador de 30 s: re-verifica `members.size === 0` antes
+   * de cerrar la sala (si volvió a entrar alguien, se cancela el borrado).
+   */
+  private async finalizeEmptyRoom(channelId: string): Promise<void> {
+    const channel = await this.resolveVoiceChannel(channelId);
+    if (channel && channel.members.size > 0) {
+      this.cancelDeleteTimer(channelId);
+      await this.options.context.database
+        .clearGameVoiceRoomEmpty(channelId)
+        .catch(() => undefined);
+      return;
+    }
+    await this.closeRoom(channelId, 'LOLSITO: sala temporal de juego vacía 30 s');
+  }
+
+  /**
+   * Cierra una sala temporal: borra el canal de voz (tolerando 10003/50013),
+   * marca el anuncio como cerrado con el botón deshabilitado (tolerando
+   * 10008) y borra el registro en memoria + Neon. Nunca lanza; devuelve
+   * false si el canal no pudo borrarse (se conserva el registro para
+   * reintentar en el próximo barrido).
+   */
+  private async closeRoom(channelId: string, reason: string): Promise<boolean> {
+    const context = this.options.context;
+    this.cancelDeleteTimer(channelId);
+
+    let channelStepOk = true;
+    const channel = await this.resolveVoiceChannel(channelId);
+    if (channel) {
+      try {
+        await channel.delete(reason);
+      } catch (error) {
+        const code = getDiscordErrorCode(error);
+        if (code === 10003 || code === 50013) {
+          logger.warn('La sala temporal de juego ya no existe o sin permisos para borrarla', {
+            channelId,
+            code,
+          });
+        } else {
+          channelStepOk = false;
+          logger.warn('No se pudo borrar la sala temporal de juego', { channelId, error });
+        }
+      }
+    }
+
+    if (!channelStepOk) {
+      logger.warn('Se conserva el registro de la sala para reintentar el cierre', { channelId });
+      return false;
+    }
+
+    // Anuncio: marcar la sala como cerrada y deshabilitar el botón.
+    await this.markAnnouncementClosed(channelId);
+
+    this.rooms.delete(channelId);
+    await context.database.deleteGameVoiceRoom(channelId).catch(() => undefined);
+    logger.info('Sala temporal de juego eliminada', { channelId });
+    return true;
+  }
+
+  /** Edita el anuncio publicado: «🔴 Sala cerrada» sin botones (10008 ok). */
+  private async markAnnouncementClosed(channelId: string): Promise<void> {
+    const context = this.options.context;
+    const record = this.rooms.get(channelId);
+    let announceChannelId = record?.announceChannelId;
+    let announceMessageId = record?.announceMessageId;
+    if (!announceChannelId || !announceMessageId) {
+      const row = await context.database.getGameVoiceRoom(channelId).catch(() => null);
+      announceChannelId = row?.announceChannelId ?? undefined;
+      announceMessageId = row?.announceMessageId ?? undefined;
+    }
+    if (!announceChannelId || !announceMessageId) return;
+    try {
+      const channel = await context.client.channels
+        .fetch(announceChannelId)
+        .catch(() => null);
+      if (!channel || !channel.isSendable()) return;
+      const message = await channel.messages.fetch(announceMessageId).catch(() => null);
+      if (!message) return; // 10008: el anuncio ya no existe.
+      await message.edit({
+        embeds: [
+          new EmbedBuilder()
+            .setColor(COLORS.neutral)
+            .setTitle('🔴 Sala cerrada')
+            .setDescription(
+              `La sala <#${channelId}> se quedó vacía y fue eliminada automáticamente.`,
+            )
+            .setTimestamp(new Date()),
+        ],
+        components: [],
+      });
+    } catch (error) {
+      logger.warn('No se pudo marcar el anuncio de la sala como cerrado', {
+        channelId,
+        error,
+      });
+    }
   }
 
   /**
    * Barrido de respaldo: recarga el registro desde Neon (los reinicios de
-   * Render no pierden el conteo) y borra las salas registradas que quedaron
-   * vacías. Solo toca IDs registrados: los canales fijos nunca se borran.
+   * Render no pierden el conteo) y cierra las salas registradas vacías ≥ 30 s.
+   * Solo toca IDs registrados: los canales fijos nunca se borran.
    */
   private async sweepGameVoiceRooms(): Promise<void> {
     if (this.sweeping) return;
     this.sweeping = true;
     try {
       const db = this.options.context.database;
-      try {
-        const rooms = await db.listGameVoiceRooms();
-        for (const room of rooms) this.tempRoomIds.add(room.channelId);
-      } catch (error) {
-        logger.warn('No se pudo recargar el registro de salas temporales de juegos', { error });
-      }
+      await this.hydrateRoomsFromDatabase();
 
-      for (const channelId of [...this.tempRoomIds]) {
+      for (const channelId of [...this.rooms.keys()]) {
         try {
           const channel = await this.resolveVoiceChannel(channelId);
           if (!channel) {
-            // El canal ya no existe: limpiar el registro.
-            this.tempRoomIds.delete(channelId);
+            // El canal ya no existe: limpiar registro + anuncio huérfano.
+            await this.markAnnouncementClosed(channelId);
+            this.rooms.delete(channelId);
             await db.deleteGameVoiceRoom(channelId).catch(() => undefined);
             continue;
           }
-          if (channel.members.size === 0) await this.deleteTempRoom(channel);
+          if (channel.members.size > 0) {
+            this.cancelDeleteTimer(channelId);
+            continue;
+          }
+          // Vacía: si no hay temporizador en memoria (p. ej. tras un
+          // reinicio), empieza a contar desde ahora; pasados los 30 s, cierra.
+          const record = this.rooms.get(channelId);
+          if (!record || record.deleteTimer) continue;
+          if (record.emptySince === undefined) {
+            record.emptySince = Date.now();
+            await db.markGameVoiceRoomEmpty(channelId).catch(() => undefined);
+            continue;
+          }
+          if (Date.now() - record.emptySince >= GAME_VOICE_EMPTY_MS) {
+            await this.finalizeEmptyRoom(channelId);
+          }
         } catch (error) {
           logger.warn('Falló el barrido de una sala temporal de juego; se reintentará', {
             channelId,
@@ -842,6 +1186,25 @@ export class GameVoiceRoomService {
     }
   }
 
+  /** Completa el Map en memoria con las salas registradas que falten. */
+  private async hydrateRoomsFromDatabase(): Promise<void> {
+    try {
+      const rooms = await this.options.context.database.listGameVoiceRooms();
+      for (const room of rooms) {
+        if (this.rooms.has(room.channelId)) continue;
+        this.rooms.set(room.channelId, {
+          ownerId: room.ownerId,
+          categoryId: room.categoryId,
+          announceChannelId: room.announceChannelId ?? undefined,
+          announceMessageId: room.announceMessageId ?? undefined,
+          emptySince: room.emptySince ? room.emptySince.getTime() : undefined,
+        });
+      }
+    } catch (error) {
+      logger.warn('No se pudo recargar el registro de salas temporales de juegos', { error });
+    }
+  }
+
   /** Resuelve un canal de voz por ID (caché → fetch; null si ya no existe). */
   private async resolveVoiceChannel(channelId: string): Promise<VoiceChannel | null> {
     const context = this.options.context;
@@ -853,5 +1216,327 @@ export class GameVoiceRoomService {
     if (!guild) return null;
     const fetched = await guild.channels.fetch(channelId).catch(() => null);
     return fetched && fetched.type === ChannelType.GuildVoice ? fetched : null;
+  }
+}
+
+// ── Botones de solicitud de acceso (vc_request / vc_approve / vc_deny) ──────
+
+/**
+ * Router global de `interactionCreate` para los botones de las salas
+ * temporales de juegos:
+ * - `vc_request:<channelId>` — «Pedir permiso» del anuncio: si el solicitante
+ *   está conectado a algún canal de voz entra al instante; si no, el dueño
+ *   recibe ✅/❌ por DM (o mención en el chat de la categoría).
+ * - `vc_approve:<channelId>:<requesterId>` / `vc_deny:<channelId>:<requesterId>`
+ *   — solo el dueño (`ownerId` registrado) decide; al aprobar se concede
+ *   Connect + ViewChannel y se mueve al solicitante si está en voz.
+ */
+export async function handleGameVoiceRoomButton(
+  interaction: ButtonInteraction,
+  context: BotContext,
+): Promise<void> {
+  const [action, channelId, requesterId] = interaction.customId.split(':');
+  if (action === 'vc_request' && channelId) {
+    await handleVoiceRoomRequest(interaction, context, channelId);
+    return;
+  }
+  if ((action === 'vc_approve' || action === 'vc_deny') && channelId && requesterId) {
+    await handleVoiceRoomDecision(interaction, context, action, channelId, requesterId);
+    return;
+  }
+  await interaction.reply({ content: 'Botón no reconocido.', flags: MessageFlags.Ephemeral });
+}
+
+/** Botón «Pedir permiso» del anuncio de la sala temporal. */
+async function handleVoiceRoomRequest(
+  interaction: ButtonInteraction,
+  context: BotContext,
+  channelId: string,
+): Promise<void> {
+  let room: GameVoiceRoom | null;
+  try {
+    room = await context.database.getGameVoiceRoom(channelId);
+  } catch (error) {
+    logger.warn('No se pudo leer la sala temporal de juego', { channelId, error });
+    await interaction.reply({
+      content: '⚠️ No pude leer la sala. Inténtalo de nuevo.',
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+  if (!room) {
+    await interaction.reply({ content: '🔒 Esta sala ya no existe.', flags: MessageFlags.Ephemeral });
+    return;
+  }
+
+  const guild =
+    context.client.guilds.cache.get(room.guildId) ??
+    (await context.client.guilds.fetch(room.guildId).catch(() => null));
+  const channel =
+    guild &&
+    (guild.channels.cache.get(channelId) ??
+      (await guild.channels.fetch(channelId).catch(() => null)));
+  if (!guild || !channel || channel.type !== ChannelType.GuildVoice) {
+    // La sala ya no existe: deshabilitar el botón del anuncio publicado.
+    await closeVoiceRoomAnnouncement(context, channelId);
+    await interaction.reply({ content: '🔒 Esta sala ya no existe.', flags: MessageFlags.Ephemeral });
+    return;
+  }
+
+  // 1) Solicitante conectado a algún canal de voz: acceso directo + movimiento.
+  const requester = await guild.members.fetch(interaction.user.id).catch(() => null);
+  if (requester?.voice?.channel) {
+    try {
+      await channel.permissionOverwrites.edit(interaction.user.id, {
+        Connect: true,
+        ViewChannel: true,
+      });
+      await requester.voice.setChannel(channel).catch(() => undefined);
+      await interaction.reply({
+        content: `✅ ¡Acceso concedido! Te uniste a la sala <#${channelId}>.`,
+        flags: MessageFlags.Ephemeral,
+      });
+      logger.info('Acceso concedido directamente a sala temporal (solicitante en voz)', {
+        channelId,
+        requesterId: interaction.user.id,
+      });
+    } catch (error) {
+      logger.warn('No se pudo conceder acceso a la sala temporal de juego', {
+        channelId,
+        requesterId: interaction.user.id,
+        error,
+      });
+      await interaction.reply({
+        content: '⚠️ No pude darte acceso. Inténtalo de nuevo.',
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+    return;
+  }
+
+  // 2) Solicitante fuera de voz: el dueño decide con ✅/❌ (DM; fallback:
+  //    mención en el chat de la categoría donde vive el anuncio).
+  const ownerMember = await guild.members.fetch(room.ownerId).catch(() => null);
+  const requestEmbed = new EmbedBuilder()
+    .setColor(COLORS.brand)
+    .setTitle('🙋 Solicitud de acceso')
+    .setDescription(
+      [
+        `<@${interaction.user.id}> quiere entrar a la sala <#${channelId}>.`,
+        '',
+        '¿Lo dejas pasar?',
+      ].join('\n'),
+    )
+    .setFooter({ text: 'LOLSITO · salas temporales de juegos' })
+    .setTimestamp(new Date());
+  const decisionComponents = buildVoiceRoomDecisionComponents(channelId, interaction.user.id);
+
+  let notified = false;
+  if (ownerMember) {
+    try {
+      const dm = await ownerMember.createDM();
+      await dm.send({ embeds: [requestEmbed], components: decisionComponents });
+      notified = true;
+      logger.info('Solicitud de acceso enviada al dueño por DM', {
+        channelId,
+        ownerId: room.ownerId,
+        requesterId: interaction.user.id,
+      });
+    } catch (error) {
+      logger.warn('No se pudo enviar la solicitud al dueño por DM', {
+        channelId,
+        ownerId: room.ownerId,
+        error,
+      });
+    }
+  }
+  if (!notified && room.announceChannelId) {
+    try {
+      const chat = await context.client.channels
+        .fetch(room.announceChannelId)
+        .catch(() => null);
+      if (chat && chat.isSendable()) {
+        await chat.send({
+          content: `<@${room.ownerId}>`,
+          embeds: [requestEmbed],
+          components: decisionComponents,
+          allowedMentions: { users: [room.ownerId] },
+        });
+        notified = true;
+      }
+    } catch (error) {
+      logger.warn('No se pudo mencionar al dueño en el chat de la categoría', {
+        channelId,
+        error,
+      });
+    }
+  }
+
+  await interaction.reply({
+    content: notified
+      ? '📨 Tu solicitud fue enviada al dueño de la sala. Aceptar te dará acceso al instante.'
+      : '⚠️ No pude avisar al dueño de la sala (no está en el servidor o cerró sus DMs).',
+    flags: MessageFlags.Ephemeral,
+  });
+}
+
+/** Botones ✅ Aceptar / ❌ Rechazar del aviso al dueño (DM o chat). */
+function buildVoiceRoomDecisionComponents(
+  channelId: string,
+  requesterId: string,
+): ActionRowBuilder<ButtonBuilder>[] {
+  return [
+    new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`vc_approve:${channelId}:${requesterId}`)
+        .setLabel('Aceptar')
+        .setEmoji('✅')
+        .setStyle(ButtonStyle.Success),
+      new ButtonBuilder()
+        .setCustomId(`vc_deny:${channelId}:${requesterId}`)
+        .setLabel('Rechazar')
+        .setEmoji('❌')
+        .setStyle(ButtonStyle.Danger),
+    ),
+  ];
+}
+
+/** Decisión del dueño sobre una solicitud: `vc_approve` / `vc_deny`. */
+async function handleVoiceRoomDecision(
+  interaction: ButtonInteraction,
+  context: BotContext,
+  action: 'vc_approve' | 'vc_deny',
+  channelId: string,
+  requesterId: string,
+): Promise<void> {
+  let room: GameVoiceRoom | null;
+  try {
+    room = await context.database.getGameVoiceRoom(channelId);
+  } catch (error) {
+    logger.warn('No se pudo leer la sala temporal de juego', { channelId, error });
+    await interaction.reply({
+      content: '⚠️ No pude leer la sala. Inténtalo de nuevo.',
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+  if (!room) {
+    await interaction.update({ content: '🔒 Esta sala ya no existe.', embeds: [], components: [] });
+    return;
+  }
+  // Solo el dueño registrado de la sala puede aprobar/rechazar.
+  if (room.ownerId !== interaction.user.id) {
+    await interaction.reply({
+      content: '⛔ Solo el dueño de la sala puede gestionar esta solicitud.',
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
+  const guild =
+    context.client.guilds.cache.get(room.guildId) ??
+    (await context.client.guilds.fetch(room.guildId).catch(() => null));
+  const channel =
+    guild &&
+    (guild.channels.cache.get(channelId) ??
+      (await guild.channels.fetch(channelId).catch(() => null)));
+
+  if (action === 'vc_deny') {
+    await interaction.update({
+      embeds: [
+        new EmbedBuilder()
+          .setColor(COLORS.neutral)
+          .setTitle('❌ Solicitud rechazada')
+          .setDescription(`<@${requesterId}> no podrá entrar a la sala <#${channelId}>.`)
+          .setTimestamp(new Date()),
+      ],
+      components: [],
+    });
+    // Best effort: avisar al solicitante por DM (50007 tolerado).
+    const requester = guild ? await guild.members.fetch(requesterId).catch(() => null) : null;
+    if (requester) {
+      await requester
+        .send(`❌ El dueño de la sala rechazó tu solicitud de acceso.`)
+        .catch(() => undefined);
+    }
+    logger.info('Solicitud de acceso rechazada', { channelId, ownerId: room.ownerId, requesterId });
+    return;
+  }
+
+  // vc_approve: concede Connect + ViewChannel y mueve al solicitante si está en voz.
+  if (!guild || !channel || channel.type !== ChannelType.GuildVoice) {
+    await interaction.update({ content: '🔒 Esta sala ya no existe.', embeds: [], components: [] });
+    return;
+  }
+  try {
+    await channel.permissionOverwrites.edit(requesterId, {
+      Connect: true,
+      ViewChannel: true,
+    });
+  } catch (error) {
+    logger.warn('No se pudo conceder Connect al solicitante', { channelId, requesterId, error });
+    await interaction.reply({
+      content: '⚠️ No pude actualizar los permisos. Inténtalo de nuevo.',
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
+  const requester = await guild.members.fetch(requesterId).catch(() => null);
+  const moved = Boolean(requester?.voice?.channel);
+  if (moved && requester?.voice) {
+    await requester.voice.setChannel(channel).catch((error: unknown) =>
+      logger.warn('No se pudo mover al solicitante a la sala', { channelId, requesterId, error }),
+    );
+  }
+
+  await interaction.update({
+    embeds: [
+      new EmbedBuilder()
+        .setColor(COLORS.brand)
+        .setTitle('✅ Acceso concedido')
+        .setDescription(
+          moved
+            ? `<@${requesterId}> ya puede entrar a la sala <#${channelId}> y fue movido dentro.`
+            : `<@${requesterId}> ya puede entrar a la sala <#${channelId}> cuando quiera.`,
+        )
+        .setTimestamp(new Date()),
+    ],
+    components: [],
+  });
+  logger.info('Solicitud de acceso aprobada', {
+    channelId,
+    ownerId: room.ownerId,
+    requesterId,
+    moved,
+  });
+}
+
+/** Deshabilita el botón de un anuncio cuya sala ya no existe (10008 tolerado). */
+async function closeVoiceRoomAnnouncement(context: BotContext, channelId: string): Promise<void> {
+  try {
+    const room = await context.database.getGameVoiceRoom(channelId).catch(() => null);
+    if (!room?.announceChannelId || !room.announceMessageId) return;
+    const channel = await context.client.channels
+      .fetch(room.announceChannelId)
+      .catch(() => null);
+    if (!channel || !channel.isSendable()) return;
+    const message = await channel.messages.fetch(room.announceMessageId).catch(() => null);
+    if (!message) return;
+    await message.edit({
+      embeds: [
+        new EmbedBuilder()
+          .setColor(COLORS.neutral)
+          .setTitle('🔴 Sala cerrada')
+          .setDescription('La sala ya no existe; el botón quedó deshabilitado.')
+          .setTimestamp(new Date()),
+      ],
+      components: [],
+    });
+  } catch (error) {
+    logger.warn('No se pudo deshabilitar el botón del anuncio de la sala', {
+      channelId,
+      error,
+    });
   }
 }
