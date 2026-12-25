@@ -9,7 +9,7 @@ import {
   type ButtonInteraction,
   type ChatInputCommandInteraction,
 } from 'discord.js';
-import type { BotContext, SlashCommand } from '../types/bot.js';
+import type { BotContext } from '../types/bot.js';
 import { logger } from '../utils/logger.js';
 
 /**
@@ -131,57 +131,20 @@ function formatAnnouncedAt(iso: string): string {
   }).format(date);
 }
 
+/**
+ * `/anunciar-portal` está deprecado (el anuncio del portal ya se hizo).
+ * Este comando se mantiene solo para el handler de botones `anunciarportal:*`.
+ * Si el comando se invoca directamente, informa que está descontinuado.
+ */
 export async function execute(
   interaction: ChatInputCommandInteraction,
   context: BotContext,
 ): Promise<void> {
-  // 1) Solo administradores del servidor (doble guarda: flag de Discord + runtime).
-  if (!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
-    await interaction.reply({
-      content: '⛔ Este comando es solo para administradores del servidor.',
-      flags: MessageFlags.Ephemeral,
-    });
-    return;
-  }
-
-  const repetir = interaction.options.getBoolean('repetir') ?? false;
-
-  // 2) Guard one-shot (persistente en Neon): sin `repetir`, un anuncio ya
-  //    publicado bloquea nuevas publicaciones aunque Render se haya redesplegado.
-  if (!repetir) {
-    const previous = await context.cache.get<OneShotRecord>(ONE_SHOT_CACHE_KEY).catch(() => null);
-    if (previous) {
-      const when = previous.announcedAt ? ` el ${formatAnnouncedAt(previous.announcedAt)}` : '';
-      await interaction.reply({
-        content:
-          `⚠️ El anuncio del portal **ya fue publicado**${when} (mensaje \`${previous.messageId}\` en <#${previous.channelId}>). ` +
-          'Si de verdad necesitás repostarlo con @everyone, volvé a ejecutar `/anunciar-portal` con la opción `repetir: True`.',
-        flags: MessageFlags.Ephemeral,
-      });
-      return;
-    }
-  }
-
-  // 3) Vista previa efímera + confirmación con botón: el @everyone solo sale
-  //    si un admin pulsa «PUBLICAR AHORA» (nunca por un enter accidental).
-  const confirmId = repetir ? 'anunciarportal:confirm-repetir' : 'anunciarportal:confirm';
-  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-    new ButtonBuilder()
-      .setCustomId(confirmId)
-      .setLabel('📢 PUBLICAR AHORA (@everyone)')
-      .setStyle(ButtonStyle.Danger),
-    new ButtonBuilder()
-      .setCustomId('anunciarportal:cancel')
-      .setLabel('Cancelar')
-      .setStyle(ButtonStyle.Secondary),
-  );
-
+  // Este comando ya no se expone en el registro de comandos, pero si llega
+  // a ejecutarse (por ejemplo, desde un cache stale), informa que está descontinuado.
   await interaction.reply({
     content:
-      `Vista previa del anuncio que se enviará a <#${context.config.infoChannelId}> con **@everyone**:\n\n` +
-      `🔗 ${PORTAL_URL}`,
-    embeds: [buildPortalAnnouncementEmbed()],
-    components: [row],
+      '⚠️ Este comando ha sido eliminado. El anuncio del portal ya se publicó. Los botones existentes seguirán funcionando si hay mensajes antiguos.',
     flags: MessageFlags.Ephemeral,
   });
 }
@@ -285,4 +248,6 @@ export async function handleAnunciarPortalButton(
   }
 }
 
-export const command: SlashCommand = { data, execute };
+/** Export for use by other modules that need to register commands */
+// Note: This command is deprecated and no longer exported as a slash command
+// but the button handler is kept for existing messages
