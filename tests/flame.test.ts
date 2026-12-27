@@ -31,10 +31,10 @@ describe('classifyPerformance', () => {
 
 describe('getFlameMessage', () => {
   it('siempre devuelve un mensaje con KDA y participación', () => {
-    const message = getFlameMessage(base, 42);
-    expect(message.text.length).toBeGreaterThan(0);
-    expect(message.kda).toBeGreaterThan(0);
-    expect(message.killParticipation).toBeGreaterThan(0);
+    const mensaje = getFlameMessage(base, 42);
+    expect(mensaje.text.length).toBeGreaterThan(0);
+    expect(mensaje.kda).toBeGreaterThan(0);
+    expect(mensaje.killParticipation).toBeGreaterThan(0);
   });
 });
 
@@ -45,12 +45,12 @@ describe('getStreakAlert', () => {
   });
 
   it('alerta tilt con 3 derrotas', () => {
-    const alert = getStreakAlert({ kind: 'loss', count: 3 });
-    expect(alert?.title).toBe('Modo tilt activado');
+    const alerta = getStreakAlert({ kind: 'loss', count: 3 });
+    expect(alerta?.title).toBe('Modo tilt activado');
   });
 
   it('celebra rachas de 3 victorias', () => {
-    const alert = getStreakAlert({ kind: 'win', count: 3 });
-    expect(alert?.title).toBe('Racha en llamas');
+    const alerta = getStreakAlert({ kind: 'win', count: 3 });
+    expect(alerta?.title).toBe('Racha en llamas');
   });
 });

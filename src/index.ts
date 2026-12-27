@@ -80,11 +80,11 @@ async function syncGuildMembersOnReady(client: Client): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, READY_MEMBER_SYNC_DELAY_MS));
   for (const guild of client.guilds.cache.values()) {
     try {
-      const members = await fetchGuildMembersOnce(guild);
+      const miembros = await fetchGuildMembersOnce(guild);
       logger.info('Caché de miembros sincronizada al conectar', {
         guildId: guild.id,
         memberCount: guild.memberCount,
-        cacheSize: members !== null ? members.size : guild.members.cache.size,
+        cacheSize: miembros !== null ? miembros.size : guild.members.cache.size,
       });
     } catch (error) {
       // `fetchGuildMembersOnce` no lanza, pero se conserva la guarda: cualquier
@@ -110,11 +110,11 @@ async function ensureWelcomeChannelsOnReady(
 ): Promise<void> {
   for (const guild of client.guilds.cache.values()) {
     try {
-      const channel = await ensureWelcomeChannel(guild, database);
-      if (channel) {
+      const canal = await ensureWelcomeChannel(guild, database);
+      if (canal) {
         logger.info('Canal de bienvenida disponible', {
           guildId: guild.id,
-          channelId: channel.id,
+          channelId: canal.id,
         });
       }
     } catch (error) {
@@ -141,11 +141,11 @@ async function ensureScoutingChannelsOnReady(
 ): Promise<void> {
   for (const guild of client.guilds.cache.values()) {
     try {
-      const channel = await ensureScoutingChannel(guild, database);
-      if (channel) {
+      const canal = await ensureScoutingChannel(guild, database);
+      if (canal) {
         logger.info('Canal de scouting disponible', {
           guildId: guild.id,
-          channelId: channel.id,
+          channelId: canal.id,
         });
       }
     } catch (error) {
@@ -409,34 +409,34 @@ async function main(): Promise<void> {
     }
   });
 
-  client.on(Events.GuildMemberAdd, async (member) => {
+  client.on(Events.GuildMemberAdd, async (miembro) => {
     // Solo miembros humanos: sin bienvenida pública ni DM para bots.
-    if (member.user.bot) return;
+    if (miembro.user.bot) return;
 
     // 1) Bienvenida pública en el canal `welcome` (bot_channels). Si la
     //    garantía del canal falla, se reintenta con el canal de fallback por
     //    env (WELCOME_CHANNEL_ID ?? DISCORD_CHANNEL_ID) para no perderla.
     try {
-      let channel: GuildBasedChannel | null = await ensureWelcomeChannel(
-        member.guild,
+      let canal: GuildBasedChannel | null = await ensureWelcomeChannel(
+        miembro.guild,
         context.database,
       );
-      if (!channel) {
-        channel = await member.guild.channels
+      if (!canal) {
+        canal = await miembro.guild.channels
           .fetch(config.welcomeChannelId)
           .catch(() => null);
       }
-      if (!channel || !channel.isSendable()) {
+      if (!canal || !canal.isSendable()) {
         logger.warn('No hay canal de bienvenida válido; no se envió la bienvenida pública', {
-          guildId: member.guild.id,
+          guildId: miembro.guild.id,
           channelId: config.welcomeChannelId,
         });
       } else {
-        await channel.send({
-          embeds: [buildWelcomeEmbed(member)],
-          allowedMentions: { users: [member.id] },
+        await canal.send({
+          embeds: [buildWelcomeEmbed(miembro)],
+          allowedMentions: { users: [miembro.id] },
         });
-        logger.info('Bienvenida enviada', { userId: member.id, guildId: member.guild.id });
+        logger.info('Bienvenida enviada', { userId: miembro.id, guildId: miembro.guild.id });
       }
     } catch (error) {
       logger.error('Falló el mensaje de bienvenida', { error });
@@ -446,63 +446,63 @@ async function main(): Promise<void> {
     //    `sendLinkReminderDM` captura silenciosamente los DMs cerrados
     //    (error 50007) y cualquier otro fallo sin lanzar.
     try {
-      const existing = await context.database.getLinkedUserByDiscordId(member.id);
+      const existing = await context.database.getLinkedUserByDiscordId(miembro.id);
       if (!existing) {
-        const sent = await sendLinkReminderDM(member);
+        const sent = await sendLinkReminderDM(miembro);
         logger.info(sent ? 'DM de vinculación enviado' : 'DM de vinculación no enviado (DMs cerrados)', {
-          userId: member.id,
+          userId: miembro.id,
         });
       }
     } catch (error) {
-      logger.warn('No se pudo enviar el DM de vinculación', { userId: member.id, error });
+      logger.warn('No se pudo enviar el DM de vinculación', { userId: miembro.id, error });
     }
   });
 
   // Vinculación por DM: cuando un usuario manda su Riot ID por privado, se vincula
   // reutilizando exactamente la misma lógica que /vincular (Account-V1 + Neon + rol).
-  client.on(Events.MessageCreate, async (message) => {
+  client.on(Events.MessageCreate, async (mensaje) => {
     // Solo DMs (no servidor) y no bots.
-    if (message.guild !== null || message.author.bot) return;
+    if (mensaje.guild !== null || mensaje.author.bot) return;
 
-    const text = message.content.trim();
+    const text = mensaje.content.trim();
     if (!DM_RIOT_ID_REGEX.test(text)) {
-      await message.reply(DM_FORMAT_HINT);
+      await mensaje.reply(DM_FORMAT_HINT);
       return;
     }
 
     try {
-      const result = await context.accounts.linkAccount(
-        message.author.id,
+      const resultado = await context.accounts.linkAccount(
+        mensaje.author.id,
         text,
-        message.author.id,
+        mensaje.author.id,
       );
 
       const roleId = config.verifiedRoleId;
       if (roleId) {
         try {
           const guild = await client.guilds.fetch(config.discordGuildId);
-          const member = await guild.members.fetch(message.author.id);
-          await ensureVerifiedRole(member, roleId, 'Cuenta de Riot vinculada vía DM');
+          const miembro = await guild.members.fetch(mensaje.author.id);
+          await ensureVerifiedRole(miembro, roleId, 'Cuenta de Riot vinculada vía DM');
         } catch (error) {
           logger.warn('No se pudo asignar el rol tras vincular por DM', {
-            userId: message.author.id,
+            userId: mensaje.author.id,
             error,
           });
         }
       }
 
       // Roles automáticos de rango/main tras vincular por DM (fire-and-forget).
-      syncUserRolesAsync(context, message.author.id, 'vinculación vía DM');
+      syncUserRolesAsync(context, mensaje.author.id, 'vinculación vía DM');
 
-      await message.reply(
-        `✅ ¡Vinculación exitosa! **${result.user.gameName}#${result.user.tagLine}** ya quedó conectada a tu usuario de Discord.`,
+      await mensaje.reply(
+        `✅ ¡Vinculación exitosa! **${resultado.user.gameName}#${resultado.user.tagLine}** ya quedó conectada a tu usuario de Discord.`,
       );
 
       // DM de confirmación con carta de perfil (se envía una sola vez;
       // best effort: si tiene los DMs cerrados (50007), queda marcado).
-      void sendLinkConfirmationDm(context, message.author.id, message.author.id);
+      void sendLinkConfirmationDm(context, mensaje.author.id, mensaje.author.id);
     } catch (error) {
-      await message.reply(`❌ No pude vincular tu cuenta. ${toUserMessage(error)}`);
+      await mensaje.reply(`❌ No pude vincular tu cuenta. ${toUserMessage(error)}`);
     }
   });
 

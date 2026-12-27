@@ -74,10 +74,10 @@ export async function execute(
 
   try {
     // 1) Jugador objetivo: el elegido por opción o uno aleatorio de los vinculados.
-    const target = interaction.options.getUser('usuario');
-    const linkedUsers = await context.database.listLinkedUsers();
+    const objetivo = interaction.options.getUser('usuario');
+    const usuariosVinculados = await context.database.listLinkedUsers();
 
-    if (!target && linkedUsers.length === 0) {
+    if (!objetivo && usuariosVinculados.length === 0) {
       await interaction.editReply({
         content:
           '⚠️ No hay cuentas de Riot vinculadas en la base de datos. Alguien debe usar `/vincular Nombre#TAG` primero.',
@@ -85,61 +85,61 @@ export async function execute(
       return;
     }
 
-    const user = target
-      ? await context.database.getLinkedUserByDiscordId(target.id)
-      : pickRandom(linkedUsers);
+    const usuario = objetivo
+      ? await context.database.getLinkedUserByDiscordId(objetivo.id)
+      : pickRandom(usuariosVinculados);
 
-    if (!user) {
+    if (!usuario) {
       await interaction.editReply({
-        content: `⚠️ <@${target?.id}> no tiene ninguna cuenta de Riot vinculada. Que use \`/vincular Nombre#TAG\` y vuelve a intentarlo.`,
+        content: `⚠️ <@${objetivo?.id}> no tiene ninguna cuenta de Riot vinculada. Que use \`/vincular Nombre#TAG\` y vuelve a intentarlo.`,
       });
       return;
     }
 
     // 2) Últimas 5 partidas reales (Match-V5): clasificatorias y, si no hay,
     //    cualquier cola reciente.
-    let matchIds = await context.riot.getRankedMatchIds(user.puuid, RECENT_MATCHES_TO_SCAN, {
+    let idsPartidas = await context.riot.getRankedMatchIds(usuario.puuid, RECENT_MATCHES_TO_SCAN, {
       fresh: true,
     });
-    if (matchIds.length === 0) {
-      matchIds = await context.riot.getRecentMatchIds(user.puuid, RECENT_MATCHES_TO_SCAN, {
+    if (idsPartidas.length === 0) {
+      idsPartidas = await context.riot.getRecentMatchIds(usuario.puuid, RECENT_MATCHES_TO_SCAN, {
         fresh: true,
       });
     }
-    if (matchIds.length === 0) {
+    if (idsPartidas.length === 0) {
       await interaction.editReply({
-        content: `⚠️ **${user.gameName}#${user.tagLine}** no tiene partidas recientes en la Riot API.`,
+        content: `⚠️ **${usuario.gameName}#${usuario.tagLine}** no tiene partidas recientes en la Riot API.`,
       });
       return;
     }
 
-    const scanned: Array<{ match: MatchDetails; performance: MatchPerformance }> = [];
-    for (const matchId of matchIds.slice(0, RECENT_MATCHES_TO_SCAN)) {
+    const partidasAnalizadas: Array<{ match: MatchDetails; performance: MatchPerformance }> = [];
+    for (const idPartida of idsPartidas.slice(0, RECENT_MATCHES_TO_SCAN)) {
       try {
-        const match = await context.riot.getMatch(matchId);
-        const performance = extractMatchPerformance(match, user.puuid);
-        if (performance) scanned.push({ match, performance });
+        const partida = await context.riot.getMatch(idPartida);
+        const rendimiento = extractMatchPerformance(partida, usuario.puuid);
+        if (rendimiento) partidasAnalizadas.push({ match: partida, performance: rendimiento });
       } catch (error) {
-        logger.warn('[roast] /comentario no pudo leer una partida', { matchId, error });
+        logger.warn('[roast] /comentario no pudo leer una partida', { matchId: idPartida, error });
       }
     }
-    if (scanned.length === 0) {
+    if (partidasAnalizadas.length === 0) {
       await interaction.editReply({
         content: '⚠️ No pude leer el detalle de sus partidas recientes en la Riot API.',
       });
       return;
     }
 
-    const latest = scanned[0]!;
-    const linkedPuuids = new Set(linkedUsers.map((linked) => linked.puuid));
-    const history: MatchReportRow[] = scanned.map(({ performance }) => ({
-      matchId: performance.matchId,
-      puuid: user.puuid,
-      discordId: user.discordId,
-      queueId: performance.queueId,
-      championId: performance.championId,
-      win: performance.win,
-      playedAt: performance.gameCreation,
+    const ultimaPartida = partidasAnalizadas[0]!;
+    const puuidsVinculados = new Set(usuariosVinculados.map((vinculado) => vinculado.puuid));
+    const historial: MatchReportRow[] = partidasAnalizadas.map(({ performance: rendimiento }) => ({
+      matchId: rendimiento.matchId,
+      puuid: usuario.puuid,
+      discordId: usuario.discordId,
+      queueId: rendimiento.queueId,
+      championId: rendimiento.championId,
+      win: rendimiento.win,
+      playedAt: rendimiento.gameCreation,
       status: 'sent',
       payloadJson: null,
       createdAt: new Date().toISOString(),
@@ -148,42 +148,42 @@ export async function execute(
       lastError: null,
     }));
 
-    const catalog = await context.ddragon.getChampionCatalog();
-    const champion = catalog.byKey.get(latest.performance.championId) ?? null;
-    const championName = champion?.name ?? `Campeón #${latest.performance.championId}`;
+    const catalogo = await context.ddragon.getChampionCatalog();
+    const campeon = catalogo.byKey.get(ultimaPartida.performance.championId) ?? null;
+    const nombreCampeon = campeon?.name ?? `Campeón #${ultimaPartida.performance.championId}`;
 
     // 3) Detección de la situación real (MISMOS triggers del sistema
     //    automático). SIN cooldown de 1 h ni dedup por match_id: modo manual.
     const trigger: RoastContext =
       detectRoastTrigger({
-        discordId: user.discordId,
-        puuid: user.puuid,
-        performance: latest.performance,
-        match: latest.match,
-        linkedPuuids,
-        history,
-        championName,
-      }) ?? buildGeneralRoastContext(user.discordId, latest.performance, championName);
+        discordId: usuario.discordId,
+        puuid: usuario.puuid,
+        performance: ultimaPartida.performance,
+        match: ultimaPartida.match,
+        linkedPuuids: puuidsVinculados,
+        history: historial,
+        championName: nombreCampeon,
+      }) ?? buildGeneralRoastContext(usuario.discordId, ultimaPartida.performance, nombreCampeon);
 
     // 4) Texto + imagePrompt con el mismo generador estructurado
     //    (GEMINI_TEXT_MODEL, UNA llamada `{ roast, imagePrompt }`, con fallback
     //    local para el texto si Gemini no está disponible o falla).
-    const geminiContent = await generateRoastContent(context.config, {
-      discordId: user.discordId,
-      championName,
+    const contenidoGemini = await generateRoastContent(context.config, {
+      discordId: usuario.discordId,
+      championName: nombreCampeon,
       triggerType: trigger.triggerType,
       facts: trigger.promptFacts,
     });
-    const text = geminiContent?.roast ?? buildFallbackRoastText(trigger, latest.performance);
+    const texto = contenidoGemini?.roast ?? buildFallbackRoastText(trigger, ultimaPartida.performance);
 
     // Identidad + estadísticas clave para la tarjeta del foro (título
     // `<emoji> <RiotId> · <KDA o Racha> <Campeón>` y fields en línea) con los
     // datos reales de la última partida analizada.
-    const forumStats: ForumCardStats = {
-      displayName: `${user.gameName}#${user.tagLine}`,
-      championName,
-      kda: `${latest.performance.kills}/${latest.performance.deaths}/${latest.performance.assists}`,
-      queueLp: queueLabel(latest.performance.queueId),
+    const estadisticasForo: ForumCardStats = {
+      displayName: `${usuario.gameName}#${usuario.tagLine}`,
+      championName: nombreCampeon,
+      kda: `${ultimaPartida.performance.kills}/${ultimaPartida.performance.deaths}/${ultimaPartida.performance.assists}`,
+      queueLp: queueLabel(ultimaPartida.performance.queueId),
       streak: triggerStreakText(trigger),
     };
 
@@ -192,14 +192,14 @@ export async function execute(
     //    la galería del foro (destino principal) con el título identificable
     //    del invocador; `sendRoastMessage` NO registra en `ai_roast_logs`
     //    (pruebas seguidas).
-    const sent = await sendRoastMessage(
+    const enviado = await sendRoastMessage(
       context,
       trigger,
-      text,
-      geminiContent?.imagePrompt ?? null,
-      { forumManual: true, stats: forumStats },
+      texto,
+      contenidoGemini?.imagePrompt ?? null,
+      { forumManual: true, stats: estadisticasForo },
     );
-    if (!sent) {
+    if (!enviado) {
       await interaction.editReply({
         content:
           '❌ No pude publicar el comentario ni en el canal de reportes ni en la galería del foro. Revisa los logs `[roast]`/`[forum]` en Render.',
@@ -211,27 +211,27 @@ export async function execute(
     //    galería es el destino principal; #reportes-lolsito solo aparece
     //    como destino único (sin foro) o fallback de emergencia.
     const guildId = interaction.guildId ?? context.config.discordGuildId;
-    const forumConfigured = context.config.forumGalleryChannelId !== null;
-    const primaryLine = sent.forum
-      ? `🖼️ Tarjeta publicada en la galería del foro (destino principal) · [ver post](${sent.forum.threadUrl})${
-          sent.forum.tagName ? ` · etiqueta \`${sent.forum.tagName}\`` : ''
+    const foroConfigurado = context.config.forumGalleryChannelId !== null;
+    const lineaPrincipal = enviado.forum
+      ? `🖼️ Tarjeta publicada en la galería del foro (destino principal) · [ver post](${enviado.forum.threadUrl})${
+          enviado.forum.tagName ? ` · etiqueta \`${enviado.forum.tagName}\`` : ''
         }`
-      : sent.message
+      : enviado.message
         ? `Comentario publicado en <#${REPORTES_LOLSITO_CHANNEL_ID}>${
-            forumConfigured ? ' (fallback de emergencia: foro no disponible)' : ''
-          } · [ver mensaje](https://discord.com/channels/${guildId}/${REPORTES_LOLSITO_CHANNEL_ID}/${sent.message.id})`
+            foroConfigurado ? ' (fallback de emergencia: foro no disponible)' : ''
+          } · [ver mensaje](https://discord.com/channels/${guildId}/${REPORTES_LOLSITO_CHANNEL_ID}/${enviado.message.id})`
         : '⚠️ No se pudo publicar en ningún destino (revisa los logs `[roast]`/`[forum]` en Render).';
-    const diagnostic = new EmbedBuilder()
+    const diagnostico = new EmbedBuilder()
       .setColor(COLORS.info)
       .setTitle('🧪 /comentario — diagnóstico')
-      .setDescription(primaryLine)
+      .setDescription(lineaPrincipal)
       .addFields(
         {
           name: '👤 Jugador elegido',
-          value: `**${user.gameName}#${user.tagLine}**${target ? ` (opción \`usuario\`)` : ' (aleatorio de los vinculados)'}`,
+          value: `**${usuario.gameName}#${usuario.tagLine}**${objetivo ? ` (opción \`usuario\`)` : ' (aleatorio de los vinculados)'}`,
           inline: false,
         },
-        { name: '🏆 Campeón', value: championName, inline: true },
+        { name: '🏆 Campeón', value: nombreCampeon, inline: true },
         {
           name: '📊 Situación detectada',
           value: TRIGGER_LABELS[trigger.triggerType],
@@ -239,12 +239,12 @@ export async function execute(
         },
         {
           name: '🖼️ Fuente de la imagen',
-          value: IMAGE_SOURCE_LABELS[sent.source],
+          value: IMAGE_SOURCE_LABELS[enviado.source],
           inline: false,
         },
         {
           name: '✍️ Texto generado por',
-          value: geminiContent?.roast
+          value: contenidoGemini?.roast
             ? `Gemini \`${context.config.geminiTextModel}\``
             : 'Fallback local (Gemini no disponible)',
           inline: false,
@@ -255,12 +255,12 @@ export async function execute(
       })
       .setTimestamp();
 
-    await interaction.editReply({ embeds: [diagnostic] });
+    await interaction.editReply({ embeds: [diagnostico] });
     logger.info('[roast] /comentario ejecutado', {
-      discordId: user.discordId,
+      discordId: usuario.discordId,
       triggerType: trigger.triggerType,
-      imageSource: sent.source,
-      usedGemini: geminiContent !== null && geminiContent.roast !== null,
+      imageSource: enviado.source,
+      usedGemini: contenidoGemini !== null && contenidoGemini.roast !== null,
     });
   } catch (error) {
     logger.error('[roast] falló /comentario', { error });

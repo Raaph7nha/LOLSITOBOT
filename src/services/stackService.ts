@@ -103,7 +103,7 @@ interface StackDraft {
     startMs: number | null;
   } | null;
   locked: boolean;
-  /** Capacity override for private rooms (`stack_rooms.max_slots`). */
+  /** Override de capacidad para salas privadas (`stack_rooms.max_slots`). */
   slotOverride: number | null;
 }
 
@@ -186,7 +186,7 @@ async function collectVoiceStackDrafts(
     }
   }
 
-  // Private stack rooms (CREAR) are shown with 🔒 even if they have only 1 member.
+  // Las salas privadas de stack (CREAR) se muestran con 🔒 aunque tengan 1 solo miembro.
   const stackRooms = new Map<string, StackRoom>();
   try {
     const rooms = await context.database.listStackRooms();
@@ -194,7 +194,7 @@ async function collectVoiceStackDrafts(
       if (room.status === 'open' && room.lookingForPlayers) stackRooms.set(room.channelId, room);
     }
   } catch (error) {
-    logger.warn('Could not read private stack rooms', { guildId: guild.id, error });
+    logger.warn('No se pudieron leer las salas privadas de stack', { guildId: guild.id, error });
   }
 
   const drafts: StackDraft[] = [];
@@ -207,8 +207,8 @@ async function collectVoiceStackDrafts(
 
     const humans = [...channel.members.values()].filter((member) => !member.user.bot);
 
-    // Private room (stack_rooms): shown even with only the leader, with 🔒 and
-    // the configured capacity.
+    // Sala privada (stack_rooms): se muestra aunque haya solo el líder, con 🔒
+    // y la capacidad configurada.
     const stackRoom = stackRooms.get(channel.id);
     if (stackRoom) {
       if (humans.length < 1) continue;

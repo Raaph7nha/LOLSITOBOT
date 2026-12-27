@@ -222,7 +222,7 @@ export async function generateEventBanner(
  * Variante estructurada de `generateEventBanner`: devuelve el motivo del fallo
  * (API key ausente, respuesta sin imagen, HTTP/status, timeout u otro error)
  * para que los orquestadores emitan logs de diagnóstico explícitos
- * (`[banner] gemini failed: <status/message>`) sin parsear mensajes.
+ * (`[banner] gemini falló: <status/message>`) sin parsear mensajes.
  */
 export type GeminiBannerOutcome =
   | { ok: true; banner: GeneratedBanner }

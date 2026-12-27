@@ -40,26 +40,26 @@ export class LeaderboardService {
 
   async getEntries(): Promise<LeaderboardEntry[]> {
     const users = await this.database.listLinkedUsers();
-    const results = await Promise.allSettled(
+    const resultados = await Promise.allSettled(
       users.map((user) => this.riot.getRankSet(user.puuid)),
     );
 
-    const entries = await Promise.all(
+    const entradas = await Promise.all(
       users.map(async (user, index) => {
-        const result = results[index];
-        if (result?.status === 'fulfilled') {
-          return { user, solo: result.value.solo, stale: false };
+        const resultado = resultados[index];
+        if (resultado?.status === 'fulfilled') {
+          return { user, solo: resultado.value.solo, stale: false };
         }
 
         const saved = await this.database.getRankState(user.puuid, RANKED_QUEUES[0].type);
         logger.warn('No se pudo actualizar el rango para el leaderboard; se usan datos guardados', {
           discordId: user.discordId,
-          error: result?.status === 'rejected' ? result.reason : 'resultado ausente',
+          error: resultado?.status === 'rejected' ? resultado.reason : 'resultado ausente',
         });
         return { user, solo: saved ?? unrankedSnapshot(user.puuid), stale: true };
       }),
     );
 
-    return entries.sort(compareLeaderboardEntries);
+    return entradas.sort(compareLeaderboardEntries);
   }
 }

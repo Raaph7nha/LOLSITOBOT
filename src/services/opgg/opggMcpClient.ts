@@ -57,7 +57,7 @@ function parseRpcMessages(text: string, contentType: string): JsonRpcMessage[] {
       try {
         const parsed: unknown = JSON.parse(data);
         if (Array.isArray(parsed)) {
-          for (const message of parsed) if (isRecord(message)) messages.push(message as JsonRpcMessage);
+          for (const mensaje of parsed) if (isRecord(mensaje)) messages.push(mensaje as JsonRpcMessage);
         } else if (isRecord(parsed)) {
           messages.push(parsed as JsonRpcMessage);
         }
@@ -126,7 +126,7 @@ export class OpggMcpClient {
         },
         null,
       );
-      const initMessage = init.messages.find((message) => message.id === 1) ?? init.messages[0];
+      const initMessage = init.messages.find((mensaje) => mensaje.id === 1) ?? init.messages[0];
       if (!initMessage || initMessage.error || !isRecord(initMessage.result)) {
         throw new Error(`initialize falló: ${initMessage?.error?.message ?? 'sin resultado'}`);
       }
@@ -155,33 +155,33 @@ export class OpggMcpClient {
         protocolVersion,
       );
 
-      const message =
+      const mensaje =
         response.messages.find((candidate) => candidate.id === 2) ??
         response.messages.find((candidate) => candidate.result !== undefined || candidate.error !== undefined);
-      if (!message) throw new Error('tools/call no devolvió ninguna respuesta JSON-RPC.');
-      if (message.error) {
-        throw new Error(`tools/call falló (${message.error.code ?? '?'}): ${message.error.message ?? 'error'}`);
+      if (!mensaje) throw new Error('tools/call no devolvió ninguna respuesta JSON-RPC.');
+      if (mensaje.error) {
+        throw new Error(`tools/call falló (${mensaje.error.code ?? '?'}): ${mensaje.error.message ?? 'error'}`);
       }
-      if (!isRecord(message.result)) throw new Error('tools/call devolvió un resultado inválido.');
+      if (!isRecord(mensaje.result)) throw new Error('tools/call devolvió un resultado inválido.');
 
-      const content = Array.isArray(message.result.content) ? message.result.content : [];
-      const texts = content
+      const content = Array.isArray(mensaje.result.content) ? mensaje.result.content : [];
+      const textos = content
         .filter(isRecord)
-        .map((entry) => (typeof entry.text === 'string' ? entry.text : null))
+        .map((entrada) => (typeof entrada.text === 'string' ? entrada.text : null))
         .filter((text): text is string => text !== null && text.length > 0);
 
-      if (message.result.isError === true) {
-        throw new OpggToolError(texts.join(' ').slice(0, 500) || 'OP.GG devolvió un error sin detalle.');
+      if (mensaje.result.isError === true) {
+        throw new OpggToolError(textos.join(' ').slice(0, 500) || 'OP.GG devolvió un error sin detalle.');
       }
 
-      const dataText = texts.find((text) => {
+      const dataText = textos.find((text) => {
         const first = text.trimStart();
         return first.startsWith('class ') || first.startsWith('{');
       });
       if (!dataText) throw new Error('OP.GG no devolvió datos parseables en el contenido.');
 
       const data = parseOpggToolOutput(dataText);
-      const urlText = texts.find((text) => /https?:\/\/op\.gg\//i.test(text));
+      const urlText = textos.find((text) => /https?:\/\/op\.gg\//i.test(text));
       return { data, sourceUrl: urlText ? cleanSourceUrl(urlText) : null };
     } catch (error) {
       if (error instanceof AppError || error instanceof OpggToolError) throw error;

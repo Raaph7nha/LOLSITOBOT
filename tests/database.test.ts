@@ -9,7 +9,7 @@ import type { RankSnapshot } from '../src/types/riot.js';
 const databaseUrl = process.env.TEST_DATABASE_URL;
 const describeDb = databaseUrl ? describe : describe.skip;
 
-const suffix = `${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`;
+const sufijo = `${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`;
 
 function soloRank(puuid: string): RankSnapshot {
   return {
@@ -25,50 +25,50 @@ function soloRank(puuid: string): RankSnapshot {
 
 describeDb('BotDatabase (integración PostgreSQL)', () => {
   let db: BotDatabase;
-  let cleanupPool: Pool;
+  let poolLimpieza: Pool;
 
   beforeAll(async () => {
     db = new BotDatabase(databaseUrl as string);
     await db.init();
-    cleanupPool = new Pool({
+    poolLimpieza = new Pool({
       connectionString: databaseUrl,
       ssl: { rejectUnauthorized: false },
     });
   });
 
   afterAll(async () => {
-    await cleanupPool.query(
+    await poolLimpieza.query(
       `DELETE FROM match_reports WHERE puuid LIKE $1 OR discord_id LIKE $1`,
-      [`%${suffix}%`],
+      [`%${sufijo}%`],
     );
-    await cleanupPool.query(
+    await poolLimpieza.query(
       `DELETE FROM linked_users WHERE discord_id LIKE $1 OR puuid LIKE $1`,
-      [`%${suffix}%`],
+      [`%${sufijo}%`],
     );
-    await cleanupPool.end();
+    await poolLimpieza.end();
     await db.close();
   });
 
   it('guarda y recupera vínculos con rangos', async () => {
-    const discordId = `dc-${suffix}`;
-    const puuid = `pu-${suffix}`;
+    const discordId = `dc-${sufijo}`;
+    const puuid = `pu-${sufijo}`;
     await db.replaceLinkedAccount(
       { discordId, puuid, gameName: 'Amigo', tagLine: 'LA1' },
       [soloRank(puuid)],
-      [`mt-${suffix}`],
+      [`mt-${sufijo}`],
       true,
     );
 
     const user = await db.getLinkedUserByDiscordId(discordId);
     expect(user?.gameName).toBe('Amigo');
-    expect(user?.historyInitialized).toBe(true);
+    expect(user?.historialInitialized).toBe(true);
     expect((await db.getRankState(puuid, 'RANKED_SOLO_5x5'))?.tier).toBe('GOLD');
-    expect((await db.getMatchReport(`mt-${suffix}`, puuid))?.status).toBe('baseline');
+    expect((await db.getMatchReport(`mt-${sufijo}`, puuid))?.status).toBe('baseline');
   });
 
   it('ciclo de reporte: pending → sent con reintentos', async () => {
-    const discordId = `dc2-${suffix}`;
-    const puuid = `pu2-${suffix}`;
+    const discordId = `dc2-${sufijo}`;
+    const puuid = `pu2-${sufijo}`;
     await db.replaceLinkedAccount(
       { discordId, puuid, gameName: 'B', tagLine: 'LA1' },
       [],
@@ -76,7 +76,7 @@ describeDb('BotDatabase (integración PostgreSQL)', () => {
       false,
     );
 
-    const matchId = `mt2-${suffix}`;
+    const matchId = `mt2-${sufijo}`;
     expect(
       await db.insertMatchReport({
         matchId,
@@ -101,8 +101,8 @@ describeDb('BotDatabase (integración PostgreSQL)', () => {
   });
 
   it('historial de rachas solo con resultados conocidos', async () => {
-    const discordId = `dc3-${suffix}`;
-    const puuid = `pu3-${suffix}`;
+    const discordId = `dc3-${sufijo}`;
+    const puuid = `pu3-${sufijo}`;
     await db.replaceLinkedAccount(
       { discordId, puuid, gameName: 'C', tagLine: 'LA1' },
       [],
@@ -111,12 +111,12 @@ describeDb('BotDatabase (integración PostgreSQL)', () => {
     );
 
     await db.insertMatchReport({
-      matchId: `mtA-${suffix}`,
+      matchId: `mtA-${sufijo}`,
       puuid,
       discordId,
       status: 'pending',
     });
-    await db.updateMatchReportStats(`mtA-${suffix}`, puuid, {
+    await db.updateMatchReportStats(`mtA-${sufijo}`, puuid, {
       queueId: 420,
       championId: 103,
       win: true,
@@ -124,19 +124,19 @@ describeDb('BotDatabase (integración PostgreSQL)', () => {
       payloadJson: null,
     });
     await db.insertMatchReport({
-      matchId: `mtB-${suffix}`,
+      matchId: `mtB-${sufijo}`,
       puuid,
       discordId,
       status: 'pending',
     });
 
-    const history = await db.listMatchHistory(puuid);
-    expect(history).toHaveLength(1);
-    expect(history[0]?.matchId).toBe(`mtA-${suffix}`);
+    const historial = await db.listMatchHistory(puuid);
+    expect(historial).toHaveLength(1);
+    expect(historial[0]?.matchId).toBe(`mtA-${sufijo}`);
   });
 
   it('caché persistente con expiración', async () => {
-    const key = `cache-${suffix}`;
+    const key = `cache-${sufijo}`;
     await db.setCacheEntry(key, '{"v":1}', Date.now() + 60_000);
     expect((await db.getCacheEntry(key))?.valueJson).toBe('{"v":1}');
 

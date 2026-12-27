@@ -78,33 +78,33 @@ export class MatchWorker {
     if (this.running || this.stopped) return;
     this.running = true;
     try {
-      const users = await this.options.context.database.listLinkedUsers();
-      const linkedByPuuid = new Map(users.map((u) => [u.puuid, u]));
+      const usuarios = await this.options.context.database.listLinkedUsers();
+      const linkedByPuuid = new Map(usuarios.map((u) => [u.puuid, u]));
 
       // Fase 1: recopila matchIds candidatos (aún no reportados) y completa líneas base.
       const candidateMatchIds = new Set<string>();
-      for (const user of users) {
+      for (const usuario of usuarios) {
         try {
           const matchIds = await this.options.context.riot.getRankedMatchIds(
-            user.puuid,
+            usuario.puuid,
             this.options.historyCount,
             { fresh: true },
           );
           for (const matchId of matchIds) {
             const existing = await this.options.context.database.getMatchReport(
               matchId,
-              user.puuid,
+              usuario.puuid,
             );
             if (existing?.status === 'sent' || existing?.status === 'ignored') continue;
             if (existing?.status === 'baseline') {
-              if (!existing.payloadJson) await this.backfillBaseline(user, matchId);
+              if (!existing.payloadJson) await this.backfillBaseline(usuario, matchId);
               continue;
             }
             candidateMatchIds.add(matchId);
           }
         } catch (error) {
           logger.error('Falló la revisión del historial de un usuario', {
-            discordId: user.discordId,
+            discordId: usuario.discordId,
             error,
           });
         }
@@ -120,12 +120,12 @@ export class MatchWorker {
       }
 
       // Fase 3: cambios de rango (canal de rangos + mención).
-      for (const user of users) {
+      for (const usuario of usuarios) {
         try {
-          await this.checkRankChanges(user);
+          await this.checkRankChanges(usuario);
         } catch (error) {
           logger.error('Falló la revisión de rango de un usuario', {
-            discordId: user.discordId,
+            discordId: usuario.discordId,
             error,
           });
         }
@@ -138,12 +138,12 @@ export class MatchWorker {
   }
 
   /** Completa los datos de una partida de línea base sin generar notificación. */
-  private async backfillBaseline(user: LinkedUser, matchId: string): Promise<void> {
+  private async backfillBaseline(usuario: LinkedUser, matchId: string): Promise<void> {
     const { context } = this.options;
     const match = await context.riot.getMatch(matchId);
-    const performance = extractMatchPerformance(match, user.puuid);
+    const performance = extractMatchPerformance(match, usuario.puuid);
     if (!performance) return;
-    await context.database.updateMatchReportStats(matchId, user.puuid, {
+    await context.database.updateMatchReportStats(matchId, usuario.puuid, {
       queueId: performance.queueId,
       championId: performance.championId,
       win: performance.win,
@@ -274,9 +274,9 @@ export class MatchWorker {
     }
   }
 
-  private async sendStreakAlert(user: LinkedUser, payload: MatchReportPayload): Promise<void> {
+  private async sendStreakAlert(usuario: LinkedUser, payload: MatchReportPayload): Promise<void> {
     const { context } = this.options;
-    const history = await context.database.listMatchHistory(user.puuid, 20);
+    const history = await context.database.listMatchHistory(usuario.puuid, 20);
     const streak = computeStreak(history);
     if (!streak || streak.count < 3) return;
 
@@ -285,9 +285,9 @@ export class MatchWorker {
     const channel = await this.getRankChannel();
     if (!channel) return;
     await channel.send({
-      content: `<@${user.discordId}>`,
+      content: `<@${usuario.discordId}>`,
       embeds: [streakEmbed],
-      allowedMentions: { users: [user.discordId] },
+      allowedMentions: { users: [usuario.discordId] },
     });
   }
 

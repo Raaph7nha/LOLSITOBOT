@@ -44,8 +44,8 @@ export const data = new SlashCommandBuilder()
       .setName('modo')
       .setDescription('Modalidad a la que jugarán')
       .setRequired(true);
-    for (const mode of PARTY_LOBBY_MODES) {
-      option.addChoices({ name: mode.label, value: mode.label });
+    for (const modo of PARTY_LOBBY_MODES) {
+      option.addChoices({ name: modo.label, value: modo.label });
     }
     return option;
   })
@@ -54,8 +54,8 @@ export const data = new SlashCommandBuilder()
       .setName('rol')
       .setDescription('Rol que ocuparás en la sala')
       .setRequired(true);
-    for (const role of ROLE_CHOICES) {
-      option.addChoices({ name: role.name, value: role.value });
+    for (const rol of ROLE_CHOICES) {
+      option.addChoices({ name: rol.name, value: rol.value });
     }
     return option;
   })
@@ -73,34 +73,34 @@ export async function execute(
 ): Promise<void> {
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-  const mode = interaction.options.getString('modo', true) as PartyLobbyMode;
-  const role = interaction.options.getString('rol', true) as PartySlotKey;
-  const rawNote = interaction.options.getString('nota');
+  const modo = interaction.options.getString('modo', true) as PartyLobbyMode;
+  const rol = interaction.options.getString('rol', true) as PartySlotKey;
+  const notaCruda = interaction.options.getString('nota');
   // Defensa adicional además del `max_length` de la opción: recorte local.
-  const note = rawNote?.trim() ? truncate(rawNote.trim(), NOTE_MAX_LENGTH) : null;
+  const nota = notaCruda?.trim() ? truncate(notaCruda.trim(), NOTE_MAX_LENGTH) : null;
 
-  const result = await createPartyLobby(context, interaction, { mode, role, note });
-  if (!result.ok) {
-    await interaction.editReply({ content: result.message });
+  const resultado = await createPartyLobby(context, interaction, { mode: modo, role: rol, note: nota });
+  if (!resultado.ok) {
+    await interaction.editReply({ content: resultado.message });
     return;
   }
 
-  const lines = [
-    `✅ Sala creada en <#${CHAT_LIGOLEYEN_CHANNEL_ID}>: [abrir mensaje](${result.messageLink})`,
-    `🎮 Modo **${result.mode}** · tu rol: **${result.roleLabel}**`,
+  const lineas = [
+    `✅ Sala creada en <#${CHAT_LIGOLEYEN_CHANNEL_ID}>: [abrir mensaje](${resultado.messageLink})`,
+    `🎮 Modo **${resultado.mode}** · tu rol: **${resultado.roleLabel}**`,
   ];
 
   // Aviso de vinculación si el creador no tiene cuenta de Riot ligada.
-  const linked = await context.database
+  const vinculado = await context.database
     .getLinkedUserByDiscordId(interaction.user.id)
     .catch(() => null);
-  if (!linked) {
-    lines.push(
+  if (!vinculado) {
+    lineas.push(
       '💡 No tienes cuenta de Riot vinculada: usa `/vincular Nombre#TAG` para mostrar tu Riot ID y elo en la sala.',
     );
   }
 
-  await interaction.editReply({ content: lines.join('\n') });
+  await interaction.editReply({ content: lineas.join('\n') });
 }
 
 export const command: SlashCommand = { data, execute };

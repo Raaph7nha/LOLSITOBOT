@@ -33,18 +33,18 @@ function emptyRank(puuid: string, queueType: RankedQueueType): RankSnapshot {
 function snapshotFromEntry(
   puuid: string,
   queueType: RankedQueueType,
-  entries: LeagueEntry[],
+  entradas: LeagueEntry[],
 ): RankSnapshot {
-  const entry = entries.find((candidate) => candidate.queueType === queueType);
-  if (!entry) return emptyRank(puuid, queueType);
+  const entrada = entradas.find((candidate) => candidate.queueType === queueType);
+  if (!entrada) return emptyRank(puuid, queueType);
   return {
     puuid,
     queueType,
-    tier: entry.tier,
-    division: entry.rank,
-    leaguePoints: entry.leaguePoints,
-    wins: entry.wins,
-    losses: entry.losses,
+    tier: entrada.tier,
+    division: entrada.rank,
+    leaguePoints: entrada.leaguePoints,
+    wins: entrada.wins,
+    losses: entrada.losses,
   };
 }
 
@@ -105,12 +105,12 @@ export class RiotService {
   }
 
   async getRankSet(puuid: string, options: FreshOptions = {}): Promise<RankSet> {
-    const entries = await this.getLeagueEntries(puuid, options);
+    const entradas = await this.getLeagueEntries(puuid, options);
     const soloQueue = RANKED_QUEUES[0];
     const flexQueue = RANKED_QUEUES[1];
     return {
-      solo: snapshotFromEntry(puuid, soloQueue.type, entries),
-      flex: snapshotFromEntry(puuid, flexQueue.type, entries),
+      solo: snapshotFromEntry(puuid, soloQueue.type, entradas),
+      flex: snapshotFromEntry(puuid, flexQueue.type, entradas),
     };
   }
 

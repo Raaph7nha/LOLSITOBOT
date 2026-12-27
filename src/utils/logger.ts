@@ -7,10 +7,10 @@ const LEVEL_PRIORITY: Record<LogLevel, number> = {
   error: 40,
 };
 
-let minimumLevel: LogLevel = 'info';
+let nivelMinimo: LogLevel = 'info';
 
 export function setLogLevel(level: LogLevel): void {
-  minimumLevel = level;
+  nivelMinimo = level;
 }
 
 function serializeMeta(meta: Record<string, unknown>): string {
@@ -32,18 +32,18 @@ function serializeMeta(meta: Record<string, unknown>): string {
   });
 }
 
-function write(level: LogLevel, message: string, meta?: Record<string, unknown>): void {
-  if (LEVEL_PRIORITY[level] < LEVEL_PRIORITY[minimumLevel]) return;
+function escribir(nivel: LogLevel, mensaje: string, meta?: Record<string, unknown>): void {
+  if (LEVEL_PRIORITY[nivel] < LEVEL_PRIORITY[nivelMinimo]) return;
   const suffix = meta && Object.keys(meta).length > 0 ? ` ${serializeMeta(meta)}` : '';
-  const line = `${new Date().toISOString()} ${level.toUpperCase().padEnd(5)} ${message}${suffix}`;
-  if (level === 'error') console.error(line);
-  else if (level === 'warn') console.warn(line);
+  const line = `${new Date().toISOString()} ${nivel.toUpperCase().padEnd(5)} ${mensaje}${suffix}`;
+  if (nivel === 'error') console.error(line);
+  else if (nivel === 'warn') console.warn(line);
   else console.log(line);
 }
 
 export const logger = {
-  debug: (message: string, meta?: Record<string, unknown>) => write('debug', message, meta),
-  info: (message: string, meta?: Record<string, unknown>) => write('info', message, meta),
-  warn: (message: string, meta?: Record<string, unknown>) => write('warn', message, meta),
-  error: (message: string, meta?: Record<string, unknown>) => write('error', message, meta),
+  debug: (mensaje: string, meta?: Record<string, unknown>) => escribir('debug', mensaje, meta),
+  info: (mensaje: string, meta?: Record<string, unknown>) => escribir('info', mensaje, meta),
+  warn: (mensaje: string, meta?: Record<string, unknown>) => escribir('warn', mensaje, meta),
+  error: (mensaje: string, meta?: Record<string, unknown>) => escribir('error', mensaje, meta),
 };

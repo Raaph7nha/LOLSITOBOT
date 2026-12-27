@@ -24,14 +24,14 @@ export async function execute(
 ): Promise<void> {
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-  const targetUser = interaction.options.getUser('usuario');
-  const permissions = interaction.memberPermissions;
-  const isAdmin = permissions?.has(PermissionFlagsBits.Administrator) ?? false;
-  const canManageGuild = permissions?.has(PermissionFlagsBits.ManageGuild) ?? false;
-  const canManageOthers = isAdmin || canManageGuild;
+  const usuarioObjetivo = interaction.options.getUser('usuario');
+  const permisos = interaction.memberPermissions;
+  const esAdmin = permisos?.has(PermissionFlagsBits.Administrator) ?? false;
+  const puedeGestionarServidor = permisos?.has(PermissionFlagsBits.ManageGuild) ?? false;
+  const puedeGestionarOtros = esAdmin || puedeGestionarServidor;
 
   // A otro miembro solo se le puede quitar el vínculo a quien tiene permisos de gestión.
-  if (targetUser && targetUser.id !== interaction.user.id && !canManageOthers) {
+  if (usuarioObjetivo && usuarioObjetivo.id !== interaction.user.id && !puedeGestionarOtros) {
     await interaction.editReply({
       content:
         'Solo puedes desvincular tu propia cuenta. Para desvincular a otro miembro se requiere el permiso *Administración* o *Gestionar servidor*.',
@@ -39,13 +39,13 @@ export async function execute(
     return;
   }
 
-  const targetDiscordId = targetUser?.id ?? interaction.user.id;
-  const removed = await context.accounts.unlinkAccount(targetDiscordId);
+  const idDiscordObjetivo = usuarioObjetivo?.id ?? interaction.user.id;
+  const desvinculado = await context.accounts.unlinkAccount(idDiscordObjetivo);
 
-  if (!removed) {
+  if (!desvinculado) {
     await interaction.editReply({
-      content: targetUser
-        ? `<@${targetUser.id}> no tiene ninguna cuenta de Riot vinculada.`
+      content: usuarioObjetivo
+        ? `<@${usuarioObjetivo.id}> no tiene ninguna cuenta de Riot vinculada.`
         : 'No tienes ninguna cuenta de Riot vinculada. Usa `/vincular Nombre#TAG` para vincular una.',
     });
     return;
@@ -55,25 +55,25 @@ export async function execute(
   const roleId = context.config.verifiedRoleId;
   if (roleId && interaction.guild) {
     try {
-      const member = await interaction.guild.members.fetch(targetDiscordId);
-      if (member.roles.cache.has(roleId)) {
-        await member.roles.remove(roleId, 'Cuenta de Riot desvinculada vía /desvincular');
+      const miembro = await interaction.guild.members.fetch(idDiscordObjetivo);
+      if (miembro.roles.cache.has(roleId)) {
+        await miembro.roles.remove(roleId, 'Cuenta de Riot desvinculada vía /desvincular');
       }
     } catch (error) {
       // El miembro puede no estar en el guild o faltar jerarquía; no es fatal.
       logger.warn('No se pudo remover el rol de verificado al desvincular', {
-        targetDiscordId,
+        targetDiscordId: idDiscordObjetivo,
         roleId,
         error,
       });
     }
   }
 
-  const riotId = `${escapeMarkdown(removed.gameName)}#${escapeMarkdown(removed.tagLine)}`;
-  const isOther = targetUser !== null && targetUser.id !== interaction.user.id;
+  const riotId = `${escapeMarkdown(desvinculado.gameName)}#${escapeMarkdown(desvinculado.tagLine)}`;
+  const esOtro = usuarioObjetivo !== null && usuarioObjetivo.id !== interaction.user.id;
   await interaction.editReply({
-    content: isOther
-      ? `✅ Se desvinculó la cuenta **${riotId}** de <@${targetDiscordId}>.`
+    content: esOtro
+      ? `✅ Se desvinculó la cuenta **${riotId}** de <@${idDiscordObjetivo}>.`
       : `✅ Se desvinculó tu cuenta **${riotId}**. Puedes vincular otra con \`/vincular\` cuando quieras.`,
   });
 }

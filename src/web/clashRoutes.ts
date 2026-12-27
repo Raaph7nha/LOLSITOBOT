@@ -23,17 +23,17 @@ import type { WebContext } from './context.js';
 const ROSTER_SIZE = CLASH_ROLES.length;
 
 /** Estandartes vacíos con las 5 claves presentes. */
-function emptySlots(): ClashRosterSlots {
+function slotsVacios(): ClashRosterSlots {
   return { TOP: null, JUNGLE: null, MIDDLE: null, BOTTOM: null, UTILITY: null };
 }
 
 /** Nº de estandartes ocupados. */
-function filledSlotCount(slots: ClashRosterSlots): number {
+function contarSlotsOcupados(slots: ClashRosterSlots): number {
   return CLASH_ROLES.reduce((count, role) => (slots[role] ? count + 1 : count), 0);
 }
 
 /** Serialización JSON del roster (slots tal cual: rol → estandarte|null). */
-function serializeRoster(roster: ClashRoster) {
+function serializarRoster(roster: ClashRoster) {
   return {
     id: roster.id,
     title: roster.title,
@@ -61,7 +61,7 @@ export async function handleClashCurrent(
     throw new HttpError(500, 'roster_unavailable', 'El roster de Clash aún no está sembrado.');
   }
 
-  const [users, soloRanks] = await Promise.all([
+  const [usuarios, soloRanks] = await Promise.all([
     database.listLinkedUsers(),
     database.listRankStates('RANKED_SOLO_5x5').catch(() => []),
   ]);
@@ -74,15 +74,15 @@ export async function handleClashCurrent(
   }
 
   sendJson(res, 200, {
-    roster: serializeRoster(roster),
-    members: users.map((user) => {
-      const rank = rankByPuuid.get(user.puuid);
+    roster: serializarRoster(roster),
+    members: usuarios.map((usuario) => {
+      const rank = rankByPuuid.get(usuario.puuid);
       return {
-        discordId: user.discordId,
-        riotId: `${user.gameName}#${user.tagLine}`,
+        discordId: usuario.discordId,
+        riotId: `${usuario.gameName}#${usuario.tagLine}`,
         rankText: rank ? formatRank(rank) : 'Sin elo',
         tier: rank?.tier ?? null,
-        inSlot: roleByUser.get(user.discordId) ?? null,
+        inSlot: roleByUser.get(usuario.discordId) ?? null,
       };
     }),
   });
@@ -93,7 +93,7 @@ export async function handleClashCurrent(
  * no está disponible o no lo encuentra, conserva el texto tal cual (el
  * estandarte nunca se queda sin campeón por un fallo de red).
  */
-async function resolveChampionName(ctx: WebContext, raw: string): Promise<string> {
+async function resolverNombreCampeon(ctx: WebContext, raw: string): Promise<string> {
   try {
     const found = await ctx.services.ddragon.findChampion(raw);
     if (found) return found.name;
@@ -174,7 +174,7 @@ export async function handleClashConfirm(
   // Campeón: canónico vía Data Dragon si es posible; si no, se conserva el
   // texto recibido (o el que ya tuviera el estandarte).
   const championName = rawChampion
-    ? await resolveChampionName(ctx, rawChampion)
+    ? await resolverNombreCampeon(ctx, rawChampion)
     : target?.championName ?? null;
 
   // Rango congelado al confirmar: el guardado por el worker (SoloQ); si no
@@ -193,7 +193,7 @@ export async function handleClashConfirm(
   await database.updateClashRosterSlots(roster.id, slots);
 
   // ── Disparo automático al 5/5 ─────────────────────────────────────────────
-  const completed = filledSlotCount(slots) >= ROSTER_SIZE;
+  const completed = contarSlotsOcupados(slots) >= ROSTER_SIZE;
   if (completed) {
     // Transición atómica: solo quien llenó el último cupo dispara el póster.
     const claimed = await database.claimClashRosterConfirmed(roster.id);
@@ -214,7 +214,7 @@ export async function handleClashConfirm(
     ok: true,
     completed,
     movedFrom: currentRole && currentRole !== targetRole ? currentRole : null,
-    roster: serializeRoster(fresh),
+    roster: serializarRoster(fresh),
   });
 }
 
@@ -241,7 +241,7 @@ export async function handleClashReset(
     (await database.getClashRoster().catch(() => null)) ??
     ({
       ...roster,
-      slots: emptySlots(),
+      slots: slotsVacios(),
       status: 'open' as const,
       posterUrl: null,
       discordMessageId: null,
@@ -249,5 +249,5 @@ export async function handleClashReset(
 
   logger.info('Roster de Clash reiniciado desde el portal web', { rosterId: roster.id });
 
-  sendJson(res, 200, { ok: true, roster: serializeRoster(fresh) });
+  sendJson(res, 200, { ok: true, roster: serializarRoster(fresh) });
 }

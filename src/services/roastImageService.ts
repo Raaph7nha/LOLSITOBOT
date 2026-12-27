@@ -302,7 +302,7 @@ export async function getRoastImage(request: RoastImageRequest): Promise<RoastIm
       buildRoastImagePrompt(request.championName, request.win, request.contextHint);
     // Diagnóstico visible en Render: cómo se describe a cada campeón.
     console.info(`[roast] imagePrompt: ${imagePrompt.slice(0, 500)}`);
-    console.info(`[banner] generating with Cloudflare Workers AI (${cfConfig.model})`);
+    console.info(`[banner] generando con Cloudflare Workers AI (${cfConfig.model})`);
     const buffer = await generateWithCloudflare(
       cfConfig,
       imagePrompt,
@@ -314,7 +314,7 @@ export async function getRoastImage(request: RoastImageRequest): Promise<RoastIm
         ROAST_IMAGE_FOLDER,
       );
       if (uploaded.ok) {
-        console.info(`[banner] uploaded to Cloudinary: ${uploaded.result.secureUrl}`);
+        console.info(`[banner] subido a Cloudinary: ${uploaded.result.secureUrl}`);
         if (request.cache) {
           try {
             await request.cache.saveEventBanner({
@@ -328,17 +328,17 @@ export async function getRoastImage(request: RoastImageRequest): Promise<RoastIm
         }
         return { imageUrl: uploaded.result.secureUrl, source: 'cloudflare' };
       }
-      console.warn(`[banner] cloudinary upload failed: ${uploaded.message}`);
+      console.warn(`[banner] subida a cloudinary falló: ${uploaded.message}`);
     }
   } else {
     console.info(
-      '[banner] cloudflare not configured (set CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN); using Data Dragon',
+      '[banner] cloudflare no configurado (define CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN); se usa Data Dragon',
     );
   }
 
   // 3) Fallback garantizado: splash art oficial de Riot Data Dragon.
   const splashKey = await resolveSplashKey(request);
   const imageUrl = dataDragonSplashUrl(splashKey);
-  console.info(`[banner] fallback to Data Dragon: ${imageUrl}`);
+  console.info(`[banner] fallback a Data Dragon: ${imageUrl}`);
   return { imageUrl, source: 'datadragon' };
 }

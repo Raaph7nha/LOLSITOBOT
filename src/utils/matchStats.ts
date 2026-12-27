@@ -17,33 +17,33 @@ export function extractMatchPerformance(
   match: MatchDetails,
   puuid: string,
 ): MatchPerformance | null {
-  const participant = match.info.participants.find((candidate) => candidate.puuid === puuid);
-  if (!participant) return null;
+  const participante = match.info.participants.find((candidato) => candidato.puuid === puuid);
+  if (!participante) return null;
 
   const teamParticipants = match.info.participants.filter(
-    (candidate) => candidate.teamId === participant.teamId,
+    (candidato) => candidato.teamId === participante.teamId,
   );
   const teamKills = teamParticipants.reduce((total, player) => total + player.kills, 0);
   const teamDamage = teamParticipants.reduce(
     (total, player) => total + player.totalDamageDealtToChampions,
     0,
   );
-  const rawRole = (participant.teamPosition || participant.individualPosition || '').toUpperCase();
+  const rawRole = (participante.teamPosition || participante.individualPosition || '').toUpperCase();
   const role = rawRole.length > 0 && rawRole !== 'INVALID' ? rawRole : null;
 
   return {
     matchId: match.metadata.matchId,
     queueId: match.info.queueId,
-    championId: participant.championId,
-    win: participant.win === true,
-    kills: participant.kills,
-    deaths: participant.deaths,
-    assists: participant.assists,
+    championId: participante.championId,
+    win: participante.win === true,
+    kills: participante.kills,
+    deaths: participante.deaths,
+    assists: participante.assists,
     teamKills,
-    damageToChampions: participant.totalDamageDealtToChampions,
+    damageToChampions: participante.totalDamageDealtToChampions,
     teamDamage,
-    visionScore: participant.visionScore,
-    cs: (participant.totalMinionsKilled ?? 0) + (participant.neutralMinionsKilled ?? 0),
+    visionScore: participante.visionScore,
+    cs: (participante.totalMinionsKilled ?? 0) + (participante.neutralMinionsKilled ?? 0),
     role,
     gameDurationSeconds: normalizeGameDuration(match.info.gameDuration),
     gameCreation: match.info.gameCreation,

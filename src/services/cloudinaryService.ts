@@ -237,7 +237,7 @@ export async function deleteCloudinaryAsset(publicId: string): Promise<void> {
  *    publicar sin imagen).
  * 3. Sube a Cloudinary y guarda SOLO la URL y el public_id en la caché (nunca
  *    base64/BYTEA): `status: 'resolved'` con la URL, o `status: 'failed'` con
- *    el mensaje del error (para los logs `[banner] cloudinary upload failed`).
+ *    el mensaje del error (para los logs `[banner] subida a cloudinary falló`).
  */
 export async function resolveEventBannerUrl(
   buffer: Buffer,

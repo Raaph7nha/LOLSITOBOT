@@ -29,29 +29,29 @@ const membersFetchPromise = new Map<string, Promise<MemberCollection | null>>();
  *   caché local sin romper el arranque ni el comando.
  */
 export function fetchGuildMembersOnce(guild: Guild): Promise<MemberCollection | null> {
-  const inFlight = membersFetchPromise.get(guild.id);
-  if (inFlight) return inFlight;
+  const promesaEnVuelo = membersFetchPromise.get(guild.id);
+  if (promesaEnVuelo) return promesaEnVuelo;
 
-  const promise = fetchGuildMembers(guild).finally(() => {
+  const promesa = fetchGuildMembers(guild).finally(() => {
     membersFetchPromise.delete(guild.id);
   });
-  membersFetchPromise.set(guild.id, promise);
-  return promise;
+  membersFetchPromise.set(guild.id, promesa);
+  return promesa;
 }
 
 async function fetchGuildMembers(guild: Guild): Promise<MemberCollection | null> {
   try {
-    const members = await Promise.race([
+    const miembros = await Promise.race([
       guild.members.fetch(),
       timeoutPromise(MEMBER_FETCH_TIMEOUT_MS),
     ]);
     logger.info('Lista completa de miembros obtenida', {
       guildId: guild.id,
       memberCount: guild.memberCount,
-      fetched: members.size,
+      fetched: miembros.size,
       cacheSize: guild.members.cache.size,
     });
-    return members;
+    return miembros;
   } catch (error) {
     logger.warn(
       'No se pudo completar el fetch masivo de miembros (¿rate limit opcode 8 o timeout?); se seguirá con la caché local',

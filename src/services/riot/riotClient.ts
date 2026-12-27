@@ -75,8 +75,8 @@ export class RiotClient {
     return this.enqueue(() => this.executeWithRetry<T>(`${this.regionBase}${path}`, path));
   }
 
-  private enqueue<T>(task: () => Promise<T>): Promise<T> {
-    const run = this.queueTail.then(task);
+  private enqueue<T>(tarea: () => Promise<T>): Promise<T> {
+    const run = this.queueTail.then(tarea);
     this.queueTail = run.then(
       () => undefined,
       () => undefined,
@@ -180,8 +180,8 @@ export class RiotClient {
 
     try {
       const body = JSON.parse(text) as { status?: { message?: string } };
-      const message = body.status?.message;
-      if (typeof message === 'string' && message.length > 0) return truncate(message, 300);
+      const mensaje = body.status?.message;
+      if (typeof mensaje === 'string' && mensaje.length > 0) return truncate(mensaje, 300);
     } catch {
       // La respuesta de error no era JSON; se usa el texto plano.
     }

@@ -23,28 +23,28 @@ function stubCloudinaryEnv(): void {
   vi.stubEnv('CLOUDINARY_API_SECRET', TEST_API_SECRET);
 }
 
-function jsonResponse(body: unknown, status = 200): Response {
+function respuestaJson(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: { 'Content-Type': 'application/json' },
   });
 }
 
-function makeFakeStore(
-  initial: Record<string, { secureUrl: string; publicId: string }> = {},
+function crearAlmacenFalso(
+  inicial: Record<string, { secureUrl: string; publicId: string }> = {},
 ) {
-  const saved: Array<{ bannerHash: string; secureUrl: string; publicId: string }> = [];
+  const guardados: Array<{ bannerHash: string; secureUrl: string; publicId: string }> = [];
   return {
-    saved,
+    guardados,
     async getEventBannerByHash(bannerHash: string) {
-      return initial[bannerHash] ?? null;
+      return inicial[bannerHash] ?? null;
     },
-    async saveEventBanner(entry: {
+    async saveEventBanner(entrada: {
       bannerHash: string;
       secureUrl: string;
       publicId: string;
     }) {
-      saved.push(entry);
+      guardados.push(entrada);
     },
   };
 }
@@ -101,23 +101,23 @@ describe('isCloudinaryConfigured', () => {
 
 describe('uploadEventBanner', () => {
   it('sin credenciales no llama a la red y devuelve ok:false', async () => {
-    const outcome = await uploadEventBanner(buffer, 'evento');
-    expect(outcome.ok).toBe(false);
-    if (!outcome.ok) expect(outcome.message).toContain('CLOUDINARY');
+    const resultado = await uploadEventBanner(buffer, 'evento');
+    expect(resultado.ok).toBe(false);
+    if (!resultado.ok) expect(resultado.message).toContain('CLOUDINARY');
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('sube a la carpeta ligoleyen/events con firma SHA-1 válida', async () => {
     stubCloudinaryEnv();
     fetchMock.mockResolvedValueOnce(
-      jsonResponse({
+      respuestaJson({
         secure_url: 'https://res.cloudinary.com/ligoleyen-test/image/upload/v123/ligoleyen/events/banner.png',
         public_id: 'ligoleyen/events/banner',
       }),
     );
 
-    const outcome = await uploadEventBanner(buffer, 'evento de prueba');
-    expect(outcome).toEqual({
+    const resultado = await uploadEventBanner(buffer, 'evento de prueba');
+    expect(resultado).toEqual({
       ok: true,
       result: {
         secureUrl:
@@ -141,7 +141,7 @@ describe('uploadEventBanner', () => {
     expect(body.get('file')).toBeInstanceOf(Blob);
 
     // La firma debe ser SHA-1 de los parámetros ordenados + apiSecret.
-    const expected = createHash('sha1')
+    const esperado = createHash('sha1')
       .update(
         ['folder', 'public_id', 'timestamp']
           .sort()
@@ -149,24 +149,24 @@ describe('uploadEventBanner', () => {
           .join('&') + TEST_API_SECRET,
       )
       .digest('hex');
-    expect(String(body.get('signature'))).toBe(expected);
+    expect(String(body.get('signature'))).toBe(esperado);
   });
 
   it('con HTTP 401 devuelve ok:false y loguea WARN', async () => {
     stubCloudinaryEnv();
     fetchMock.mockResolvedValueOnce(new Response('invalid credentials', { status: 401 }));
-    const outcome = await uploadEventBanner(buffer, 'evento');
-    expect(outcome.ok).toBe(false);
-    if (!outcome.ok) expect(outcome.message).toContain('HTTP 401');
+    const resultado = await uploadEventBanner(buffer, 'evento');
+    expect(resultado.ok).toBe(false);
+    if (!resultado.ok) expect(resultado.message).toContain('HTTP 401');
     expect(logger.warn).toHaveBeenCalled();
   });
 
   it('si fetch lanza (red/timeout) devuelve ok:false sin propagar', async () => {
     stubCloudinaryEnv();
     fetchMock.mockRejectedValueOnce(new Error('network down'));
-    const outcome = await uploadEventBanner(buffer, 'evento');
-    expect(outcome.ok).toBe(false);
-    if (!outcome.ok) expect(outcome.message).toContain('network down');
+    const resultado = await uploadEventBanner(buffer, 'evento');
+    expect(resultado.ok).toBe(false);
+    if (!resultado.ok) expect(resultado.message).toContain('network down');
     expect(logger.warn).toHaveBeenCalled();
   });
 });
@@ -185,7 +185,7 @@ describe('deleteCloudinaryAsset', () => {
 
   it('llama a image/destroy con firma SHA-1', async () => {
     stubCloudinaryEnv();
-    fetchMock.mockResolvedValueOnce(jsonResponse({ result: 'destroyed' }));
+    fetchMock.mockResolvedValueOnce(respuestaJson({ result: 'destroyed' }));
     await deleteCloudinaryAsset('ligoleyen/events/mi-banner');
 
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
@@ -194,7 +194,7 @@ describe('deleteCloudinaryAsset', () => {
     );
     const body = init.body as FormData;
     expect(String(body.get('public_id'))).toBe('ligoleyen/events/mi-banner');
-    const expected = createHash('sha1')
+    const esperado = createHash('sha1')
       .update(
         ['public_id', 'timestamp']
           .sort()
@@ -202,7 +202,7 @@ describe('deleteCloudinaryAsset', () => {
           .join('&') + TEST_API_SECRET,
       )
       .digest('hex');
-    expect(String(body.get('signature'))).toBe(expected);
+    expect(String(body.get('signature'))).toBe(esperado);
   });
 
   it('captura los errores silenciosamente (nunca lanza)', async () => {
@@ -222,42 +222,42 @@ describe('resolveEventBannerUrl (caché event_banners)', () => {
   it('con acierto de caché no sube nada y devuelve la URL existente', async () => {
     stubCloudinaryEnv();
     const bannerHash = computeBannerHash(buffer);
-    const store = makeFakeStore({
+    const almacen = crearAlmacenFalso({
       [bannerHash]: {
         secureUrl: 'https://res.cloudinary.com/x/y.png',
         publicId: 'ligoleyen/events/y',
       },
     });
 
-    const resolved = await resolveEventBannerUrl(buffer, 'evento', store);
-    expect(resolved).toEqual({
+    const resuelto = await resolveEventBannerUrl(buffer, 'evento', almacen);
+    expect(resuelto).toEqual({
       status: 'resolved',
       secureUrl: 'https://res.cloudinary.com/x/y.png',
       publicId: 'ligoleyen/events/y',
       fromCache: true,
     });
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(store.saved).toHaveLength(0);
+    expect(almacen.guardados).toHaveLength(0);
   });
 
   it('sin caché sube y guarda solo la URL (nunca el binario)', async () => {
     stubCloudinaryEnv();
     fetchMock.mockResolvedValueOnce(
-      jsonResponse({
+      respuestaJson({
         secure_url: 'https://res.cloudinary.com/x/nuevo.png',
         public_id: 'ligoleyen/events/nuevo',
       }),
     );
-    const store = makeFakeStore();
+    const almacen = crearAlmacenFalso();
 
-    const resolved = await resolveEventBannerUrl(buffer, 'evento', store);
-    expect(resolved).toEqual({
+    const resuelto = await resolveEventBannerUrl(buffer, 'evento', almacen);
+    expect(resuelto).toEqual({
       status: 'resolved',
       secureUrl: 'https://res.cloudinary.com/x/nuevo.png',
       publicId: 'ligoleyen/events/nuevo',
       fromCache: false,
     });
-    expect(store.saved).toEqual([
+    expect(almacen.guardados).toEqual([
       {
         bannerHash: computeBannerHash(buffer),
         secureUrl: 'https://res.cloudinary.com/x/nuevo.png',
@@ -265,33 +265,33 @@ describe('resolveEventBannerUrl (caché event_banners)', () => {
       },
     ]);
     // La entrada guardada no contiene base64 ni el buffer.
-    const serialized = JSON.stringify(store.saved[0]);
-    expect(serialized).not.toContain(buffer.toString('utf8'));
+    const serializado = JSON.stringify(almacen.guardados[0]);
+    expect(serializado).not.toContain(buffer.toString('utf8'));
   });
 
   it('sin credenciales de Cloudinary devuelve not-configured (fallback del llamador)', async () => {
-    const store = makeFakeStore();
-    await expect(resolveEventBannerUrl(buffer, 'evento', store)).resolves.toEqual({
+    const almacen = crearAlmacenFalso();
+    await expect(resolveEventBannerUrl(buffer, 'evento', almacen)).resolves.toEqual({
       status: 'not-configured',
     });
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(store.saved).toHaveLength(0);
+    expect(almacen.guardados).toHaveLength(0);
   });
 
   it('si la subida falla devuelve failed con mensaje sin guardar nada', async () => {
     stubCloudinaryEnv();
     fetchMock.mockResolvedValueOnce(new Response('boom', { status: 500 }));
-    const store = makeFakeStore();
-    const resolution = await resolveEventBannerUrl(buffer, 'evento', store);
-    expect(resolution.status).toBe('failed');
-    if (resolution.status === 'failed') expect(resolution.message).toContain('HTTP 500');
-    expect(store.saved).toHaveLength(0);
+    const almacen = crearAlmacenFalso();
+    const resolucion = await resolveEventBannerUrl(buffer, 'evento', almacen);
+    expect(resolucion.status).toBe('failed');
+    if (resolucion.status === 'failed') expect(resolucion.message).toContain('HTTP 500');
+    expect(almacen.guardados).toHaveLength(0);
   });
 
-  it('funciona sin store de caché (solo sube)', async () => {
+  it('funciona sin almacén de caché (solo sube)', async () => {
     stubCloudinaryEnv();
     fetchMock.mockResolvedValueOnce(
-      jsonResponse({ secure_url: 'https://res.cloudinary.com/x/z.png', public_id: 'p/z' }),
+      respuestaJson({ secure_url: 'https://res.cloudinary.com/x/z.png', public_id: 'p/z' }),
     );
     await expect(resolveEventBannerUrl(buffer, 'evento', null)).resolves.toEqual({
       status: 'resolved',
@@ -303,7 +303,7 @@ describe('resolveEventBannerUrl (caché event_banners)', () => {
 
   it('un fallo de la caché no rompe el flujo (sube igualmente)', async () => {
     stubCloudinaryEnv();
-    const brokenStore = {
+    const almacenRoto = {
       async getEventBannerByHash() {
         throw new Error('db down');
       },
@@ -312,9 +312,9 @@ describe('resolveEventBannerUrl (caché event_banners)', () => {
       },
     };
     fetchMock.mockResolvedValueOnce(
-      jsonResponse({ secure_url: 'https://res.cloudinary.com/x/w.png', public_id: 'p/w' }),
+      respuestaJson({ secure_url: 'https://res.cloudinary.com/x/w.png', public_id: 'p/w' }),
     );
-    await expect(resolveEventBannerUrl(buffer, 'evento', brokenStore)).resolves.toEqual({
+    await expect(resolveEventBannerUrl(buffer, 'evento', almacenRoto)).resolves.toEqual({
       status: 'resolved',
       secureUrl: 'https://res.cloudinary.com/x/w.png',
       publicId: 'p/w',

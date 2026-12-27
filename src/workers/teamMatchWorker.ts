@@ -155,8 +155,8 @@ export class TeamMatchWorker {
     );
     const linkedByDiscordId = new Map<string, LinkedUser>();
     memberIds.forEach((id, index) => {
-      const user = linkedResults[index];
-      if (user) linkedByDiscordId.set(id, user);
+      const usuario = linkedResults[index];
+      if (usuario) linkedByDiscordId.set(id, usuario);
     });
     const lobbyPuuids = new Set([...linkedByDiscordId.values()].map((u) => u.puuid));
     if (lobbyPuuids.size < 2) return; // requerimos al menos 2 miembros vinculados
@@ -258,7 +258,7 @@ export class TeamMatchWorker {
     const mentions = memberIds.map((id) => `<@${id}>`).join(' ');
     const content = `🚀 **¡Partida iniciada!** ${mentions}`;
 
-    const message = await scoutingChannel.send({
+    const mensaje = await scoutingChannel.send({
       content,
       embeds: [embed],
       allowedMentions: { users: memberIds },
@@ -267,7 +267,7 @@ export class TeamMatchWorker {
       lobby.guildId,
       gameId,
       scoutingChannel.id,
-      message.id,
+      mensaje.id,
       hashMemberIds(memberIds),
     );
     logger.info('Anuncio de scouting enviado', {
@@ -292,19 +292,19 @@ export class TeamMatchWorker {
     }
 
     const userByPuuid = new Map<string, LinkedUser>();
-    for (const user of linkedUsers) userByPuuid.set(user.puuid, user);
+    for (const usuario of linkedUsers) userByPuuid.set(usuario.puuid, usuario);
 
     // Partida activa de cada vinculado (caché en api_cache), agrupada por gameId.
     const gamesById = new Map<string, ActiveGame>();
-    for (const user of linkedUsers) {
+    for (const usuario of linkedUsers) {
       try {
-        const game = await this.getActiveGameCached(user.puuid);
+        const game = await this.getActiveGameCached(usuario.puuid);
         if (game && !gamesById.has(String(game.gameId))) {
           gamesById.set(String(game.gameId), game);
         }
       } catch (error) {
         logger.warn('No se pudo consultar la partida activa de un vinculado', {
-          discordId: user.discordId,
+          discordId: usuario.discordId,
           error,
         });
       }
@@ -319,14 +319,14 @@ export class TeamMatchWorker {
       if (linkedParticipants.length < 2) continue;
       const byTeam = new Map<number, LinkedUser[]>();
       for (const participant of linkedParticipants) {
-        const user = userByPuuid.get(participant.puuid);
-        if (!user) continue;
+        const usuario = userByPuuid.get(participant.puuid);
+        if (!usuario) continue;
         const list = byTeam.get(participant.teamId);
-        if (list) list.push(user);
-        else byTeam.set(participant.teamId, [user]);
+        if (list) list.push(usuario);
+        else byTeam.set(participant.teamId, [usuario]);
       }
-      for (const [teamId, users] of byTeam) {
-        if (users.length < 2) continue;
+      for (const [teamId, usuarios] of byTeam) {
+        if (usuarios.length < 2) continue;
         freshStacks.set(`${gameId}:${teamId}`, {
           gameId,
           teamId,
@@ -336,7 +336,7 @@ export class TeamMatchWorker {
             typeof game.gameStartTime === 'number' && Number.isFinite(game.gameStartTime)
               ? game.gameStartTime
               : null,
-          linkedDiscordIds: users.map((u) => u.discordId),
+          linkedDiscordIds: usuarios.map((u) => u.discordId),
         });
       }
     }
@@ -349,7 +349,7 @@ export class TeamMatchWorker {
     const activeGameIds = new Set(gamesById.keys());
 
     // Candidatos a anunciar este tick (≥ 2 vinculados, aún no en el set en memoria).
-    const candidates: Array<{
+    const candidatos: Array<{
       gameId: string;
       game: ActiveGame;
       linked: ActiveGameParticipant[];
@@ -358,10 +358,10 @@ export class TeamMatchWorker {
       if (this.announcedStackGameIds.has(gameId)) continue;
       const linkedParticipants = game.participants.filter((p) => userByPuuid.has(p.puuid));
       if (linkedParticipants.length < 2) continue;
-      candidates.push({ gameId, game, linked: linkedParticipants });
+      candidatos.push({ gameId, game, linked: linkedParticipants });
     }
 
-    if (candidates.length > 0) {
+    if (candidatos.length > 0) {
       // Enrutamiento estricto: exclusivamente al canal dedicado `scouting`;
       // sin fallback a #chat-ligoleyen. Si no se resuelve, WARN y omitir.
       const channel = await this.getScoutingChannel();
@@ -371,36 +371,36 @@ export class TeamMatchWorker {
         });
       } else {
         const guildId = channel.guild.id;
-        for (const candidate of candidates) {
+        for (const candidato of candidatos) {
           try {
             // Safety net: si el gameId ya figura en match_reports, no anunciar.
-            if (await context.database.existsMatchReportForGame(candidate.gameId)) continue;
+            if (await context.database.existsMatchReportForGame(candidato.gameId)) continue;
             // Dedupe persistente (Neon + cache 2 h): si ya hay aviso activo para
             // esta partida en el canal, no se envía un mensaje duplicado.
-            if (await this.isAlertPublished(guildId, candidate.gameId, channel.id)) {
-              this.announcedStackGameIds.add(candidate.gameId);
+            if (await this.isAlertPublished(guildId, candidato.gameId, channel.id)) {
+              this.announcedStackGameIds.add(candidato.gameId);
               continue;
             }
             const messageId = await this.announceGlobalStack(
-              candidate.game,
-              candidate.linked,
+              candidato.game,
+              candidato.linked,
               userByPuuid,
               channel,
             );
-            const announcedIds = candidate.linked
+            const announcedIds = candidato.linked
               .map((p) => userByPuuid.get(p.puuid)?.discordId)
               .filter((id): id is string => id !== undefined);
             await this.recordAlertSent(
               guildId,
-              candidate.gameId,
+              candidato.gameId,
               channel.id,
               messageId,
               hashMemberIds(announcedIds),
             );
-            this.announcedStackGameIds.add(candidate.gameId);
+            this.announcedStackGameIds.add(candidato.gameId);
           } catch (error) {
             logger.error('Falló el anuncio de un stack global', {
-              gameId: candidate.gameId,
+              gameId: candidato.gameId,
               error,
             });
           }
@@ -453,10 +453,10 @@ export class TeamMatchWorker {
     const catalog = await context.ddragon.getChampionCatalog();
 
     const allyLines = linkedParticipants.map((p) => {
-      const user = userByPuuid.get(p.puuid);
+      const usuario = userByPuuid.get(p.puuid);
       const champion = catalog.byKey.get(p.championId);
       const rank = rankByPuuid.get(p.puuid);
-      const mention = user ? `<@${user.discordId}>` : 'Invocador';
+      const mention = usuario ? `<@${usuario.discordId}>` : 'Invocador';
       return `${mention} · ${champion?.name ?? '—'} · ${rank ? formatRankLabel(rank) : '—'}`;
     });
     const enemyLines = scoutedEnemies.map(formatEnemyLine);
@@ -482,7 +482,7 @@ export class TeamMatchWorker {
       .map((id) => `<@${id}>`)
       .join(' ')}`;
 
-    const message = await channel.send({
+    const mensaje = await channel.send({
       content,
       embeds: [embed],
       allowedMentions: { users: mentionIds },
@@ -491,7 +491,7 @@ export class TeamMatchWorker {
       gameId: game.gameId,
       linkedCount: mentionIds.length,
     });
-    return message.id;
+    return mensaje.id;
   }
 
   /**

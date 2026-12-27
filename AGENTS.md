@@ -2,6 +2,37 @@
 
 Instrucciones obligatorias para cualquier agente de IA que modifique este repositorio.
 
+## 🇪🇸 Regla de idioma: todo en español (PERMANENTE)
+
+En este repositorio **todo se redacta siempre en español**:
+
+- **Código nuevo**: variables, funciones, parámetros, tipos/interfaces, comentarios
+  y logs (`logger.info`, `logger.warn`, `logger.error`, `console.*`) en español.
+- **Mensajes de commit**: los prefijos convencionales (`feat:`, `fix:`, `refactor:`,
+  `chore:`, …) se conservan, pero la descripción se escribe siempre en español.
+- **Textos visibles para el usuario** (embeds, mensajes efímeros, errores,
+  descripciones de comandos, respuestas por DM): español natural y claro.
+
+### Excepciones (no traducir — romperían integraciones o son convención)
+
+- Variables de entorno y `.env` (`DISCORD_TOKEN`, `DATABASE_URL`, `RIOT_API_KEY`,
+  `GEMINI_API_KEY`, etc.).
+- Tablas y columnas SQL de Neon (`linked_users`, `match_reports`, `ai_roast_logs`,
+  `pending_digest_events`, `rank_state`, `clash_events`, `clash_rosters`,
+  `clash_signups`, `custom_events`, `stack_rooms`, `tournaments`,
+  `tournament_matches`, `tournament_signups`, etc.).
+- Nombres de slash commands y `customId` de botones/menús ya publicados en Discord
+  (`game_roles_select`, `eventos_select`, etc.) y nombres de opciones de comandos.
+- Propiedades exigidas por librerías externas (`discord.js`, `pg`, `zod`, etc.) y
+  claves JSON de APIs externas (Riot, OP.GG, Cloudinary, Gemini…).
+- Prompts enviados a modelos de IA externos (se mantienen en inglés por la calidad
+  del resultado generado).
+- Préstamos técnicos consolidados del ecosistema (embed, lobby, stack, clash,
+  roster, banner, cache, token, webhook, fallback, fire-and-forget, backfill,
+  sweeper, guild, worker, scheduler, etc.).
+- Identificadores que reflejan el esquema de la BD o contratos externos
+  (`LinkedUser` ↔ `linked_users`, `MatchReportRow` ↔ `match_reports`, etc.).
+
 ## 🔄 Regla post-cambio (OBLIGATORIA en cada sesión)
 
 Después de **cada modificación de código** en este proyecto, antes de dar la tarea por

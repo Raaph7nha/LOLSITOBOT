@@ -42,10 +42,10 @@ export class ScoutingService {
 
   /** Scoutea en paralelo; el RiotClient serializa las llamadas HTTP (control de concurrencia). */
   async scoutEnemies(
-    enemies: readonly ActiveGameParticipant[],
+    enemigos: readonly ActiveGameParticipant[],
     lobbyAvgOrdinal: number | null,
   ): Promise<ScoutedEnemy[]> {
-    return Promise.all(enemies.map((enemy) => this.scoutOne(enemy, lobbyAvgOrdinal)));
+    return Promise.all(enemigos.map((enemigo) => this.scoutOne(enemigo, lobbyAvgOrdinal)));
   }
 
   private async scoutOne(

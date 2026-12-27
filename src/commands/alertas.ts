@@ -55,8 +55,8 @@ export async function execute(
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   try {
-    const user = await context.database.getLinkedUserByDiscordId(interaction.user.id);
-    if (!user) {
+    const usuario = await context.database.getLinkedUserByDiscordId(interaction.user.id);
+    if (!usuario) {
       await interaction.editReply({
         content:
           '⚠️ No tienes ninguna cuenta de Riot vinculada. Usa `/vincular Nombre#TAG` primero y vuelve a intentarlo.',
@@ -65,16 +65,16 @@ export async function execute(
     }
 
     const modo = interaction.options.getString('modo', true) as UserAlertMode;
-    const previousMode = user.alertMode;
+    const modoAnterior = usuario.alertMode;
 
     // `off`: además de guardar la preferencia, se borran sus eventos pendientes
     // de digest (quien apaga sus alertas no debe aparecer en próximos digests).
     if (modo === 'off') {
-      const removed = await context.database.deletePendingDigestEventsByUser(interaction.user.id);
-      if (removed > 0) {
+      const borrados = await context.database.deletePendingDigestEventsByUser(interaction.user.id);
+      if (borrados > 0) {
         logger.info('[alerts] eventos pendientes de digest borrados por preferencia off', {
           discordId: interaction.user.id,
-          removed,
+          removed: borrados,
         });
       }
     }
@@ -82,7 +82,7 @@ export async function execute(
     await context.database.setLinkedUserAlertMode(interaction.user.id, modo);
     logger.info('[alerts] preferencia de alertas actualizada', {
       discordId: interaction.user.id,
-      previousMode,
+      previousMode: modoAnterior,
       modo,
     });
 
@@ -90,7 +90,7 @@ export async function execute(
       .setColor(COLORS.info)
       .setTitle('🔕 /alertas — preferencia actualizada')
       .setDescription(
-        `Modo anterior: \`${previousMode}\` → **nuevo modo: \`${modo}\`**\n\n${MODE_DESCRIPTIONS[modo]}`,
+        `Modo anterior: \`${modoAnterior}\` → **nuevo modo: \`${modo}\`**\n\n${MODE_DESCRIPTIONS[modo]}`,
       )
       .setFooter({
         text: 'Preferencia personal (solo el flujo automático; /comentario es una prueba manual).',

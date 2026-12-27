@@ -17,8 +17,8 @@ export class RiotApiError extends Error {
   readonly detail: string | null;
 
   constructor(options: RiotApiErrorOptions) {
-    const statusPart = options.status ? ` ${options.status}` : '';
-    super(`Riot API ${options.kind}${statusPart}: ${options.detail ?? options.endpoint}`, {
+    const parteEstado = options.status ? ` ${options.status}` : '';
+    super(`Riot API ${options.kind}${parteEstado}: ${options.detail ?? options.endpoint}`, {
       cause: options.cause,
     });
     this.name = 'RiotApiError';

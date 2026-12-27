@@ -7,20 +7,20 @@ import { logger } from './logger.js';
  * o ya lo tenía; false si no se pudo asignar.
  */
 export async function ensureVerifiedRole(
-  member: GuildMember,
+  miembro: GuildMember,
   roleId: string | null,
-  reason: string,
+  motivo: string,
 ): Promise<boolean> {
   if (!roleId) return true;
   try {
-    if (!member.roles.cache.has(roleId)) {
-      await member.roles.add(roleId, reason);
+    if (!miembro.roles.cache.has(roleId)) {
+      await miembro.roles.add(roleId, motivo);
     }
     return true;
   } catch (error) {
     logger.warn('No se pudo asignar el rol de verificado', {
-      userId: member.id,
-      guildId: member.guild.id,
+      userId: miembro.id,
+      guildId: miembro.guild.id,
       roleId,
       error,
     });

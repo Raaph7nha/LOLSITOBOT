@@ -51,8 +51,8 @@ describe('normalizeGameDuration', () => {
 
 describe('extractMatchPerformance', () => {
   it('extrae estadísticas del participante', () => {
-    const performance = extractMatchPerformance(match(420, 1800), 'P1');
-    expect(performance).toMatchObject({
+    const rendimiento = extractMatchPerformance(match(420, 1800), 'P1');
+    expect(rendimiento).toMatchObject({
       matchId: 'LA1_123',
       queueId: 420,
       championId: 103,
@@ -77,18 +77,18 @@ describe('isReportablePerformance', () => {
   });
 });
 
-describe('payload roundtrip', () => {
+describe('ida y vuelta del payload', () => {
   it('serializa y parsea sin pérdida', () => {
-    const performance = extractMatchPerformance(match(420, 1800), 'P1')!;
+    const rendimiento = extractMatchPerformance(match(420, 1800), 'P1')!;
     const payload = buildMatchReportPayload(
       { puuid: 'P1', gameName: 'Tester', tagLine: 'LA1' },
-      performance,
+      rendimiento,
       { kind: 'win', count: 3 },
     );
-    const parsed = parseMatchReportPayload(JSON.stringify(payload));
-    expect(parsed.matchId).toBe('LA1_123');
-    expect(parsed.riotId).toBe('Tester#LA1');
-    expect(parsed.streak).toEqual({ kind: 'win', count: 3 });
+    const parseado = parseMatchReportPayload(JSON.stringify(payload));
+    expect(parseado.matchId).toBe('LA1_123');
+    expect(parseado.riotId).toBe('Tester#LA1');
+    expect(parseado.streak).toEqual({ kind: 'win', count: 3 });
   });
 
   it('rechaza payloads corruptos', () => {

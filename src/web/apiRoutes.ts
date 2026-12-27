@@ -55,7 +55,7 @@ export interface LeaderboardRow {
 }
 
 /** Campeón principal: el más frecuente del historial reciente (por championId). */
-function mostPlayedChampion(history: readonly { championId: number | null }[]): number | null {
+function campeonMasJugado(history: readonly { championId: number | null }[]): number | null {
   const counts = new Map<number, number>();
   for (const row of history) {
     if (row.championId === null) continue;
@@ -80,7 +80,7 @@ function mostPlayedChampion(history: readonly { championId: number | null }[]): 
 export async function buildLeaderboardRows(ctx: WebContext): Promise<LeaderboardRow[]> {
   const { database, ddragon } = ctx.services;
 
-  const [users, soloRanks, flexRanks, latestRoasts] = await Promise.all([
+  const [usuarios, soloRanks, flexRanks, latestRoasts] = await Promise.all([
     database.listLinkedUsers(),
     database.listRankStates(RANKED_QUEUES[0].type),
     database.listRankStates(RANKED_QUEUES[1].type),
@@ -101,13 +101,13 @@ export async function buildLeaderboardRows(ctx: WebContext): Promise<Leaderboard
   const catalog = await ddragon.getChampionCatalog().catch(() => null);
 
   const rows = await Promise.all(
-    users.map(async (user): Promise<LeaderboardRow> => {
-      const history = await database.listMatchHistory(user.puuid, HISTORY_LIMIT).catch(() => []);
-      const mainChampionId = mostPlayedChampion(history);
+    usuarios.map(async (usuario): Promise<LeaderboardRow> => {
+      const history = await database.listMatchHistory(usuario.puuid, HISTORY_LIMIT).catch(() => []);
+      const mainChampionId = campeonMasJugado(history);
       const mainChampion =
         mainChampionId !== null ? catalog?.byKey.get(mainChampionId)?.name ?? null : null;
 
-      const roast = roastByUser.get(user.discordId);
+      const roast = roastByUser.get(usuario.discordId);
       const lastRoast: LastRoastInfo | null = roast
         ? {
             triggerType: roast.triggerType,
@@ -121,10 +121,10 @@ export async function buildLeaderboardRows(ctx: WebContext): Promise<Leaderboard
         : null;
 
       return {
-        discordId: user.discordId,
-        riotId: `${user.gameName}#${user.tagLine}`,
-        solo: soloByPuuid.get(user.puuid) ?? null,
-        flex: flexByPuuid.get(user.puuid) ?? null,
+        discordId: usuario.discordId,
+        riotId: `${usuario.gameName}#${usuario.tagLine}`,
+        solo: soloByPuuid.get(usuario.puuid) ?? null,
+        flex: flexByPuuid.get(usuario.puuid) ?? null,
         streak: computeStreak(history),
         mainChampion,
         lastRoast,
@@ -141,7 +141,7 @@ export async function buildLeaderboardRows(ctx: WebContext): Promise<Leaderboard
 }
 
 /** Serializa una fila del leaderboard para la respuesta JSON. */
-function serializeLeaderboardRow(row: LeaderboardRow) {
+function serializarFilaLeaderboard(row: LeaderboardRow) {
   const serializeRank = (rank: RankSnapshot | null) =>
     rank
       ? {
@@ -173,7 +173,7 @@ export async function handleLeaderboard(
   const rows = await buildLeaderboardRows(ctx);
   sendJson(res, 200, {
     updatedAt: new Date().toISOString(),
-    entries: rows.map(serializeLeaderboardRow),
+    entries: rows.map(serializarFilaLeaderboard),
   });
 }
 
@@ -187,12 +187,12 @@ export async function handlePosts(
   res: ServerResponse,
 ): Promise<void> {
   const { database } = ctx.services;
-  const [logs, users] = await Promise.all([
+  const [logs, usuarios] = await Promise.all([
     database.listRecentRoasts(20),
     database.listLinkedUsers().catch(() => [] as LinkedUser[]),
   ]);
 
-  const userByDiscordId = new Map(users.map((user) => [user.discordId, user]));
+  const userByDiscordId = new Map(usuarios.map((usuario) => [usuario.discordId, usuario]));
   const bannerHashes = logs
     .filter((log) => log.championName)
     .map((log) => roastBannerHash(log.championName as string, log.triggerType));
@@ -223,7 +223,7 @@ export async function handlePosts(
  * ¿El usuario de la sesión puede publicar? Cuenta Riot vinculada O permiso de
  * administrador en el guild del bot.
  */
-async function canPublishRanking(ctx: WebContext, discordId: string): Promise<boolean> {
+async function puedePublicarRanking(ctx: WebContext, discordId: string): Promise<boolean> {
   const linked = await ctx.services.database
     .getLinkedUserByDiscordId(discordId)
     .catch(() => null);
@@ -255,7 +255,7 @@ export async function handlePublishRanking(
 ): Promise<void> {
   const session = requireSession(ctx, req);
 
-  const authorized = await canPublishRanking(ctx, session.sub);
+  const authorized = await puedePublicarRanking(ctx, session.sub);
   if (!authorized) {
     throw new HttpError(
       403,
@@ -348,15 +348,15 @@ export async function handlePublishRanking(
     throw new HttpError(502, 'channel_unavailable', 'El canal de reportes no admite mensajes.');
   }
 
-  const message = await channel.send({ embeds: [embed] });
+  const mensaje = await channel.send({ embeds: [embed] });
   logger.info('Ranking publicado en #reportes-lolsito desde el portal web', {
     publishedBy: session.sub,
-    messageId: message.id,
+    messageId: mensaje.id,
   });
   sendJson(res, 200, {
     ok: true,
     destination: 'channel',
-    messageId: message.id,
+    messageId: mensaje.id,
     channelId: REPORTES_LOLSITO_CHANNEL_ID,
   });
 }

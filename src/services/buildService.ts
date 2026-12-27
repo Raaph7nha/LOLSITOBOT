@@ -119,7 +119,7 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 
 function asRecords(value: unknown): Record<string, unknown>[] {
   if (!Array.isArray(value)) return [];
-  return value.map(asRecord).filter((entry): entry is Record<string, unknown> => entry !== null);
+  return value.map(asRecord).filter((entrada): entrada is Record<string, unknown> => entrada !== null);
 }
 
 function asString(value: unknown, fallback = ''): string {
@@ -128,7 +128,7 @@ function asString(value: unknown, fallback = ''): string {
 
 function asStrings(value: unknown): string[] {
   return Array.isArray(value)
-    ? value.filter((entry): entry is string => typeof entry === 'string')
+    ? value.filter((entrada): entrada is string => typeof entrada === 'string')
     : [];
 }
 
@@ -142,7 +142,7 @@ function asOptionalNumber(value: unknown): number | null {
 
 function asNumbers(value: unknown): number[] {
   return Array.isArray(value)
-    ? value.filter((entry): entry is number => typeof entry === 'number' && Number.isFinite(entry))
+    ? value.filter((entrada): entrada is number => typeof entrada === 'number' && Number.isFinite(entrada))
     : [];
 }
 
@@ -170,7 +170,7 @@ export function deriveSkillPriority(order: string[]): string[] {
       return { ability, count, lastIndex };
     })
     .sort((left, right) => right.count - left.count || left.lastIndex - right.lastIndex)
-    .map((entry) => entry.ability);
+    .map((entrada) => entrada.ability);
 }
 
 function buildItemSet(
@@ -282,7 +282,7 @@ function buildSituational(
     { key: 'lastItems', slot: '6.º objeto' },
   ];
 
-  const result: SituationalSlotView[] = [];
+  const resultado: SituationalSlotView[] = [];
   for (const { key, slot } of slots) {
     const candidates = asRecords(rawData[key])
       .slice()
@@ -305,9 +305,9 @@ function buildSituational(
       });
     }
 
-    if (assets.length > 0) result.push({ slot, items: assets.slice(0, 5) });
+    if (assets.length > 0) resultado.push({ slot, items: assets.slice(0, 5) });
   }
-  return result;
+  return resultado;
 }
 
 /**
@@ -342,7 +342,7 @@ export class BuildService {
     let cached: CachedBuild;
     try {
       cached = await this.cache.getOrSet<CachedBuild>(cacheKey, CACHE_TTL.buildSeconds, async () => {
-        const result = await this.opgg.callTool('lol_get_champion_analysis', {
+        const resultado = await this.opgg.callTool('lol_get_champion_analysis', {
           game_mode: 'ranked',
           champion: champion.id.toUpperCase(),
           position,
@@ -350,7 +350,7 @@ export class BuildService {
           desired_output_fields: [...BUILD_FIELDS],
           user_intent: `Mostrar la build recomendada de ${champion.name} en ${position} a un amigo en Discord`,
         });
-        return { data: result.data, sourceUrl: result.sourceUrl };
+        return { data: resultado.data, sourceUrl: resultado.sourceUrl };
       });
     } catch (error) {
       if (error instanceof AppError) throw error;
@@ -386,13 +386,13 @@ export class BuildService {
     const version = await this.ddragon.getVersion();
     const key = `opgg:lanes:v2:${this.locale}:${version}`;
     const raw = await this.cache.getOrSet<OpggRecord>(key, CACHE_TTL.laneMetaSeconds, async () => {
-      const result = await this.opgg.callTool('lol_list_lane_meta_champions', {
+      const resultado = await this.opgg.callTool('lol_list_lane_meta_champions', {
         lang: this.locale,
         position: 'all',
         desired_output_fields: LANE_FIELDS,
         user_intent: 'Elegir la línea habitual de un campeón para una build',
       });
-      return result.data;
+      return resultado.data;
     });
 
     const catalog = await this.ddragon.getChampionCatalog();
@@ -407,11 +407,11 @@ export class BuildService {
     }
 
     for (const role of ROLE_KEYS) {
-      for (const entry of asRecords(positions[role])) {
-        const rawChampion = asString(entry.champion);
+      for (const entrada of asRecords(positions[role])) {
+        const rawChampion = asString(entrada.champion);
         const champion = catalog.byAlias.get(normalizeLookup(rawChampion));
         if (!champion) continue;
-        const play = asNumber(entry.play);
+        const play = asNumber(entrada.play);
         const previous = best.get(champion.id);
         if (!previous || play > previous.play) best.set(champion.id, { role, play });
       }
@@ -422,7 +422,7 @@ export class BuildService {
         cause: new Error('OP.GG devolvió la lista de líneas vacía o con campeones desconocidos.'),
       });
     }
-    return new Map([...best.entries()].map(([championId, entry]) => [championId, entry.role]));
+    return new Map([...best.entries()].map(([championId, entrada]) => [championId, entrada.role]));
   }
 
   private async toView(

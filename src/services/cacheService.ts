@@ -1,7 +1,7 @@
 import type { BotDatabase } from '../db/database.js';
 import { logger } from '../utils/logger.js';
 
-interface MemoryEntry {
+interface EntradaMemoria {
   value: unknown;
   expiresAt: number;
 }
@@ -21,7 +21,7 @@ export interface CacheReadOptions {
  * Las llamadas concurrentes para la misma clave comparten una única promesa.
  */
 export class CacheService {
-  private readonly memory = new Map<string, MemoryEntry>();
+  private readonly memory = new Map<string, EntradaMemoria>();
   private readonly inFlight = new Map<string, Promise<unknown>>();
   private readonly now: () => number;
   private readonly maxMemoryEntries: number;
@@ -82,8 +82,8 @@ export class CacheService {
       if (cached !== null) return cached;
     }
 
-    const pending = this.inFlight.get(key);
-    if (pending) return pending as Promise<T>;
+    const pendiente = this.inFlight.get(key);
+    if (pendiente) return pendiente as Promise<T>;
 
     const promise = (async () => {
       const value = await loader();

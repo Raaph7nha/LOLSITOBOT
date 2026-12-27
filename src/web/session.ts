@@ -170,9 +170,9 @@ export interface CookieOptions {
   maxAgeSeconds?: number;
   /** Marca `Secure` (solo enviar tras HTTPS). */
   secure?: boolean;
-  /** Default `/`. */
+  /** Por defecto `/`. */
   path?: string;
-  /** Default `Lax` (compatible con el redirect del OAuth2 de Discord). */
+  /** Por defecto `Lax` (compatible con el redirect del OAuth2 de Discord). */
   sameSite?: 'Lax' | 'Strict' | 'None';
 }
 

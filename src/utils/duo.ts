@@ -27,8 +27,8 @@ export function computeDuoStats(
   let kdaSum = 0;
 
   for (const match of matches) {
-    const a = match.info.participants.find((participant) => participant.puuid === puuidA);
-    const b = match.info.participants.find((participant) => participant.puuid === puuidB);
+    const a = match.info.participants.find((participante) => participante.puuid === puuidA);
+    const b = match.info.participants.find((participante) => participante.puuid === puuidB);
     if (!a || !b || a.teamId !== b.teamId) continue;
 
     games += 1;

@@ -198,8 +198,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     'GEMINI_TEXT_MODEL',
     'GEMINI_IMAGE_MODEL',
   ] as const) {
-    const value = normalized[key];
-    if (value !== undefined && value.trim().length === 0) {
+    const valor = normalized[key];
+    if (valor !== undefined && valor.trim().length === 0) {
       delete normalized[key];
     }
   }
@@ -210,9 +210,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   // definidas (default de WEB_ORIGIN y derivación del redirect desde
   // RENDER_EXTERNAL_URL).
   for (const key of ['WEB_ORIGIN', 'DISCORD_REDIRECT_URI'] as const) {
-    const value = normalized[key];
-    if (typeof value !== 'string') continue;
-    const trimmed = value.trim();
+    const valor = normalized[key];
+    if (typeof valor !== 'string') continue;
+    const trimmed = valor.trim();
     if (trimmed) {
       normalized[key] = trimmed;
     } else {
@@ -228,45 +228,45 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     throw new Error(`Configuración inválida. Revisa tu archivo .env → ${details}`);
   }
 
-  const value = parsed.data;
+  const valor = parsed.data;
   return {
-    discordToken: value.DISCORD_TOKEN,
-    discordClientId: value.DISCORD_CLIENT_ID,
-    discordClientSecret: value.DISCORD_CLIENT_SECRET ?? null,
-    discordGuildId: value.DISCORD_GUILD_ID,
-    discordChannelId: value.DISCORD_CHANNEL_ID,
-    verifiedRoleId: value.VERIFIED_ROLE_ID ?? null,
-    welcomeChannelId: value.WELCOME_CHANNEL_ID ?? value.DISCORD_CHANNEL_ID,
-    infoChannelId: value.INFO_CHANNEL_ID ?? '1557863302510411829',
-    rankAlertsChannelId: value.RANK_ALERTS_CHANNEL_ID ?? '1557880079407906909',
-    matchReportsChannelId: value.MATCH_REPORTS_CHANNEL_ID ?? value.DISCORD_CHANNEL_ID,
-    eventsChannelId: value.EVENTS_CHANNEL_ID ?? DEFAULT_EVENTS_CHANNEL_ID,
-    weeklyReportChannelId: value.WEEKLY_REPORT_CHANNEL_ID ?? '1557880079407906909',
-    voiceCreatorChannelId: value.VOICE_CREATOR_CHANNEL_ID ?? '1557891661445603428',
-    chatChannelId: value.CHAT_CHANNEL_ID ?? null,
-    forumGalleryChannelId: value.FORUM_GALLERY_CHANNEL_ID ?? null,
-    alertCooldownHours: value.ALERT_COOLDOWN_HOURS,
-    alertDailyQuota: value.ALERT_DAILY_QUOTA,
-    alertChannelLimit: value.ALERT_CHANNEL_LIMIT,
-    alertChannelWindowMinutes: value.ALERT_CHANNEL_WINDOW_MINUTES,
-    alertActivityWindowHours: value.ALERT_ACTIVITY_WINDOW_HOURS,
-    alertNightStartHour: value.ALERT_NIGHT_START_HOUR,
-    alertNightEndHour: value.ALERT_NIGHT_END_HOUR,
-    riotApiKey: value.RIOT_API_KEY,
-    riotPlatform: value.RIOT_PLATFORM,
-    riotRegion: value.RIOT_REGION,
-    databaseUrl: value.DATABASE_URL,
-    pollIntervalMs: value.POLL_INTERVAL_MS,
-    matchHistoryCount: value.MATCH_HISTORY_COUNT,
-    riotMinRequestIntervalMs: value.RIOT_MIN_REQUEST_INTERVAL_MS,
-    riotMaxRetries: value.RIOT_MAX_RETRIES,
-    lolLocale: value.LOL_LOCALE,
-    opggMcpUrl: value.OPGG_MCP_URL,
-    discordRedirectUri: value.DISCORD_REDIRECT_URI ?? null,
-    webOrigin: value.WEB_ORIGIN,
-    geminiApiKey: value.GEMINI_API_KEY ?? null,
-    geminiTextModel: value.GEMINI_TEXT_MODEL,
-    geminiImageModel: value.GEMINI_IMAGE_MODEL,
-    logLevel: value.LOG_LEVEL,
+    discordToken: valor.DISCORD_TOKEN,
+    discordClientId: valor.DISCORD_CLIENT_ID,
+    discordClientSecret: valor.DISCORD_CLIENT_SECRET ?? null,
+    discordGuildId: valor.DISCORD_GUILD_ID,
+    discordChannelId: valor.DISCORD_CHANNEL_ID,
+    verifiedRoleId: valor.VERIFIED_ROLE_ID ?? null,
+    welcomeChannelId: valor.WELCOME_CHANNEL_ID ?? valor.DISCORD_CHANNEL_ID,
+    infoChannelId: valor.INFO_CHANNEL_ID ?? '1557863302510411829',
+    rankAlertsChannelId: valor.RANK_ALERTS_CHANNEL_ID ?? '1557880079407906909',
+    matchReportsChannelId: valor.MATCH_REPORTS_CHANNEL_ID ?? valor.DISCORD_CHANNEL_ID,
+    eventsChannelId: valor.EVENTS_CHANNEL_ID ?? DEFAULT_EVENTS_CHANNEL_ID,
+    weeklyReportChannelId: valor.WEEKLY_REPORT_CHANNEL_ID ?? '1557880079407906909',
+    voiceCreatorChannelId: valor.VOICE_CREATOR_CHANNEL_ID ?? '1557891661445603428',
+    chatChannelId: valor.CHAT_CHANNEL_ID ?? null,
+    forumGalleryChannelId: valor.FORUM_GALLERY_CHANNEL_ID ?? null,
+    alertCooldownHours: valor.ALERT_COOLDOWN_HOURS,
+    alertDailyQuota: valor.ALERT_DAILY_QUOTA,
+    alertChannelLimit: valor.ALERT_CHANNEL_LIMIT,
+    alertChannelWindowMinutes: valor.ALERT_CHANNEL_WINDOW_MINUTES,
+    alertActivityWindowHours: valor.ALERT_ACTIVITY_WINDOW_HOURS,
+    alertNightStartHour: valor.ALERT_NIGHT_START_HOUR,
+    alertNightEndHour: valor.ALERT_NIGHT_END_HOUR,
+    riotApiKey: valor.RIOT_API_KEY,
+    riotPlatform: valor.RIOT_PLATFORM,
+    riotRegion: valor.RIOT_REGION,
+    databaseUrl: valor.DATABASE_URL,
+    pollIntervalMs: valor.POLL_INTERVAL_MS,
+    matchHistoryCount: valor.MATCH_HISTORY_COUNT,
+    riotMinRequestIntervalMs: valor.RIOT_MIN_REQUEST_INTERVAL_MS,
+    riotMaxRetries: valor.RIOT_MAX_RETRIES,
+    lolLocale: valor.LOL_LOCALE,
+    opggMcpUrl: valor.OPGG_MCP_URL,
+    discordRedirectUri: valor.DISCORD_REDIRECT_URI ?? null,
+    webOrigin: valor.WEB_ORIGIN,
+    geminiApiKey: valor.GEMINI_API_KEY ?? null,
+    geminiTextModel: valor.GEMINI_TEXT_MODEL,
+    geminiImageModel: valor.GEMINI_IMAGE_MODEL,
+    logLevel: valor.LOG_LEVEL,
   };
 }

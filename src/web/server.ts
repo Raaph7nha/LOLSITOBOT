@@ -37,16 +37,16 @@ import { isSpaAvailable, tryServeStatic } from './static.js';
  * Sin build del frontend se conserva el contrato histórico (`GET /` → JSON).
  */
 
-type RouteHandler = (ctx: WebContext, req: IncomingMessage, res: ServerResponse) => Promise<void>;
+type ManejadorRuta = (ctx: WebContext, req: IncomingMessage, res: ServerResponse) => Promise<void>;
 
-interface Route {
+interface Ruta {
   method: string;
   path: string;
-  handler: RouteHandler;
+  handler: ManejadorRuta;
 }
 
 /** Ruta `GET /api/...` → handler (tablas de auth, API pública y Clash). */
-function buildRoutes(): Route[] {
+function construirRutas(): Ruta[] {
   return [
     // ── Autenticación ligera con Discord OAuth2 ──
     { method: 'GET', path: '/api/auth/discord', handler: handleDiscordLogin },
@@ -66,15 +66,15 @@ function buildRoutes(): Route[] {
 }
 
 /** Cabeceras CORS para `WEB_ORIGIN` con credenciales (cookies de sesión). */
-function applyCors(ctx: WebContext, res: ServerResponse): void {
+function aplicarCors(ctx: WebContext, res: ServerResponse): void {
   res.setHeader('Access-Control-Allow-Origin', ctx.config.webOrigin);
   res.setHeader('Access-Control-Allow-Credentials', 'true');
   res.setHeader('Vary', 'Origin');
 }
 
 /** Preflight OPTIONS para `/api/*`: métodos/headers permitidos + caché 24 h. */
-function handleCorsPreflight(ctx: WebContext, res: ServerResponse): void {
-  applyCors(ctx, res);
+function manejarPreflightCors(ctx: WebContext, res: ServerResponse): void {
+  aplicarCors(ctx, res);
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
   res.setHeader('Access-Control-Max-Age', '86400');
@@ -98,7 +98,7 @@ export interface WebServer {
  */
 export function startWebServer(deps: { config: AppConfig; services: AppServices }): WebServer {
   const ctx: WebContext = { config: deps.config, services: deps.services, client: null };
-  const routes = buildRoutes();
+  const rutas = construirRutas();
   const port = Number(process.env.PORT || 3000);
 
   const server = createServer((req, res) => {
@@ -117,14 +117,14 @@ export function startWebServer(deps: { config: AppConfig; services: AppServices 
     }
 
     if (pathname.startsWith('/api')) {
-      applyCors(ctx, res);
+      aplicarCors(ctx, res);
       if (req.method === 'OPTIONS') {
-        handleCorsPreflight(ctx, res);
+        manejarPreflightCors(ctx, res);
         return;
       }
 
       const method = req.method ?? 'GET';
-      const route = routes.find(
+      const route = rutas.find(
         (candidate) => candidate.method === method && candidate.path === pathname,
       );
       if (!route) {

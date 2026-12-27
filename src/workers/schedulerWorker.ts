@@ -140,9 +140,9 @@ async function sendClashReminder(
   signups: readonly ClashSignup[],
   level: '24h' | '1h',
 ): Promise<void> {
-  const starters = signups.filter((signup) => signup.role === 'voy');
-  const substitutes = signups.filter((signup) => signup.role === 'suplente');
-  const mentions = [...starters, ...substitutes].map((signup) => `<@${signup.discordId}>`);
+  const titulares = signups.filter((signup) => signup.role === 'voy');
+  const suplentes = signups.filter((signup) => signup.role === 'suplente');
+  const mentions = [...titulares, ...suplentes].map((signup) => `<@${signup.discordId}>`);
   const hours = level === '24h' ? '24 horas' : '1 hora';
 
   const embed = new EmbedBuilder()
@@ -151,8 +151,8 @@ async function sendClashReminder(
     .setDescription(
       [
         `🕘 **Inicio:** ${formatBogotaDateTime(Date.parse(event.startsAt))} (hora Colombia)`,
-        `✅ Titulares: ${starters.length > 0 ? starters.map((s) => `<@${s.discordId}>`).join(', ') : 'nadie apuntado'}`,
-        `🔄 Suplentes: ${substitutes.length > 0 ? substitutes.map((s) => `<@${s.discordId}>`).join(', ') : 'ninguno'}`,
+        `✅ Titulares: ${titulares.length > 0 ? titulares.map((s) => `<@${s.discordId}>`).join(', ') : 'nadie apuntado'}`,
+        `🔄 Suplentes: ${suplentes.length > 0 ? suplentes.map((s) => `<@${s.discordId}>`).join(', ') : 'ninguno'}`,
       ].join('\n'),
     )
     .setTimestamp(new Date());

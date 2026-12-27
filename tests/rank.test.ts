@@ -50,23 +50,23 @@ describe('rankSortScore', () => {
 
 describe('detectRankChange', () => {
   it('detecta ascenso de división', () => {
-    const change = detectRankChange(rank('GOLD', 'IV'), rank('GOLD', 'III'));
-    expect(change?.kind).toBe('promoted');
+    const cambio = detectRankChange(rank('GOLD', 'IV'), rank('GOLD', 'III'));
+    expect(cambio?.kind).toBe('promoted');
   });
 
   it('detecta descenso de división', () => {
-    const change = detectRankChange(rank('GOLD', 'III'), rank('GOLD', 'IV'));
-    expect(change?.kind).toBe('demoted');
+    const cambio = detectRankChange(rank('GOLD', 'III'), rank('GOLD', 'IV'));
+    expect(cambio?.kind).toBe('demoted');
   });
 
   it('detecta primer rango de la temporada', () => {
-    const change = detectRankChange(rank(null, null), rank('IRON', 'IV'));
-    expect(change?.kind).toBe('placed');
+    const cambio = detectRankChange(rank(null, null), rank('IRON', 'IV'));
+    expect(cambio?.kind).toBe('placed');
   });
 
   it('detecta pérdida de rango', () => {
-    const change = detectRankChange(rank('GOLD', 'IV'), rank(null, null));
-    expect(change?.kind).toBe('unranked');
+    const cambio = detectRankChange(rank('GOLD', 'IV'), rank(null, null));
+    expect(cambio?.kind).toBe('unranked');
   });
 
   it('no hay cambio entre el mismo rango', () => {

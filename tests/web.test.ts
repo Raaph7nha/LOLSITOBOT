@@ -17,46 +17,46 @@ import {
 } from '../src/web/session.js';
 import { buildClashFallbackImagePrompt } from '../src/web/clashPoster.js';
 
-const SECRET = 'secreto-de-prueba';
+const SECRETO = 'secreto-de-prueba';
 
-function payload(overrides: Partial<ReturnType<typeof createSessionPayload>> = {}) {
+function payload(sobrescrituras: Partial<ReturnType<typeof createSessionPayload>> = {}) {
   return {
     ...createSessionPayload({ id: '1557880079407906909', username: 'rafa', avatar: null }, true),
-    ...overrides,
+    ...sobrescrituras,
   };
 }
 
 describe('sesiones HMAC-SHA256 del portal web', () => {
   it('firma y verifica un token de sesión válido', () => {
-    const token = signSessionToken(payload(), SECRET);
-    const verified = verifySessionToken(token, SECRET);
-    expect(verified).not.toBeNull();
-    expect(verified?.sub).toBe('1557880079407906909');
-    expect(verified?.username).toBe('rafa');
-    expect(verified?.linked).toBe(true);
+    const token = signSessionToken(payload(), SECRETO);
+    const verificado = verifySessionToken(token, SECRETO);
+    expect(verificado).not.toBeNull();
+    expect(verificado?.sub).toBe('1557880079407906909');
+    expect(verificado?.username).toBe('rafa');
+    expect(verificado?.linked).toBe(true);
   });
 
   it('rechaza tokens alterados (firma o payload)', () => {
-    const token = signSessionToken(payload(), SECRET);
+    const token = signSessionToken(payload(), SECRETO);
     const [body, signature] = token.split('.');
-    expect(verifySessionToken(`${body}.x${signature}`, SECRET)).toBeNull();
+    expect(verifySessionToken(`${body}.x${signature}`, SECRETO)).toBeNull();
 
-    const forged = signSessionToken(payload({ linked: false }), 'otro-secreto');
-    expect(verifySessionToken(forged, SECRET)).toBeNull();
+    const tokenFalso = signSessionToken(payload({ linked: false }), 'otro-secreto');
+    expect(verifySessionToken(tokenFalso, SECRETO)).toBeNull();
   });
 
   it('rechaza tokens expirados', () => {
     const expired = signSessionToken(
       payload({ exp: Math.floor(Date.now() / 1000) - 10 }),
-      SECRET,
+      SECRETO,
     );
-    expect(verifySessionToken(expired, SECRET)).toBeNull();
+    expect(verifySessionToken(expired, SECRETO)).toBeNull();
   });
 
   it('rechaza basura y tokens sin estructura', () => {
-    expect(verifySessionToken('', SECRET)).toBeNull();
-    expect(verifySessionToken('sin-puntos', SECRET)).toBeNull();
-    expect(verifySessionToken('bm90LWpzb24.anhm', SECRET)).toBeNull();
+    expect(verifySessionToken('', SECRETO)).toBeNull();
+    expect(verifySessionToken('sin-puntos', SECRETO)).toBeNull();
+    expect(verifySessionToken('bm90LWpzb24.anhm', SECRETO)).toBeNull();
   });
 });
 

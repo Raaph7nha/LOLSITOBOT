@@ -17,13 +17,13 @@ const baseEnv = {
   DATABASE_URL: 'postgresql://usuario:clave@localhost:5432/lolbot',
 };
 
-function geminiEnv(overrides: Record<string, string> = {}): NodeJS.ProcessEnv {
-  return { ...baseEnv, GEMINI_API_KEY: 'aiza-test-key', ...overrides } as NodeJS.ProcessEnv;
+function geminiEnv(sobrescrituras: Record<string, string> = {}): NodeJS.ProcessEnv {
+  return { ...baseEnv, GEMINI_API_KEY: 'aiza-test-key', ...sobrescrituras } as NodeJS.ProcessEnv;
 }
 
 const fetchMock = vi.fn();
 
-function jsonResponse(body: unknown, status = 200): Response {
+function respuestaJson(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: { 'Content-Type': 'application/json' },
@@ -80,7 +80,7 @@ describe('generateEventBanner', () => {
 
   it('extrae la imagen inlineData de generateContent', async () => {
     fetchMock.mockResolvedValueOnce(
-      jsonResponse({
+      respuestaJson({
         candidates: [
           {
             content: {
@@ -121,7 +121,7 @@ describe('generateEventBanner', () => {
     fetchMock
       .mockResolvedValueOnce(new Response('bad request', { status: 400 }))
       .mockResolvedValueOnce(
-        jsonResponse({
+        respuestaJson({
           candidates: [
             { content: { parts: [{ inlineData: { mimeType: 'image/png', data: 'AAA=' } }] } },
           ],
@@ -137,7 +137,7 @@ describe('generateEventBanner', () => {
 
   it('si la respuesta no trae inlineData devuelve null con WARN', async () => {
     fetchMock.mockResolvedValueOnce(
-      jsonResponse({ candidates: [{ content: { parts: [{ text: 'sin imagen' }] } }] }),
+      respuestaJson({ candidates: [{ content: { parts: [{ text: 'sin imagen' }] } }] }),
     );
     const config = loadConfig(geminiEnv());
     await expect(generateEventBanner(config, 'prompt')).resolves.toBeNull();
@@ -164,29 +164,29 @@ describe('generateEventCopy', () => {
 
   it('devuelve el texto generado recortado y sin espacios sobrantes', async () => {
     fetchMock.mockResolvedValueOnce(
-      jsonResponse({
+      respuestaJson({
         candidates: [{ content: { parts: [{ text: '  ¡La grieta tiembla!  ' }] } }],
       }),
     );
     const config = loadConfig(geminiEnv());
-    const copy = await generateEventCopy(config, {
+    const texto = await generateEventCopy(config, {
       title: 'Noche de ARAM',
       kindLabel: 'evento personalizado',
       startsAtLabel: '20/12/2026 21:00',
     });
-    expect(copy).toBe('¡La grieta tiembla!');
+    expect(texto).toBe('¡La grieta tiembla!');
   });
 
-  it('limita el copy a 500 caracteres', async () => {
+  it('limita el texto a 500 caracteres', async () => {
     fetchMock.mockResolvedValueOnce(
-      jsonResponse({
+      respuestaJson({
         candidates: [{ content: { parts: [{ text: 'x'.repeat(600) }] } }],
       }),
     );
     const config = loadConfig(geminiEnv());
-    const copy = await generateEventCopy(config, { title: 'T', kindLabel: 'evento' });
-    expect(copy).not.toBeNull();
-    expect(copy?.length).toBe(500);
+    const texto = await generateEventCopy(config, { title: 'T', kindLabel: 'evento' });
+    expect(texto).not.toBeNull();
+    expect(texto?.length).toBe(500);
   });
 
   it('con 403 devuelve null sin lanzar (el evento sigue su flujo)', async () => {

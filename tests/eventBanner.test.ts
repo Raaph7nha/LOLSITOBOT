@@ -19,8 +19,8 @@ const fetchMock = vi.fn();
 let consoleInfo: MockInstance;
 let consoleWarn: MockInstance;
 
-function geminiConfig(overrides: Record<string, string> = {}): NodeJS.ProcessEnv {
-  return { ...baseEnv, GEMINI_API_KEY: 'aiza-test-key', ...overrides } as NodeJS.ProcessEnv;
+function geminiConfig(sobrescrituras: Record<string, string> = {}): NodeJS.ProcessEnv {
+  return { ...baseEnv, GEMINI_API_KEY: 'aiza-test-key', ...sobrescrituras } as NodeJS.ProcessEnv;
 }
 
 function stubCloudinaryEnv(): void {
@@ -29,7 +29,7 @@ function stubCloudinaryEnv(): void {
   vi.stubEnv('CLOUDINARY_API_SECRET', 'test-api-secret');
 }
 
-function geminiImageResponse(): Response {
+function respuestaImagenGemini(): Response {
   return new Response(
     JSON.stringify({
       candidates: [
@@ -40,28 +40,28 @@ function geminiImageResponse(): Response {
   );
 }
 
-function cloudinaryResponse(secureUrl: string, publicId: string): Response {
+function respuestaCloudinary(secureUrl: string, publicId: string): Response {
   return new Response(JSON.stringify({ secure_url: secureUrl, public_id: publicId }), {
     status: 200,
     headers: { 'Content-Type': 'application/json' },
   });
 }
 
-function makeFakeStore(
-  initial: Record<string, { secureUrl: string; publicId: string }> = {},
+function crearAlmacenFalso(
+  inicial: Record<string, { secureUrl: string; publicId: string }> = {},
 ) {
-  const saved: Array<{ bannerHash: string; secureUrl: string; publicId: string }> = [];
+  const guardados: Array<{ bannerHash: string; secureUrl: string; publicId: string }> = [];
   return {
-    saved,
+    guardados,
     async getEventBannerByHash(bannerHash: string) {
-      return initial[bannerHash] ?? null;
+      return inicial[bannerHash] ?? null;
     },
-    async saveEventBanner(entry: {
+    async saveEventBanner(entrada: {
       bannerHash: string;
       secureUrl: string;
       publicId: string;
     }) {
-      saved.push(entry);
+      guardados.push(entrada);
     },
   };
 }
@@ -80,31 +80,31 @@ afterEach(() => {
 });
 
 describe('getOrCreateEventBanner: Gemini → Cloudinary → caché Neon', () => {
-  it('sin GEMINI_API_KEY: kind none, log "[banner] skipping" y cero llamadas de red', async () => {
+  it('sin GEMINI_API_KEY: kind none, log "[banner] omitido" y cero llamadas de red', async () => {
     const config = loadConfig({ ...baseEnv } as NodeJS.ProcessEnv);
-    const outcome = await getOrCreateEventBanner(config, { title: 'Clash de amigos' }, null);
-    expect(outcome).toEqual({ kind: 'none' });
+    const resultado = await getOrCreateEventBanner(config, { title: 'Clash de amigos' }, null);
+    expect(resultado).toEqual({ kind: 'none' });
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(consoleInfo).toHaveBeenCalledWith('[banner] skipping: missing GEMINI_API_KEY');
+    expect(consoleInfo).toHaveBeenCalledWith('[banner] omitido: falta GEMINI_API_KEY');
   });
 
-  it('Gemini con 403 (cuota): kind none y log "[banner] gemini failed: 403 ..."', async () => {
+  it('Gemini con 403 (cuota): kind none y log "[banner] gemini falló: 403 ..."', async () => {
     const config = loadConfig(geminiConfig());
     fetchMock.mockResolvedValueOnce(new Response('quota exceeded', { status: 403 }));
-    const outcome = await getOrCreateEventBanner(config, { title: 'Clash' }, null);
-    expect(outcome).toEqual({ kind: 'none' });
+    const resultado = await getOrCreateEventBanner(config, { title: 'Clash' }, null);
+    expect(resultado).toEqual({ kind: 'none' });
     expect(consoleWarn).toHaveBeenCalledWith(
-      expect.stringContaining('[banner] gemini failed: 403'),
+      expect.stringContaining('[banner] gemini falló: 403'),
     );
   });
 
   it('Gemini con 429 (rate limit): kind none y log de diagnóstico', async () => {
     const config = loadConfig(geminiConfig());
     fetchMock.mockResolvedValueOnce(new Response('rate limited', { status: 429 }));
-    const outcome = await getOrCreateEventBanner(config, { title: 'Clash' }, null);
-    expect(outcome).toEqual({ kind: 'none' });
+    const resultado = await getOrCreateEventBanner(config, { title: 'Clash' }, null);
+    expect(resultado).toEqual({ kind: 'none' });
     expect(consoleWarn).toHaveBeenCalledWith(
-      expect.stringContaining('[banner] gemini failed: 429'),
+      expect.stringContaining('[banner] gemini falló: 429'),
     );
   });
 
@@ -113,95 +113,95 @@ describe('getOrCreateEventBanner: Gemini → Cloudinary → caché Neon', () => 
     fetchMock.mockRejectedValueOnce(
       Object.assign(new Error('The operation was aborted'), { name: 'TimeoutError' }),
     );
-    const outcome = await getOrCreateEventBanner(config, { title: 'Clash' }, null);
-    expect(outcome).toEqual({ kind: 'none' });
+    const resultado = await getOrCreateEventBanner(config, { title: 'Clash' }, null);
+    expect(resultado).toEqual({ kind: 'none' });
     expect(consoleWarn).toHaveBeenCalledWith(
-      expect.stringContaining('[banner] gemini failed: timeout'),
+      expect.stringContaining('[banner] gemini falló: timeout'),
     );
   });
 
-  it('pipeline completo: sube a Cloudinary, cachéa la URL y loguea "[banner] ready"', async () => {
+  it('pipeline completo: sube a Cloudinary, cachéa la URL y loguea "[banner] listo"', async () => {
     const config = loadConfig(geminiConfig());
     stubCloudinaryEnv();
     fetchMock
-      .mockResolvedValueOnce(geminiImageResponse())
+      .mockResolvedValueOnce(respuestaImagenGemini())
       .mockResolvedValueOnce(
-        cloudinaryResponse('https://res.cloudinary.com/x/a.png', 'ligoleyen/events/a'),
+        respuestaCloudinary('https://res.cloudinary.com/x/a.png', 'ligoleyen/events/a'),
       );
-    const store = makeFakeStore();
+    const almacen = crearAlmacenFalso();
 
-    const outcome = await getOrCreateEventBanner(config, { title: 'Clash de amigos' }, store);
-    expect(outcome).toEqual({
+    const resultado = await getOrCreateEventBanner(config, { title: 'Clash de amigos' }, almacen);
+    expect(resultado).toEqual({
       kind: 'url',
       secureUrl: 'https://res.cloudinary.com/x/a.png',
       publicId: 'ligoleyen/events/a',
       fromCache: false,
     });
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(consoleInfo).toHaveBeenCalledWith('[banner] ready: https://res.cloudinary.com/x/a.png');
+    expect(consoleInfo).toHaveBeenCalledWith('[banner] listo: https://res.cloudinary.com/x/a.png');
     // Solo se persiste la URL/public_id (nunca el binario).
-    expect(store.saved).toHaveLength(1);
-    expect(store.saved[0]?.bannerHash).toBe(
+    expect(almacen.guardados).toHaveLength(1);
+    expect(almacen.guardados[0]?.bannerHash).toBe(
       computeBannerHash(Buffer.from(GEMINI_IMAGE_BASE64, 'base64')),
     );
-    expect(JSON.stringify(store.saved[0])).not.toContain(GEMINI_IMAGE_BASE64);
+    expect(JSON.stringify(almacen.guardados[0])).not.toContain(GEMINI_IMAGE_BASE64);
   });
 
   it('acierto de caché: no llama a Cloudinary y reutiliza la URL (fromCache)', async () => {
     const config = loadConfig(geminiConfig());
     stubCloudinaryEnv();
-    const generated = Buffer.from(GEMINI_IMAGE_BASE64, 'base64');
-    const store = makeFakeStore({
-      [computeBannerHash(generated)]: {
+    const imagenGenerada = Buffer.from(GEMINI_IMAGE_BASE64, 'base64');
+    const almacen = crearAlmacenFalso({
+      [computeBannerHash(imagenGenerada)]: {
         secureUrl: 'https://res.cloudinary.com/x/cached.png',
         publicId: 'p/cached',
       },
     });
 
     // Gemini genera la imagen; la caché (misma hash) evita la subida.
-    fetchMock.mockResolvedValueOnce(geminiImageResponse());
-    const outcome = await getOrCreateEventBanner(config, { title: 'Clash' }, store);
-    expect(outcome).toEqual({
+    fetchMock.mockResolvedValueOnce(respuestaImagenGemini());
+    const resultado = await getOrCreateEventBanner(config, { title: 'Clash' }, almacen);
+    expect(resultado).toEqual({
       kind: 'url',
       secureUrl: 'https://res.cloudinary.com/x/cached.png',
       publicId: 'p/cached',
       fromCache: true,
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(consoleInfo).toHaveBeenCalledWith('[banner] ready: https://res.cloudinary.com/x/cached.png');
-    expect(store.saved).toHaveLength(0);
+    expect(consoleInfo).toHaveBeenCalledWith('[banner] listo: https://res.cloudinary.com/x/cached.png');
+    expect(almacen.guardados).toHaveLength(0);
   });
 
   it('Gemini OK sin credenciales de Cloudinary: fallback "attachment" + log informativo', async () => {
     const config = loadConfig(geminiConfig());
-    fetchMock.mockResolvedValueOnce(geminiImageResponse());
+    fetchMock.mockResolvedValueOnce(respuestaImagenGemini());
 
-    const outcome = await getOrCreateEventBanner(config, { title: 'Clash' }, null);
-    expect(outcome.kind).toBe('attachment');
-    if (outcome.kind === 'attachment') {
-      expect(Buffer.isBuffer(outcome.buffer)).toBe(true);
-      expect(outcome.buffer.toString('utf8')).toBe('foto-png');
+    const resultado = await getOrCreateEventBanner(config, { title: 'Clash' }, null);
+    expect(resultado.kind).toBe('attachment');
+    if (resultado.kind === 'attachment') {
+      expect(Buffer.isBuffer(resultado.buffer)).toBe(true);
+      expect(resultado.buffer.toString('utf8')).toBe('foto-png');
     }
     expect(consoleInfo).toHaveBeenCalledWith(
-      expect.stringContaining('[banner] cloudinary not configured'),
+      expect.stringContaining('[banner] cloudinary no configurado'),
     );
   });
 
-  it('Gemini OK con Cloudinary 500: fallback "attachment" + log "[banner] cloudinary upload failed"', async () => {
+  it('Gemini OK con Cloudinary 500: fallback "attachment" + log "[banner] subida a cloudinary falló"', async () => {
     const config = loadConfig(geminiConfig());
     stubCloudinaryEnv();
     fetchMock
-      .mockResolvedValueOnce(geminiImageResponse())
+      .mockResolvedValueOnce(respuestaImagenGemini())
       .mockResolvedValueOnce(new Response('boom', { status: 500 }));
 
-    const outcome = await getOrCreateEventBanner(config, { title: 'Clash' }, null);
-    expect(outcome.kind).toBe('attachment');
+    const resultado = await getOrCreateEventBanner(config, { title: 'Clash' }, null);
+    expect(resultado.kind).toBe('attachment');
     expect(consoleWarn).toHaveBeenCalledWith(
-      expect.stringContaining('[banner] cloudinary upload failed: HTTP 500'),
+      expect.stringContaining('[banner] subida a cloudinary falló: HTTP 500'),
     );
   });
 
-  it('Gemini sin imagen (solo texto): kind none y log "[banner] gemini failed"', async () => {
+  it('Gemini sin imagen (solo texto): kind none y log "[banner] gemini falló"', async () => {
     const config = loadConfig(geminiConfig());
     fetchMock.mockResolvedValueOnce(
       new Response(
@@ -209,10 +209,10 @@ describe('getOrCreateEventBanner: Gemini → Cloudinary → caché Neon', () => 
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       ),
     );
-    const outcome = await getOrCreateEventBanner(config, { title: 'Clash' }, null);
-    expect(outcome).toEqual({ kind: 'none' });
+    const resultado = await getOrCreateEventBanner(config, { title: 'Clash' }, null);
+    expect(resultado).toEqual({ kind: 'none' });
     expect(consoleWarn).toHaveBeenCalledWith(
-      expect.stringContaining('[banner] gemini failed:'),
+      expect.stringContaining('[banner] gemini falló:'),
     );
   });
 });

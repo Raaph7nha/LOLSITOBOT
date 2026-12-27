@@ -78,24 +78,24 @@ describe('getDuoVerdict', () => {
   });
 
   it('winrate alto es dúo de oro', () => {
-    const verdict = getDuoVerdict({
+    const veredicto = getDuoVerdict({
       games: 10,
       wins: 8,
       losses: 2,
       winRate: 0.8,
       combinedKda: 4,
     });
-    expect(verdict.title).toBe('Dúo de oro');
+    expect(veredicto.title).toBe('Dúo de oro');
   });
 
   it('winrate bajo son dúos malditos', () => {
-    const verdict = getDuoVerdict({
+    const veredicto = getDuoVerdict({
       games: 10,
       wins: 2,
       losses: 8,
       winRate: 0.2,
       combinedKda: 1,
     });
-    expect(verdict.title).toBe('Dúos malditos');
+    expect(veredicto.title).toBe('Dúos malditos');
   });
 });

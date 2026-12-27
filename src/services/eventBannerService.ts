@@ -50,7 +50,7 @@ export async function getOrCreateEventBanner(
 ): Promise<EventBannerOutcome> {
   // 1) Gemini: generación del banner (opcional; sin key se omite en silencio).
   if (!isGeminiEnabled(config)) {
-    console.info('[banner] skipping: missing GEMINI_API_KEY');
+    console.info('[banner] omitido: falta GEMINI_API_KEY');
     return { kind: 'none' };
   }
 
@@ -61,13 +61,13 @@ export async function getOrCreateEventBanner(
   if (!gemini.ok) {
     if (gemini.reason === 'no-image') {
       console.warn(
-        `[banner] gemini failed: ${gemini.message}${
+        `[banner] gemini falló: ${gemini.message}${
           gemini.blockReason ? ` (blockReason: ${gemini.blockReason})` : ''
         }`,
       );
     } else {
       const statusPart = gemini.status !== null ? `${gemini.status} ` : '';
-      console.warn(`[banner] gemini failed: ${statusPart}${gemini.message}`);
+      console.warn(`[banner] gemini falló: ${statusPart}${gemini.message}`);
     }
     return { kind: 'none' };
   }
@@ -78,17 +78,17 @@ export async function getOrCreateEventBanner(
 
   if (resolution.status === 'not-configured') {
     console.info(
-      '[banner] cloudinary not configured: attaching buffer once to Discord (set CLOUDINARY_* to host banners)',
+      '[banner] cloudinary no configurado: se adjunta el buffer una vez a Discord (configura CLOUDINARY_* para hospedar banners)',
     );
     return { kind: 'attachment', buffer };
   }
   if (resolution.status === 'failed') {
-    console.warn(`[banner] cloudinary upload failed: ${resolution.message}`);
+    console.warn(`[banner] subida a cloudinary falló: ${resolution.message}`);
     return { kind: 'attachment', buffer };
   }
 
   // 3) Lista: el llamador aplica `.setImage(secureUrl)` en el embed.
-  console.info(`[banner] ready: ${resolution.secureUrl}`);
+  console.info(`[banner] listo: ${resolution.secureUrl}`);
   return {
     kind: 'url',
     secureUrl: resolution.secureUrl,

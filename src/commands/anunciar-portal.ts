@@ -122,13 +122,13 @@ export function buildPortalAnnouncementEmbed(): EmbedBuilder {
 
 /** Fecha legible (America/Bogota) del registro one-shot. */
 function formatAnnouncedAt(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '';
+  const fecha = new Date(iso);
+  if (Number.isNaN(fecha.getTime())) return '';
   return new Intl.DateTimeFormat('es-CO', {
     dateStyle: 'medium',
     timeStyle: 'short',
     timeZone: 'America/Bogota',
-  }).format(date);
+  }).format(fecha);
 }
 
 /**
@@ -196,7 +196,7 @@ export async function handleAnunciarPortalButton(
     }
 
     // Publicación real: @everyone en el contenido + parse explícito.
-    const message = await channel.send({
+    const mensaje = await channel.send({
       content: buildAnnouncementContent(),
       embeds: [buildPortalAnnouncementEmbed()],
       allowedMentions: { parse: ['everyone'] },
@@ -210,8 +210,8 @@ export async function handleAnunciarPortalButton(
         ONE_SHOT_CACHE_KEY,
         {
           announcedAt: new Date().toISOString(),
-          channelId: message.channelId,
-          messageId: message.id,
+          channelId: mensaje.channelId,
+          messageId: mensaje.id,
         },
         ONE_SHOT_TTL_SECONDS,
       )
@@ -220,8 +220,8 @@ export async function handleAnunciarPortalButton(
       );
 
     logger.info('[portal] anuncio one-shot del portal publicado', {
-      channelId: message.channelId,
-      messageId: message.id,
+      channelId: mensaje.channelId,
+      messageId: mensaje.id,
       repetir: permitirRepetir,
       executedBy: interaction.user.id,
     });
@@ -229,8 +229,8 @@ export async function handleAnunciarPortalButton(
     const guildId = interaction.guildId ?? context.config.discordGuildId;
     await interaction.editReply({
       content:
-        `✅ Anuncio publicado con @everyone en <#${message.channelId}> · ` +
-        `[ver mensaje](https://discord.com/channels/${guildId}/${message.channelId}/${message.id})`,
+        `✅ Anuncio publicado con @everyone en <#${mensaje.channelId}> · ` +
+        `[ver mensaje](https://discord.com/channels/${guildId}/${mensaje.channelId}/${mensaje.id})`,
       embeds: [],
       components: [],
     });
@@ -248,6 +248,6 @@ export async function handleAnunciarPortalButton(
   }
 }
 
-/** Export for use by other modules that need to register commands */
-// Note: This command is deprecated and no longer exported as a slash command
-// but the button handler is kept for existing messages
+/** Exportaciones para que otros módulos que necesiten registrar comandos las usen. */
+// Nota: este comando está obsoleto y ya no se exporta como slash command,
+// pero se conserva el manejador del botón para los mensajes existentes.

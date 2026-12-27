@@ -75,7 +75,7 @@ export function buildClashFallbackImagePrompt(championNames: readonly string[]):
 }
 
 /** Resumen legible del roster por línea (para el embed del anuncio). */
-function rosterLines(roster: ClashRoster): string[] {
+function lineasDelRoster(roster: ClashRoster): string[] {
   return CLASH_ROLES.map((role) => {
     const slot = roster.slots[role];
     const champion = slot?.championName ? ` — ${slot.championName}` : '';
@@ -130,7 +130,7 @@ export async function runClashFullRosterPipeline(
   let posterUrl: string | null = null;
   const cfConfig = readCloudflareImageConfig();
   if (cfConfig) {
-    console.info(`[clash] generating poster with Cloudflare Workers AI (${cfConfig.model})`);
+    console.info(`[clash] generando el póster con Cloudflare Workers AI (${cfConfig.model})`);
     const buffer = await generateWithCloudflare(cfConfig, prompt);
     if (buffer) {
       const uploaded = await uploadEventBanner(
@@ -140,17 +140,17 @@ export async function runClashFullRosterPipeline(
       );
       if (uploaded.ok) {
         posterUrl = uploaded.result.secureUrl;
-        console.info(`[clash] uploaded to Cloudinary: ${posterUrl}`);
+        console.info(`[clash] subido a Cloudinary: ${posterUrl}`);
       } else {
-        console.warn(`[clash] cloudinary upload failed: ${uploaded.message}`);
+        console.warn(`[clash] subida a cloudinary falló: ${uploaded.message}`);
       }
     }
   } else {
-    console.info('[clash] cloudflare not configured; using Data Dragon splash fallback');
+    console.info('[clash] cloudflare no configurado; se usa el fallback de splash de Data Dragon');
   }
   if (!posterUrl && championNames.length > 0) {
     posterUrl = dataDragonSplashUrl(normalizeChampionSplashKey(championNames[0] as string));
-    console.info(`[clash] fallback to Data Dragon: ${posterUrl}`);
+    console.info(`[clash] fallback a Data Dragon: ${posterUrl}`);
   }
 
   if (posterUrl) {
@@ -159,7 +159,7 @@ export async function runClashFullRosterPipeline(
 
   // 5) Anuncio oficial en #clash-torneos mencionando a los 5 integrantes
   //    (destino fijo intacto: respaldo/paralelo de la galería del foro).
-  await announceClashRoster(ctx, roster, posterUrl, content?.hypeCopy ?? null);
+  await anunciarRosterClash(ctx, roster, posterUrl, content?.hypeCopy ?? null);
 
   // 6) Tarjeta visual opcional en la galería del foro (post "⚔️ Clash 5/5"
   //    con la etiqueta `Clash` auto-asignada por nombre). Nunca lanza.
@@ -172,12 +172,12 @@ export async function runClashFullRosterPipeline(
       imageUrl: posterUrl,
       color: COLORS.gold,
       tag: 'Clash',
-      fields: [{ name: '🛡️ Estandartes', value: rosterLines(roster).join('\n') }],
+      fields: [{ name: '🛡️ Estandartes', value: lineasDelRoster(roster).join('\n') }],
       footer: 'Generado automáticamente por el portal web de LIGOLEYEN',
     });
   }
 
-  console.info('[clash] poster pipeline finished', {
+  console.info('[clash] pipeline del póster finalizado', {
     rosterId: roster.id,
     posterUrl,
     hasHypeCopy: content?.hypeCopy != null,
@@ -189,7 +189,7 @@ export async function runClashFullRosterPipeline(
  * generó) y las 5 menciones. Guarda el `discord_message_id` del anuncio.
  * Nunca lanza.
  */
-async function announceClashRoster(
+async function anunciarRosterClash(
   ctx: WebContext,
   roster: ClashRoster,
   posterUrl: string | null,
@@ -214,7 +214,7 @@ async function announceClashRoster(
       hypeCopy ??
         '¡Las 5 líneas están ocupadas! El roster oficial de Clash ya tiene escuadra completa.',
     )
-    .addFields({ name: '🛡️ Estandartes', value: rosterLines(roster).join('\n'), inline: false })
+    .addFields({ name: '🛡️ Estandartes', value: lineasDelRoster(roster).join('\n'), inline: false })
     .setFooter({ text: 'Generado automáticamente por el portal web de LIGOLEYEN' })
     .setTimestamp();
   if (posterUrl) embed.setImage(posterUrl);
@@ -227,17 +227,17 @@ async function announceClashRoster(
       });
       return;
     }
-    const message = await channel.send({
+    const mensaje = await channel.send({
       content: memberIds.map((id) => `<@${id}>`).join(' '),
       embeds: [embed],
       allowedMentions: { users: memberIds },
     });
     await ctx.services.database
-      .setClashRosterMessageId(roster.id, message.id)
+      .setClashRosterMessageId(roster.id, mensaje.id)
       .catch(() => undefined);
     logger.info('[clash] anuncio 5/5 publicado en #clash-torneos', {
       rosterId: roster.id,
-      messageId: message.id,
+      messageId: mensaje.id,
     });
   } catch (error) {
     logger.error('[clash] no se pudo publicar el anuncio 5/5', { rosterId: roster.id, error });

@@ -11,8 +11,8 @@ export async function execute(
   context: BotContext,
 ): Promise<void> {
   await interaction.deferReply();
-  const entries = await context.leaderboards.getEntries();
-  await interaction.editReply({ embeds: [buildLeaderboardEmbed(entries)] });
+  const entradas = await context.leaderboards.getEntries();
+  await interaction.editReply({ embeds: [buildLeaderboardEmbed(entradas)] });
 }
 
 export const command: SlashCommand = { data, execute };

@@ -16,13 +16,13 @@ function camelizeKey(key: string): string {
 }
 
 export function camelizeKeys(value: OpggValue): OpggValue {
-  if (Array.isArray(value)) return value.map((entry) => camelizeKeys(entry));
+  if (Array.isArray(value)) return value.map((entrada) => camelizeKeys(entrada));
   if (value !== null && typeof value === 'object') {
-    const result: OpggRecord = {};
-    for (const [key, entry] of Object.entries(value)) {
-      result[camelizeKey(key)] = camelizeKeys(entry);
+    const resultado: OpggRecord = {};
+    for (const [key, entrada] of Object.entries(value)) {
+      resultado[camelizeKey(key)] = camelizeKeys(entrada);
     }
-    return result;
+    return resultado;
   }
   return value;
 }
@@ -88,11 +88,11 @@ class Parser {
       );
     }
 
-    const result: OpggRecord = {};
+    const resultado: OpggRecord = {};
     fields.forEach((field, index) => {
-      result[field] = args[index] ?? null;
+      resultado[field] = args[index] ?? null;
     });
-    return result;
+    return resultado;
   }
 
   private parseList(): OpggValue[] {

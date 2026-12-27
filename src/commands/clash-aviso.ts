@@ -100,19 +100,19 @@ export async function execute(
 
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-  const title = interaction.options.getString('titulo', true).trim();
-  const description = interaction.options.getString('descripcion')?.trim() || null;
+  const titulo = interaction.options.getString('titulo', true).trim();
+  const descripcion = interaction.options.getString('descripcion')?.trim() || null;
   const inicioRaw = interaction.options.getString('inicio', true);
-  const startsMs = parseBogotaDateTime(inicioRaw);
+  const inicioMs = parseBogotaDateTime(inicioRaw);
 
-  if (startsMs === null) {
+  if (inicioMs === null) {
     await interaction.editReply({
       content:
         '❌ No entendí la fecha de inicio. Usa el formato `AAAA-MM-DD HH:MM` en hora Colombia (p. ej. `2026-12-20 21:00`).',
     });
     return;
   }
-  if (startsMs <= Date.now()) {
+  if (inicioMs <= Date.now()) {
     await interaction.editReply({
       content: '❌ El inicio debe ser en el futuro. Revisa la fecha/hora (hora Colombia).',
     });
@@ -124,8 +124,8 @@ export async function execute(
   // EVENTS_CHANNEL_ID). Ese mismo channel_id se guarda en clash_events para
   // los recordatorios 24 h / 1 h del scheduler.
   const hubChannelId = context.config.eventsChannelId;
-  const channel = await context.client.channels.fetch(hubChannelId).catch(() => null);
-  if (!channel || !channel.isSendable()) {
+  const canal = await context.client.channels.fetch(hubChannelId).catch(() => null);
+  if (!canal || !canal.isSendable()) {
     await interaction.editReply({
       content: `❌ No puedo publicar en el hub de eventos (<#${hubChannelId}>). Revisa que el bot tenga acceso al canal.`,
     });
@@ -137,32 +137,32 @@ export async function execute(
   // (Gemini → Cloudinary → caché `event_banners`) con logs `[banner] …` de
   // diagnóstico. Best effort y en paralelo: ante cualquier fallo (sin API key,
   // cuota 403/429, timeout >12 s) el aviso se publica igual, sin IA.
-  const [aiCopy, bannerOutcome] = await Promise.all([
-    description === null
+  const [textoIA, resultadoBanner] = await Promise.all([
+    descripcion === null
       ? generateEventCopy(context.config, {
-          title,
+          title: titulo,
           kindLabel: 'Clash del servidor LIGOLEYEN',
-          startsAtLabel: formatBogotaDateTime(startsMs),
+          startsAtLabel: formatBogotaDateTime(inicioMs),
         })
       : Promise.resolve(null),
-    getOrCreateEventBanner(context.config, { title, detail: description }, context.database),
+    getOrCreateEventBanner(context.config, { title: titulo, detail: descripcion }, context.database),
   ]);
-  const finalDescription = description ?? aiCopy;
+  const descripcionFinal = descripcion ?? textoIA;
 
   // URL del banner hostado: se persiste en clash_events para reutilizarla en
   // los recordatorios 24 h / 1 h (sin nuevas llamadas a Gemini/Cloudinary).
   let bannerUrl: string | null = null;
   let bannerPublicId: string | null = null;
-  if (bannerOutcome.kind === 'url') {
-    bannerUrl = bannerOutcome.secureUrl;
-    bannerPublicId = bannerOutcome.publicId;
+  if (resultadoBanner.kind === 'url') {
+    bannerUrl = resultadoBanner.secureUrl;
+    bannerPublicId = resultadoBanner.publicId;
   }
 
   const eventId = await context.database.createClashEvent({
-    title,
-    description: finalDescription,
+    title: titulo,
+    description: descripcionFinal,
     channelId: hubChannelId,
-    startsAt: new Date(startsMs).toISOString(),
+    startsAt: new Date(inicioMs).toISOString(),
     createdBy: interaction.user.id,
     bannerUrl,
     bannerPublicId,
@@ -172,62 +172,62 @@ export async function execute(
   // toleran con WARN y el aviso con botones se publica igualmente). Si se
   // pasó un canal de voz válido se crea como `Voice`; si no, `External` con
   // ubicación descriptiva. El id queda en `clash_events.discord_event_id`.
-  const voiceChannel = interaction.options.getChannel('canal');
-  const eventResult = await createGuildScheduledEvent(guild, {
-    name: title,
-    startsAtMs: startsMs,
-    description: finalDescription,
-    voiceChannelId: voiceChannel?.id ?? null,
+  const canalVoz = interaction.options.getChannel('canal');
+  const resultadoEvento = await createGuildScheduledEvent(guild, {
+    name: titulo,
+    startsAtMs: inicioMs,
+    description: descripcionFinal,
+    voiceChannelId: canalVoz?.id ?? null,
     location: `LoL Friends · hub <#${hubChannelId}>`,
   });
-  if (eventResult) {
-    await context.database.setClashEventDiscordEventId(eventId, eventResult.eventId);
+  if (resultadoEvento) {
+    await context.database.setClashEventDiscordEventId(eventId, resultadoEvento.eventId);
   }
 
-  const clashEmbed = buildClashEmbed(
+  const embedClash = buildClashEmbed(
     {
       id: eventId,
-      title,
-      description: finalDescription,
+      title: titulo,
+      description: descripcionFinal,
       channelId: hubChannelId,
       messageId: null,
-      startsAt: new Date(startsMs).toISOString(),
+      startsAt: new Date(inicioMs).toISOString(),
       createdBy: interaction.user.id,
       status: 'abierto',
       reminder24hSent: false,
       reminder1hSent: false,
       createdAt: new Date().toISOString(),
-      discordEventId: eventResult?.eventId ?? null,
+      discordEventId: resultadoEvento?.eventId ?? null,
       bannerUrl,
       bannerPublicId,
     },
     [],
-    eventResult?.url ?? null,
+    resultadoEvento?.url ?? null,
   );
 
-  const files: AttachmentBuilder[] = [];
-  if (bannerOutcome.kind === 'attachment') {
+  const archivos: AttachmentBuilder[] = [];
+  if (resultadoBanner.kind === 'attachment') {
     // Fallback (sin credenciales de Cloudinary o subida fallida): adjuntar el
     // buffer por única vez en Discord.
-    files.push(new AttachmentBuilder(bannerOutcome.buffer, { name: 'banner.png' }));
-    clashEmbed.setImage('attachment://banner.png');
+    archivos.push(new AttachmentBuilder(resultadoBanner.buffer, { name: 'banner.png' }));
+    embedClash.setImage('attachment://banner.png');
   }
-  const message = await channel.send({
-    embeds: [clashEmbed],
+  const mensaje = await canal.send({
+    embeds: [embedClash],
     components: buildClashButtons(eventId),
-    ...(files.length > 0 ? { files } : {}),
+    ...(archivos.length > 0 ? { files: archivos } : {}),
   });
-  await context.database.setClashEventMessageId(eventId, message.id);
+  await context.database.setClashEventMessageId(eventId, mensaje.id);
 
   await interaction.editReply({
     content: [
-      `✅ Aviso de Clash creado en <#${hubChannelId}>. Inicio: **${formatBogotaDateTime(startsMs)}** (hora Colombia). Recordatorios automáticos 24 h y 1 h antes.`,
-      `📣 Anuncio publicado en <#${hubChannelId}>: ${messageLink(guild.id, hubChannelId, message.id)}`,
-      eventResult
-        ? `📅 Evento nativo de Discord: ${eventResult.url}`
+      `✅ Aviso de Clash creado en <#${hubChannelId}>. Inicio: **${formatBogotaDateTime(inicioMs)}** (hora Colombia). Recordatorios automáticos 24 h y 1 h antes.`,
+      `📣 Anuncio publicado en <#${hubChannelId}>: ${messageLink(guild.id, hubChannelId, mensaje.id)}`,
+      resultadoEvento
+        ? `📅 Evento nativo de Discord: ${resultadoEvento.url}`
         : null,
-      aiCopy ? '✍️ Descripción épica generada con IA (Google AI Studio).' : null,
-      bannerOutcome.kind !== 'none'
+      textoIA ? '✍️ Descripción épica generada con IA (Google AI Studio).' : null,
+      resultadoBanner.kind !== 'none'
         ? bannerUrl
           ? '🎨 Banner del clash subido a Cloudinary (URL guardada en Neon).'
           : '🎨 Banner del clash generado con IA (adjunto único en Discord).'
@@ -241,55 +241,55 @@ export async function execute(
 // ── Embed + botones ─────────────────────────────────────────────────────────
 
 export function buildClashEmbed(
-  event: ClashEvent,
-  signups: readonly ClashSignup[],
-  eventUrl?: string | null,
+  evento: ClashEvent,
+  inscripciones: readonly ClashSignup[],
+  urlEvento?: string | null,
 ): EmbedBuilder {
-  const starters = signups.filter((signup) => signup.role === 'voy');
-  const substitutes = signups.filter((signup) => signup.role === 'suplente');
+  const titulares = inscripciones.filter((signup) => signup.role === 'voy');
+  const suplentes = inscripciones.filter((signup) => signup.role === 'suplente');
 
-  const lines = [
-    `🕘 **Inicio:** ${formatBogotaDateTime(Date.parse(event.startsAt))} (hora Colombia)`,
+  const lineas = [
+    `🕘 **Inicio:** ${formatBogotaDateTime(Date.parse(evento.startsAt))} (hora Colombia)`,
   ];
-  if (eventUrl) {
-    lines.push(`📅 **Evento de Discord:** ${eventUrl}`);
+  if (urlEvento) {
+    lineas.push(`📅 **Evento de Discord:** ${urlEvento}`);
   }
-  if (event.description) {
-    lines.push(`📝 ${escapeMarkdown(event.description)}`);
+  if (evento.description) {
+    lineas.push(`📝 ${escapeMarkdown(evento.description)}`);
   }
-  lines.push('');
-  lines.push(`✅ **Titulares (${starters.length})**`);
-  lines.push(
-    starters.length > 0
-      ? starters.map((signup) => `• <@${signup.discordId}>`).join('\n')
+  lineas.push('');
+  lineas.push(`✅ **Titulares (${titulares.length})**`);
+  lineas.push(
+    titulares.length > 0
+      ? titulares.map((signup) => `• <@${signup.discordId}>`).join('\n')
       : '_Nadie apuntado todavía. ¡Sé el primero con **Voy**!_',
   );
-  lines.push('');
-  lines.push(`🔄 **Suplentes (${substitutes.length})**`);
-  lines.push(
-    substitutes.length > 0
-      ? substitutes.map((signup) => `• <@${signup.discordId}>`).join('\n')
+  lineas.push('');
+  lineas.push(`🔄 **Suplentes (${suplentes.length})**`);
+  lineas.push(
+    suplentes.length > 0
+      ? suplentes.map((signup) => `• <@${signup.discordId}>`).join('\n')
       : '_Sin suplentes por ahora._',
   );
 
   const embed = new EmbedBuilder()
     .setColor(COLORS.brand)
-    .setTitle(`⚔️ ${event.title}`)
-    .setDescription(lines.join('\n'))
-    .setFooter({ text: `Clash #${event.id} · Apúntate con los botones` })
-    .setTimestamp(new Date(event.startsAt));
-  if (event.status === 'cerrado') embed.setColor(COLORS.neutral);
+    .setTitle(`⚔️ ${evento.title}`)
+    .setDescription(lineas.join('\n'))
+    .setFooter({ text: `Clash #${evento.id} · Apúntate con los botones` })
+    .setTimestamp(new Date(evento.startsAt));
+  if (evento.status === 'cerrado') embed.setColor(COLORS.neutral);
   // Banner IA hostado en Cloudinary (clash_events.banner_url): se reutiliza en
   // el aviso inicial, en cada repintado por botones y en los recordatorios.
-  if (event.bannerUrl) embed.setImage(event.bannerUrl);
+  if (evento.bannerUrl) embed.setImage(evento.bannerUrl);
   return embed;
 }
 
 function buildClashButtons(eventId: number): ActionRowBuilder<ButtonBuilder>[] {
-  const row = (customId: string, label: string, emoji: string, style: ButtonStyle) =>
+  const row = (customId: string, etiqueta: string, emoji: string, style: ButtonStyle) =>
     new ButtonBuilder()
       .setCustomId(`clash:${customId}:${eventId}`)
-      .setLabel(label)
+      .setLabel(etiqueta)
       .setEmoji(emoji)
       .setStyle(style);
 
@@ -309,15 +309,15 @@ export async function handleClashButton(
   interaction: ButtonInteraction,
   context: BotContext,
 ): Promise<void> {
-  const [, action, idText] = interaction.customId.split(':');
-  const eventId = Number(idText);
+  const [, accion, textoId] = interaction.customId.split(':');
+  const eventId = Number(textoId);
   if (!Number.isInteger(eventId) || eventId <= 0) {
     await interaction.reply({ content: 'Botón no reconocido.', flags: MessageFlags.Ephemeral });
     return;
   }
 
-  const event = await context.database.getClashEvent(eventId);
-  if (!event || event.status === 'cerrado') {
+  const evento = await context.database.getClashEvent(eventId);
+  if (!evento || evento.status === 'cerrado') {
     await interaction.reply({
       content: '⚠️ Este aviso de Clash ya no está activo (cerrado o inexistente).',
       flags: MessageFlags.Ephemeral,
@@ -325,10 +325,10 @@ export async function handleClashButton(
     return;
   }
 
-  const userId = interaction.user.id;
-  if (action === 'paso') {
-    await context.database.removeClashSignup(eventId, userId);
-    await refreshClashEmbed(context, event, interaction.guild);
+  const idUsuario = interaction.user.id;
+  if (accion === 'paso') {
+    await context.database.removeClashSignup(eventId, idUsuario);
+    await refreshClashEmbed(context, evento, interaction.guild);
     await interaction.reply({
       content: '🚪 Has salido del clash. Si cambias de opinión, vuelve a apuntarte.',
       flags: MessageFlags.Ephemeral,
@@ -336,16 +336,16 @@ export async function handleClashButton(
     return;
   }
 
-  if (action !== 'voy' && action !== 'suplente') {
+  if (accion !== 'voy' && accion !== 'suplente') {
     await interaction.reply({ content: 'Botón no reconocido.', flags: MessageFlags.Ephemeral });
     return;
   }
 
-  await context.database.upsertClashSignup(eventId, userId, action);
-  await refreshClashEmbed(context, event, interaction.guild);
+  await context.database.upsertClashSignup(eventId, idUsuario, accion);
+  await refreshClashEmbed(context, evento, interaction.guild);
   await interaction.reply({
     content:
-      action === 'voy'
+      accion === 'voy'
         ? '✅ ¡Anotado como **titular**! Te recordaremos 24 h y 1 h antes del clash.'
         : '🔄 Anotado como **suplente**. Entrarás si alguien no puede.',
     flags: MessageFlags.Ephemeral,
@@ -355,25 +355,25 @@ export async function handleClashButton(
 /** Vuelve a pintar el embed del aviso en el hub tras un cambio de inscripciones. */
 async function refreshClashEmbed(
   context: BotContext,
-  event: ClashEvent,
+  evento: ClashEvent,
   guild: Guild | null,
 ): Promise<void> {
-  if (!event.messageId) return;
+  if (!evento.messageId) return;
   try {
-    const channel = await context.client.channels.fetch(event.channelId);
-    if (!channel || !channel.isTextBased()) return;
-    const message = await channel.messages.fetch(event.messageId);
-    const signups = await context.database.listClashSignups(event.id);
-    const eventUrl =
-      event.discordEventId && guild
-        ? scheduledEventUrl(guild.id, event.discordEventId)
+    const canal = await context.client.channels.fetch(evento.channelId);
+    if (!canal || !canal.isTextBased()) return;
+    const mensaje = await canal.messages.fetch(evento.messageId);
+    const inscripciones = await context.database.listClashSignups(evento.id);
+    const urlEvento =
+      evento.discordEventId && guild
+        ? scheduledEventUrl(guild.id, evento.discordEventId)
         : null;
-    await message.edit({
-      embeds: [buildClashEmbed(event, signups, eventUrl)],
-      components: buildClashButtons(event.id),
+    await mensaje.edit({
+      embeds: [buildClashEmbed(evento, inscripciones, urlEvento)],
+      components: buildClashButtons(evento.id),
     });
   } catch (error) {
-    logger.warn('No se pudo actualizar el embed del clash', { eventId: event.id, error });
+    logger.warn('No se pudo actualizar el embed del clash', { eventId: evento.id, error });
   }
 }
 

@@ -12,7 +12,7 @@ import { formatRank, rankSortScore } from '../utils/rank.js';
 /** Ventana del reporte semanal (7 días hacia atrás). */
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
-interface WeeklyAgg {
+interface AgregadoSemanal {
   discordId: string;
   games: number;
   wins: number;
@@ -38,12 +38,12 @@ function parsePayload(json: string | null): Partial<MatchReportPayload> | null {
   }
 }
 
-function kdaOf(agg: WeeklyAgg): number {
+function kdaOf(agg: AgregadoSemanal): number {
   return calculateKda(agg.kills, agg.assists, agg.deaths);
 }
 
 /** Agrupa las partidas de la semana por jugador y calcula KDA y rachas. */
-export function aggregateWeekly(rows: readonly WeeklyMatchRow[]): Map<string, WeeklyAgg> {
+export function aggregateWeekly(rows: readonly WeeklyMatchRow[]): Map<string, AgregadoSemanal> {
   const byUser = new Map<string, WeeklyMatchRow[]>();
   for (const row of rows) {
     const list = byUser.get(row.discordId);
@@ -51,9 +51,9 @@ export function aggregateWeekly(rows: readonly WeeklyMatchRow[]): Map<string, We
     else byUser.set(row.discordId, [row]);
   }
 
-  const result = new Map<string, WeeklyAgg>();
+  const resultado = new Map<string, AgregadoSemanal>();
   for (const [discordId, userRows] of byUser) {
-    const agg: WeeklyAgg = {
+    const agg: AgregadoSemanal = {
       discordId,
       games: 0,
       wins: 0,
@@ -96,16 +96,16 @@ export function aggregateWeekly(rows: readonly WeeklyMatchRow[]): Map<string, We
       }
     }
 
-    result.set(discordId, agg);
+    resultado.set(discordId, agg);
   }
-  return result;
+  return resultado;
 }
 
 function mention(discordId: string): string {
   return `<@${discordId}>`;
 }
 
-function aggLine(agg: WeeklyAgg): string {
+function aggLine(agg: AgregadoSemanal): string {
   return `${mention(agg.discordId)} · ${agg.games} ${agg.games === 1 ? 'partida' : 'partidas'} (${agg.wins}V-${agg.losses}D) · KDA ${formatDecimal(kdaOf(agg))}`;
 }
 

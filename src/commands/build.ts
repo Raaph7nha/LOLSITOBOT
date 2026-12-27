@@ -12,8 +12,8 @@ export const data = new SlashCommandBuilder()
   )
   .addStringOption((option) => {
     option.setName('linea').setDescription('Línea; se detecta automáticamente si se omite');
-    for (const role of ROLE_KEYS) {
-      option.addChoices({ name: ROLE_LABELS[role], value: role });
+    for (const rol of ROLE_KEYS) {
+      option.addChoices({ name: ROLE_LABELS[rol], value: rol });
     }
     return option;
   });
@@ -23,10 +23,10 @@ export async function execute(
   context: BotContext,
 ): Promise<void> {
   await interaction.deferReply();
-  const champion = interaction.options.getString('campeon', true);
-  const role = interaction.options.getString('linea') as LeagueRole | null;
-  const view = await context.builds.getBuild(champion, role ?? undefined);
-  await interaction.editReply({ embeds: [buildBuildEmbed(view)] });
+  const campeon = interaction.options.getString('campeon', true);
+  const rol = interaction.options.getString('linea') as LeagueRole | null;
+  const vista = await context.builds.getBuild(campeon, rol ?? undefined);
+  await interaction.editReply({ embeds: [buildBuildEmbed(vista)] });
 }
 
 export const command: SlashCommand = { data, execute };

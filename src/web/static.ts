@@ -56,7 +56,7 @@ const MIME_TYPES: Record<string, string> = {
 };
 
 /** ¿El header `Accept` pide explícitamente HTML (navegación de página)? */
-function acceptsHtml(accept: string | string[] | undefined): boolean {
+function aceptaHtml(accept: string | string[] | undefined): boolean {
   if (!accept) return false;
   const value = Array.isArray(accept) ? accept.join(',') : accept;
   return value
@@ -68,7 +68,7 @@ function acceptsHtml(accept: string | string[] | undefined): boolean {
  * Resuelve `pathname` dentro de `web/dist` evitando path traversal. Devuelve
  * null si la ruta decodificada sale de la raíz (se responde 400).
  */
-function resolveSafePath(pathname: string): string | null {
+function resolverRutaSegura(pathname: string): string | null {
   let decoded: string;
   try {
     decoded = decodeURIComponent(pathname);
@@ -113,7 +113,7 @@ export async function tryServeStatic(
     return false;
   }
 
-  const resolved = resolveSafePath(pathname);
+  const resolved = resolverRutaSegura(pathname);
   if (resolved === null) {
     res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end(method === 'HEAD' ? undefined : 'Ruta inválida.');
@@ -130,7 +130,7 @@ export async function tryServeStatic(
   const requestExtension = path.extname(resolved).toLowerCase();
   if (!stats?.isFile()) {
     // Fallback de router SPA: solo navegación HTML o rutas sin extensión.
-    if (!acceptsHtml(req.headers.accept) && requestExtension !== '') return false;
+    if (!aceptaHtml(req.headers.accept) && requestExtension !== '') return false;
     filePath = path.join(SPA_ROOT, 'index.html');
     stats = await statOrNull(filePath);
     if (!stats?.isFile()) return false;

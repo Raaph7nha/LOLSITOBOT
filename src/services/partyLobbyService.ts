@@ -724,7 +724,7 @@ async function runSquadPosterPipeline(context: BotContext, lobby: PartyLobby): P
   const prompt = content?.imagePrompt ?? buildSquadFallbackImagePrompt(allChampionNames);
   const cfConfig = readCloudflareImageConfig();
   if (cfConfig) {
-    console.info(`[squad] generating poster with Cloudflare Workers AI (${cfConfig.model})`);
+    console.info(`[squad] generando póster con Cloudflare Workers AI (${cfConfig.model})`);
     const buffer = await generateWithCloudflare(cfConfig, prompt);
     if (buffer) {
       const uploaded = await uploadEventBanner(
@@ -734,17 +734,17 @@ async function runSquadPosterPipeline(context: BotContext, lobby: PartyLobby): P
       );
       if (uploaded.ok) {
         posterUrl = uploaded.result.secureUrl;
-        console.info(`[squad] uploaded to Cloudinary: ${posterUrl}`);
+        console.info(`[squad] subido a Cloudinary: ${posterUrl}`);
       } else {
-        console.warn(`[squad] cloudinary upload failed: ${uploaded.message}`);
+        console.warn(`[squad] subida a cloudinary falló: ${uploaded.message}`);
       }
     }
   } else {
-    console.info('[squad] cloudflare not configured; using Data Dragon splash fallback');
+    console.info('[squad] cloudflare no configurado; se usa el fallback de splash de Data Dragon');
   }
   if (!posterUrl) {
     posterUrl = await resolveCreatorSplashFallback(context, fresh);
-    if (posterUrl) console.info(`[squad] fallback to Data Dragon: ${posterUrl}`);
+    if (posterUrl) console.info(`[squad] fallback a Data Dragon: ${posterUrl}`);
   }
 
   if (posterUrl) {
@@ -761,7 +761,7 @@ async function runSquadPosterPipeline(context: BotContext, lobby: PartyLobby): P
     { ...latest, posterUrl: latest.posterUrl ?? posterUrl },
     content?.hypeCopy ?? null,
   );
-  console.info('[squad] poster pipeline finished', {
+  console.info('[squad] pipeline del póster finalizado', {
     lobbyId: fresh.id,
     posterUrl,
     hasHypeCopy: content?.hypeCopy != null,

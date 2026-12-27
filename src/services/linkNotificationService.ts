@@ -33,8 +33,8 @@ export async function sendLinkConfirmationDm(
   linkedByDiscordId: string | null,
 ): Promise<boolean> {
   try {
-    const linked = await context.database.getLinkedUserByDiscordId(targetDiscordId);
-    if (!linked) {
+    const vinculado = await context.database.getLinkedUserByDiscordId(targetDiscordId);
+    if (!vinculado) {
       logger.warn('DM de vinculación omitido: el usuario ya no tiene vínculo', {
         targetDiscordId,
       });
@@ -42,16 +42,16 @@ export async function sendLinkConfirmationDm(
     }
 
     // Carta de perfil actualizada (la misma tarjeta que genera /perfil).
-    const profile = await context.profiles.getProfile(linked);
+    const profile = await context.profiles.getProfile(vinculado);
     const embed = await buildProfileEmbed(profile, context.ddragon);
 
     // Atribución: vinculada por el propio jugador o por un administrador.
     const attribution = await buildLinkAttribution(context, targetDiscordId, linkedByDiscordId);
 
-    const user = await context.client.users.fetch(targetDiscordId);
-    await user.send({
+    const usuario = await context.client.users.fetch(targetDiscordId);
+    await usuario.send({
       content: [
-        `🎉 ¡Tu cuenta de Riot **${linked.gameName}#${linked.tagLine}** quedó vinculada a tu usuario de Discord!`,
+        `🎉 ¡Tu cuenta de Riot **${vinculado.gameName}#${vinculado.tagLine}** quedó vinculada a tu usuario de Discord!`,
         attribution,
         '',
         'Esta es tu carta de perfil actualizada. Explora el servidor con `/perfil`, `/stacks` y `/build`.',
@@ -86,15 +86,15 @@ export async function sendLinkConfirmationDm(
  */
 export async function backfillLinkConfirmationDms(context: BotContext): Promise<void> {
   try {
-    const pending = await context.database.listLinkedUsersPendingDmNotification();
-    if (pending.length === 0) return;
+    const pendientes = await context.database.listLinkedUsersPendingDmNotification();
+    if (pendientes.length === 0) return;
 
     logger.info('Enviando DMs de confirmación a usuarios ya vinculados', {
-      count: pending.length,
+      count: pendientes.length,
     });
-    for (const [index, linked] of pending.entries()) {
+    for (const [index, vinculado] of pendientes.entries()) {
       if (index > 0) await sleep(DM_BACKFILL_PAUSE_MS);
-      await sendLinkConfirmationDm(context, linked.discordId, linked.linkedByDiscordId);
+      await sendLinkConfirmationDm(context, vinculado.discordId, vinculado.linkedByDiscordId);
     }
   } catch (error) {
     logger.warn('Falló el backfill de DMs de vinculación', { error });

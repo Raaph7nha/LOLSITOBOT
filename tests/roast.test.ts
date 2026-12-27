@@ -33,7 +33,7 @@ const LATE_NIGHT_MS = Date.UTC(2026, 11, 19, 8, 0, 0);
 /** 14:00 hora Colombia = 19:00 UTC (día, no dispararía late_night). */
 const DAYTIME_MS = Date.UTC(2026, 11, 19, 19, 0, 0);
 
-function makeParticipant(overrides: Partial<MatchParticipant> = {}): MatchParticipant {
+function crearParticipante(sobrescrituras: Partial<MatchParticipant> = {}): MatchParticipant {
   return {
     puuid: SELF_PUUID,
     teamId: 100,
@@ -44,11 +44,11 @@ function makeParticipant(overrides: Partial<MatchParticipant> = {}): MatchPartic
     assists: 3,
     totalDamageDealtToChampions: 10_000,
     visionScore: 10,
-    ...overrides,
+    ...sobrescrituras,
   };
 }
 
-function makeMatch(participants: MatchParticipant[], gameCreation = DAYTIME_MS): MatchDetails {
+function crearPartida(participants: MatchParticipant[], gameCreation = DAYTIME_MS): MatchDetails {
   return {
     metadata: { matchId: 'match-1', participants: participants.map((p) => p.puuid) },
     info: {
@@ -68,7 +68,7 @@ function makeMatch(participants: MatchParticipant[], gameCreation = DAYTIME_MS):
   };
 }
 
-function makePerformance(overrides: Partial<MatchPerformance> = {}): MatchPerformance {
+function crearRendimiento(sobrescrituras: Partial<MatchPerformance> = {}): MatchPerformance {
   return {
     matchId: 'match-1',
     queueId: 420,
@@ -86,11 +86,11 @@ function makePerformance(overrides: Partial<MatchPerformance> = {}): MatchPerfor
     gameDurationSeconds: 1_500,
     gameCreation: DAYTIME_MS,
     gameVersion: '14.1.1',
-    ...overrides,
+    ...sobrescrituras,
   };
 }
 
-function makeHistoryRow(overrides: Partial<MatchReportRow> = {}): MatchReportRow {
+function crearFilaHistorial(sobrescrituras: Partial<MatchReportRow> = {}): MatchReportRow {
   return {
     matchId: 'other',
     puuid: SELF_PUUID,
@@ -105,7 +105,7 @@ function makeHistoryRow(overrides: Partial<MatchReportRow> = {}): MatchReportRow
     sentAt: null,
     attempts: 0,
     lastError: null,
-    ...overrides,
+    ...sobrescrituras,
   };
 }
 
@@ -127,8 +127,8 @@ describe('roastImageService: normalización de splash y clave de caché', () => 
 
 describe('detectRoastTrigger: situaciones reales de Riot API', () => {
   it('carry_mvp: victoria con KDA >= 5 y 10+ kills', () => {
-    const performance = makePerformance({ win: true, kills: 12, deaths: 2, assists: 6 });
-    const match = makeMatch([makeParticipant({ win: true })]);
+    const performance = crearRendimiento({ win: true, kills: 12, deaths: 2, assists: 6 });
+    const match = crearPartida([crearParticipante({ win: true })]);
     const trigger = detectRoastTrigger({
       discordId: 'discord-yo',
       puuid: SELF_PUUID,
@@ -143,7 +143,7 @@ describe('detectRoastTrigger: situaciones reales de Riot API', () => {
   });
 
   it('carry_mvp: victoria con el mayor daño del equipo', () => {
-    const performance = makePerformance({
+    const performance = crearRendimiento({
       win: true,
       kills: 5,
       deaths: 3,
@@ -151,9 +151,9 @@ describe('detectRoastTrigger: situaciones reales de Riot API', () => {
       damageToChampions: 30_000,
       teamDamage: 50_000,
     });
-    const match = makeMatch([
-      makeParticipant({ win: true, totalDamageDealtToChampions: 30_000 }),
-      makeParticipant({ puuid: 'ally', teamId: 100, win: true, totalDamageDealtToChampions: 12_000 }),
+    const match = crearPartida([
+      crearParticipante({ win: true, totalDamageDealtToChampions: 30_000 }),
+      crearParticipante({ puuid: 'ally', teamId: 100, win: true, totalDamageDealtToChampions: 12_000 }),
     ]);
     const trigger = detectRoastTrigger({
       discordId: 'discord-yo',
@@ -168,12 +168,12 @@ describe('detectRoastTrigger: situaciones reales de Riot API', () => {
   });
 
   it('rough_game: derrota con 10+ muertes', () => {
-    const performance = makePerformance({ win: false, kills: 3, deaths: 11, assists: 2 });
+    const performance = crearRendimiento({ win: false, kills: 3, deaths: 11, assists: 2 });
     const trigger = detectRoastTrigger({
       discordId: 'discord-yo',
       puuid: SELF_PUUID,
       performance,
-      match: makeMatch([makeParticipant({ deaths: 11 })]),
+      match: crearPartida([crearParticipante({ deaths: 11 })]),
       linkedPuuids: new Set([SELF_PUUID]),
       history: [],
       championName: 'Veigar',
@@ -182,17 +182,17 @@ describe('detectRoastTrigger: situaciones reales de Riot API', () => {
   });
 
   it('lose_streak: 3 derrotas seguidas', () => {
-    const performance = makePerformance({ win: false, kills: 4, deaths: 5, assists: 1 });
+    const performance = crearRendimiento({ win: false, kills: 4, deaths: 5, assists: 1 });
     const history = [
-      makeHistoryRow({ matchId: 'match-1', win: false }),
-      makeHistoryRow({ matchId: 'prev-2', win: false }),
-      makeHistoryRow({ matchId: 'prev-3', win: false }),
+      crearFilaHistorial({ matchId: 'match-1', win: false }),
+      crearFilaHistorial({ matchId: 'prev-2', win: false }),
+      crearFilaHistorial({ matchId: 'prev-3', win: false }),
     ];
     const trigger = detectRoastTrigger({
       discordId: 'discord-yo',
       puuid: SELF_PUUID,
       performance,
-      match: makeMatch([makeParticipant()]),
+      match: crearPartida([crearParticipante()]),
       linkedPuuids: new Set([SELF_PUUID]),
       history,
       championName: 'Ahri',
@@ -201,7 +201,7 @@ describe('detectRoastTrigger: situaciones reales de Riot API', () => {
   });
 
   it('late_night: partida iniciada entre 02:00 y 05:00 (America/Bogota)', () => {
-    const performance = makePerformance({
+    const performance = crearRendimiento({
       win: true,
       kills: 3,
       deaths: 5,
@@ -214,16 +214,16 @@ describe('detectRoastTrigger: situaciones reales de Riot API', () => {
       discordId: 'discord-yo',
       puuid: SELF_PUUID,
       performance,
-      match: makeMatch([makeParticipant({ win: true })], LATE_NIGHT_MS),
+      match: crearPartida([crearParticipante({ win: true })], LATE_NIGHT_MS),
       linkedPuuids: new Set([SELF_PUUID]),
-      history: [makeHistoryRow({ matchId: 'match-1', win: true })],
+      history: [crearFilaHistorial({ matchId: 'match-1', win: true })],
       championName: 'Ekko',
     });
     expect(trigger?.triggerType).toBe('late_night');
   });
 
   it('solo_grind: 2+ partidas SoloQ seguidas sin otro miembro vinculado', () => {
-    const performance = makePerformance({
+    const performance = crearRendimiento({
       win: true,
       kills: 4,
       deaths: 5,
@@ -231,13 +231,13 @@ describe('detectRoastTrigger: situaciones reales de Riot API', () => {
       damageToChampions: 8_000,
       teamDamage: 60_000,
     });
-    const match = makeMatch([
-      makeParticipant({ win: true }),
-      makeParticipant({ puuid: 'rival-1', teamId: 200, win: true }),
+    const match = crearPartida([
+      crearParticipante({ win: true }),
+      crearParticipante({ puuid: 'rival-1', teamId: 200, win: true }),
     ]);
     const history = [
-      makeHistoryRow({ matchId: 'match-1', win: true }),
-      makeHistoryRow({ matchId: 'prev-solo', win: false }),
+      crearFilaHistorial({ matchId: 'match-1', win: true }),
+      crearFilaHistorial({ matchId: 'prev-solo', win: false }),
     ];
     const trigger = detectRoastTrigger({
       discordId: 'discord-yo',
@@ -252,7 +252,7 @@ describe('detectRoastTrigger: situaciones reales de Riot API', () => {
   });
 
   it('no dispara si hay otro miembro vinculado en la partida', () => {
-    const performance = makePerformance({
+    const performance = crearRendimiento({
       win: true,
       kills: 4,
       deaths: 5,
@@ -260,9 +260,9 @@ describe('detectRoastTrigger: situaciones reales de Riot API', () => {
       damageToChampions: 8_000,
       teamDamage: 60_000,
     });
-    const match = makeMatch([
-      makeParticipant({ win: true }),
-      makeParticipant({ puuid: OTHER_LINKED_PUUID, teamId: 100, win: true }),
+    const match = crearPartida([
+      crearParticipante({ win: true }),
+      crearParticipante({ puuid: OTHER_LINKED_PUUID, teamId: 100, win: true }),
     ]);
     const trigger = detectRoastTrigger({
       discordId: 'discord-yo',
@@ -270,7 +270,7 @@ describe('detectRoastTrigger: situaciones reales de Riot API', () => {
       performance,
       match,
       linkedPuuids: new Set([SELF_PUUID, OTHER_LINKED_PUUID]),
-      history: [makeHistoryRow({ matchId: 'match-1', win: true })],
+      history: [crearFilaHistorial({ matchId: 'match-1', win: true })],
       championName: 'Thresh',
     });
     expect(trigger).toBeNull();
@@ -280,7 +280,7 @@ describe('detectRoastTrigger: situaciones reales de Riot API', () => {
 describe('generateRoastText (Google AI Studio)', () => {
   const fetchMock = vi.fn();
 
-  function jsonResponse(body: unknown, status = 200): Response {
+  function respuestaJson(body: unknown, status = 200): Response {
     return new Response(JSON.stringify(body), {
       status,
       headers: { 'Content-Type': 'application/json' },
@@ -316,7 +316,7 @@ describe('generateRoastText (Google AI Studio)', () => {
     fetchMock
       .mockResolvedValueOnce(new Response('not found', { status: 404 }))
       .mockResolvedValueOnce(
-        jsonResponse({
+        respuestaJson({
           candidates: [{ content: { parts: [{ text: '<@123> ¡Ese Yasuo carryea como si debiera LP!' }] } }],
         }),
       );
@@ -334,15 +334,15 @@ describe('generateRoastText (Google AI Studio)', () => {
 
     expect(text).toBe('<@123> ¡Ese Yasuo carryea como si debiera LP!');
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    const firstUrl = String(fetchMock.mock.calls[0]?.[0] ?? '');
-    const secondUrl = String(fetchMock.mock.calls[1]?.[0] ?? '');
-    expect(firstUrl).toContain('gemini-3.5-flash-lite:generateContent');
-    expect(secondUrl).toContain('gemini-3-flash-preview:generateContent');
+    const primeraUrl = String(fetchMock.mock.calls[0]?.[0] ?? '');
+    const segundaUrl = String(fetchMock.mock.calls[1]?.[0] ?? '');
+    expect(primeraUrl).toContain('gemini-3.5-flash-lite:generateContent');
+    expect(segundaUrl).toContain('gemini-3-flash-preview:generateContent');
   });
 
   it('añade la mención <@discordId> si el modelo no la incluye y limita a < 240 caracteres', async () => {
     fetchMock.mockResolvedValueOnce(
-      jsonResponse({
+      respuestaJson({
         candidates: [{ content: { parts: [{ text: `"${'x'.repeat(400)}"` }] } }],
       }),
     );
@@ -380,7 +380,7 @@ describe('generateRoastText (Google AI Studio)', () => {
 
 describe('/comentario: contexto general y definición del comando', () => {
   it('buildGeneralRoastContext arma un contexto general de la última partida', () => {
-    const performance = makePerformance({
+    const performance = crearRendimiento({
       win: true,
       kills: 7,
       deaths: 4,

@@ -32,7 +32,7 @@ import type { RankSnapshot } from '../types/riot.js';
 
 // node-postgres devuelve INT8 (BIGINT) como string para no perder precisión.
 // Nuestras columnas BIGINT son marcas de tiempo Unix (ms), seguras como number.
-types.setTypeParser(types.builtins.INT8, (value: string) => Number(value));
+types.setTypeParser(types.builtins.INT8, (valor: string) => Number(valor));
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS linked_users (
@@ -629,9 +629,9 @@ interface CustomEventRecord {
 }
 
 /** JSONB → string[] (descarta elementos que no sean strings). */
-function jsonbToStringArray(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter((item): item is string => typeof item === 'string');
+function jsonbToStringArray(valor: unknown): string[] {
+  if (!Array.isArray(valor)) return [];
+  return valor.filter((item): item is string => typeof item === 'string');
 }
 
 /** Claves de cupo válidas de `party_lobbies.slots` (coinciden con `PartySlotKey`). */
@@ -641,10 +641,10 @@ const PARTY_LOBBY_SLOT_KEYS: readonly string[] = ['top', 'jg', 'mid', 'adc', 'su
 const PARTY_LOBBY_STATUSES: readonly string[] = ['open', 'full', 'closed', 'expired'];
 
 /** JSONB → `Partial<Record<PartySlotKey, string>>` (ignora claves/valores inválidos). */
-function parsePartySlots(value: unknown): PartyLobby['slots'] {
+function parsePartySlots(valor: unknown): PartyLobby['slots'] {
   const slots: PartyLobby['slots'] = {};
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return slots;
-  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+  if (!valor || typeof valor !== 'object' || Array.isArray(valor)) return slots;
+  for (const [key, item] of Object.entries(valor as Record<string, unknown>)) {
     if (PARTY_LOBBY_SLOT_KEYS.includes(key) && typeof item === 'string') {
       slots[key as PartySlotKey] = item;
     }
@@ -653,7 +653,7 @@ function parsePartySlots(value: unknown): PartyLobby['slots'] {
 }
 
 /** JSONB → `ClashRosterSlots` (siempre las 5 claves; ignora entradas inválidas). */
-export function parseClashSlots(value: unknown): ClashRosterSlots {
+export function parseClashSlots(valor: unknown): ClashRosterSlots {
   const slots: ClashRosterSlots = {
     TOP: null,
     JUNGLE: null,
@@ -661,8 +661,8 @@ export function parseClashSlots(value: unknown): ClashRosterSlots {
     BOTTOM: null,
     UTILITY: null,
   };
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return slots;
-  const record = value as Record<string, unknown>;
+  if (!valor || typeof valor !== 'object' || Array.isArray(valor)) return slots;
+  const record = valor as Record<string, unknown>;
   for (const role of CLASH_ROLES) {
     const entry = record[role];
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
@@ -691,9 +691,9 @@ export const EMPTY_CLASH_SLOTS_JSON =
   '{"TOP":null,"JUNGLE":null,"MIDDLE":null,"BOTTOM":null,"UTILITY":null}';
 
 /** TIMESTAMPTZ (Date | string | null) → ISO string | null. */
-function timestamptzToIsoOrNull(value: Date | string | null): string | null {
-  if (value === null) return null;
-  return value instanceof Date ? value.toISOString() : String(value);
+function timestamptzToIsoOrNull(valor: Date | string | null): string | null {
+  if (valor === null) return null;
+  return valor instanceof Date ? valor.toISOString() : String(valor);
 }
 
 interface TempVoiceChannelRecord {
@@ -800,8 +800,8 @@ export class BotDatabase {
   }
 
   private async selectRows<T>(sql: string, params: unknown[] = []): Promise<T[]> {
-    const result = await this.pool.query(sql, params);
-    return result.rows as T[];
+    const resultado = await this.pool.query(sql, params);
+    return resultado.rows as T[];
   }
 
   // ── Usuarios vinculados ──────────────────────────────────────────────────
@@ -835,7 +835,7 @@ export class BotDatabase {
    * para no notificar partidas antiguas. Se ejecuta en una transacción.
    */
   async replaceLinkedAccount(
-    user: Omit<
+    usuario: Omit<
       LinkedUser,
       'historyInitialized' | 'linkedAt' | 'linkedByDiscordId' | 'linkDmNotifiedAt' | 'alertMode'
     >,
@@ -845,19 +845,19 @@ export class BotDatabase {
     linkedByDiscordId: string | null = null,
   ): Promise<void> {
     // Conserva la preferencia de alertas (/alertas) al re-vincular la cuenta.
-    const existing = await this.getLinkedUserByDiscordId(user.discordId);
+    const existing = await this.getLinkedUserByDiscordId(usuario.discordId);
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      await client.query('DELETE FROM match_reports WHERE discord_id = $1', [user.discordId]);
-      await client.query('DELETE FROM linked_users WHERE discord_id = $1', [user.discordId]);
+      await client.query('DELETE FROM match_reports WHERE discord_id = $1', [usuario.discordId]);
+      await client.query('DELETE FROM linked_users WHERE discord_id = $1', [usuario.discordId]);
 
       const now = new Date().toISOString();
       await client.query(LINKED_USER_INSERT_SQL, [
-        user.discordId,
-        user.puuid,
-        user.gameName,
-        user.tagLine,
+        usuario.discordId,
+        usuario.puuid,
+        usuario.gameName,
+        usuario.tagLine,
         historyInitialized ? 1 : 0,
         now,
         linkedByDiscordId,
@@ -865,7 +865,7 @@ export class BotDatabase {
       if (existing) {
         await client.query('UPDATE linked_users SET alert_mode = $1 WHERE discord_id = $2', [
           existing.alertMode,
-          user.discordId,
+          usuario.discordId,
         ]);
       }
 
@@ -876,7 +876,7 @@ export class BotDatabase {
         await client.query(
           MATCH_INSERT_SQL,
           matchReportParams(
-            { matchId, puuid: user.puuid, discordId: user.discordId, status: 'baseline' },
+            { matchId, puuid: usuario.puuid, discordId: usuario.discordId, status: 'baseline' },
             now,
           ),
         );
@@ -987,11 +987,11 @@ export class BotDatabase {
 
   /** Devuelve true si insertó el registro; false si ya existía. */
   async insertMatchReport(report: NewMatchReport): Promise<boolean> {
-    const result = await this.pool.query(
+    const resultado = await this.pool.query(
       MATCH_INSERT_SQL,
       matchReportParams(report, new Date().toISOString()),
     );
-    return (result.rowCount ?? 0) > 0;
+    return (resultado.rowCount ?? 0) > 0;
   }
 
   async listPendingMatchReports(puuid: string): Promise<MatchReportRow[]> {
@@ -1103,8 +1103,8 @@ export class BotDatabase {
   }
 
   async deleteExpiredCache(nowMs: number = Date.now()): Promise<number> {
-    const result = await this.pool.query('DELETE FROM api_cache WHERE expires_at <= $1', [nowMs]);
-    return result.rowCount ?? 0;
+    const resultado = await this.pool.query('DELETE FROM api_cache WHERE expires_at <= $1', [nowMs]);
+    return resultado.rowCount ?? 0;
   }
 
   // ── Canales del bot (bot_channels) ───────────────────────────────────────
@@ -1438,11 +1438,11 @@ export class BotDatabase {
    * vez o tras un reinicio).
    */
   async claimPartyLobbyFull(id: number): Promise<boolean> {
-    const result = await this.pool.query(
+    const resultado = await this.pool.query(
       "UPDATE party_lobbies SET status = 'full' WHERE id = $1 AND status = 'open'",
       [id],
     );
-    return (result.rowCount ?? 0) > 0;
+    return (resultado.rowCount ?? 0) > 0;
   }
 
   /**
@@ -1450,31 +1450,31 @@ export class BotDatabase {
    * `last_ping_at = NOW()` solo si el cooldown venció; true = ping publicado.
    */
   async claimPartyLobbyPing(id: number, cooldownMs: number): Promise<boolean> {
-    const result = await this.pool.query(
+    const resultado = await this.pool.query(
       `UPDATE party_lobbies SET last_ping_at = NOW()
        WHERE id = $1 AND status = 'open'
          AND (last_ping_at IS NULL OR last_ping_at < NOW() - ($2::bigint * INTERVAL '1 millisecond'))`,
       [id, cooldownMs],
     );
-    return (result.rowCount ?? 0) > 0;
+    return (resultado.rowCount ?? 0) > 0;
   }
 
   /** `open`/`full` → `closed`|`expired`; true solo si la fila seguía activa. */
   async setPartyLobbyStatus(id: number, status: 'closed' | 'expired'): Promise<boolean> {
-    const result = await this.pool.query(
+    const resultado = await this.pool.query(
       "UPDATE party_lobbies SET status = $2 WHERE id = $1 AND status IN ('open', 'full')",
       [id, status],
     );
-    return (result.rowCount ?? 0) > 0;
+    return (resultado.rowCount ?? 0) > 0;
   }
 
   /** Transición atómica `open → expired` (barrido de las 2 h). */
   async claimPartyLobbyExpired(id: number): Promise<boolean> {
-    const result = await this.pool.query(
+    const resultado = await this.pool.query(
       "UPDATE party_lobbies SET status = 'expired' WHERE id = $1 AND status = 'open'",
       [id],
     );
-    return (result.rowCount ?? 0) > 0;
+    return (resultado.rowCount ?? 0) > 0;
   }
 
   /** Guarda la URL del póster de la escuadra (Cloudinary o splash de Riot). */
@@ -1542,11 +1542,11 @@ export class BotDatabase {
    * llegan a la vez o tras un reinicio).
    */
   async claimClashRosterConfirmed(id: number): Promise<boolean> {
-    const result = await this.pool.query(
+    const resultado = await this.pool.query(
       "UPDATE clash_rosters SET status = 'confirmed', updated_at = NOW() WHERE id = $1 AND status = 'open'",
       [id],
     );
-    return (result.rowCount ?? 0) > 0;
+    return (resultado.rowCount ?? 0) > 0;
   }
 
   /** Guarda la URL del póster 5/5 (Cloudinary o splash de Riot). */
@@ -1595,7 +1595,7 @@ export class BotDatabase {
   // ── Canales de voz temporales (temp_voice_channels) ──────────────────────
 
   /** Registra un canal temporal de team con `empty_since = NOW()`. */
-  async registerTempVoiceChannel(channel: {
+  async registerTempVoiceChannel(canal: {
     channelId: string;
     guildId: string;
     parentId: string | null;
@@ -1609,7 +1609,7 @@ export class BotDatabase {
          parent_id = EXCLUDED.parent_id,
          owner_id = EXCLUDED.owner_id,
          empty_since = NOW()`,
-      [channel.channelId, channel.guildId, channel.parentId, channel.ownerId],
+      [canal.channelId, canal.guildId, canal.parentId, canal.ownerId],
     );
   }
 
@@ -1781,11 +1781,11 @@ export class BotDatabase {
   }
 
   async setScheduledJobEnabled(jobKey: string, enabled: boolean): Promise<boolean> {
-    const result = await this.pool.query(
+    const resultado = await this.pool.query(
       'UPDATE scheduled_jobs SET enabled = $1, updated_at = $2 WHERE job_key = $3',
       [enabled ? 1 : 0, new Date().toISOString(), jobKey],
     );
-    return (result.rowCount ?? 0) > 0;
+    return (resultado.rowCount ?? 0) > 0;
   }
 
   /** Marca la última ejecución (deduplicación tras reinicios: vive en la BD). */
@@ -1798,10 +1798,10 @@ export class BotDatabase {
 
   /** Borra un job por completo (lo usa la acción 🗑️ Eliminar de /eventos). */
   async deleteScheduledJob(jobKey: string): Promise<boolean> {
-    const result = await this.pool.query('DELETE FROM scheduled_jobs WHERE job_key = $1', [
+    const resultado = await this.pool.query('DELETE FROM scheduled_jobs WHERE job_key = $1', [
       jobKey,
     ]);
-    return (result.rowCount ?? 0) > 0;
+    return (resultado.rowCount ?? 0) > 0;
   }
 
   /** Actualiza canal y horario de un job (modal ✏️ Editar de /eventos). */
@@ -1816,7 +1816,7 @@ export class BotDatabase {
       intervalMinutes: number | null;
     },
   ): Promise<boolean> {
-    const result = await this.pool.query(
+    const resultado = await this.pool.query(
       `UPDATE scheduled_jobs
        SET channel_id = $1, schedule_kind = $2, day_of_week = $3, hour = $4, minute = $5,
            interval_minutes = $6, updated_at = $7
@@ -1832,7 +1832,7 @@ export class BotDatabase {
         jobKey,
       ],
     );
-    return (result.rowCount ?? 0) > 0;
+    return (resultado.rowCount ?? 0) > 0;
   }
 
   // ── Clash (clash_events + clash_signups) ─────────────────────────────────
@@ -1907,8 +1907,8 @@ export class BotDatabase {
    * cascada). Devuelve false si no existía.
    */
   async deleteClashEvent(id: number): Promise<boolean> {
-    const result = await this.pool.query('DELETE FROM clash_events WHERE id = $1', [id]);
-    return (result.rowCount ?? 0) > 0;
+    const resultado = await this.pool.query('DELETE FROM clash_events WHERE id = $1', [id]);
+    return (resultado.rowCount ?? 0) > 0;
   }
 
   async markClashReminder(eventId: number, level: '24h' | '1h'): Promise<void> {
@@ -2027,12 +2027,12 @@ export class BotDatabase {
    * ticks concurrentes.
    */
   async claimCustomEventReminder1h(eventId: number): Promise<boolean> {
-    const result = await this.pool.query(
+    const resultado = await this.pool.query(
       `UPDATE custom_events SET reminded_1h_at = NOW()
        WHERE id = $1 AND reminded_1h_at IS NULL AND status = 'scheduled'`,
       [eventId],
     );
-    return (result.rowCount ?? 0) > 0;
+    return (resultado.rowCount ?? 0) > 0;
   }
 
   /**
@@ -2041,12 +2041,12 @@ export class BotDatabase {
    * anunciado y sigue 'scheduled'). Devuelve false si otro tick lo ganó.
    */
   async claimCustomEventStarted(eventId: number): Promise<boolean> {
-    const result = await this.pool.query(
+    const resultado = await this.pool.query(
       `UPDATE custom_events SET started_announced_at = NOW(), status = 'started'
        WHERE id = $1 AND started_announced_at IS NULL AND status = 'scheduled'`,
       [eventId],
     );
-    return (result.rowCount ?? 0) > 0;
+    return (resultado.rowCount ?? 0) > 0;
   }
 
   /**
@@ -2082,8 +2082,8 @@ export class BotDatabase {
 
   /** Elimina por completo un evento personalizado. Devuelve false si no existía. */
   async deleteCustomEvent(id: number): Promise<boolean> {
-    const result = await this.pool.query('DELETE FROM custom_events WHERE id = $1', [id]);
-    return (result.rowCount ?? 0) > 0;
+    const resultado = await this.pool.query('DELETE FROM custom_events WHERE id = $1', [id]);
+    return (resultado.rowCount ?? 0) > 0;
   }
 
   // ── Caché de banners IA (event_banners: solo URLs, nunca binarios) ────────
@@ -2105,14 +2105,14 @@ export class BotDatabase {
    * leaderboard del portal web): hash → `secure_url`.
    */
   async listEventBannersByHashes(hashes: readonly string[]): Promise<Map<string, string>> {
-    const result = new Map<string, string>();
-    if (hashes.length === 0) return result;
+    const resultado = new Map<string, string>();
+    if (hashes.length === 0) return resultado;
     const rows = await this.selectRows<{ banner_hash: string; secure_url: string }>(
       'SELECT banner_hash, secure_url FROM event_banners WHERE banner_hash = ANY($1)',
       [[...hashes]],
     );
-    for (const row of rows) result.set(row.banner_hash, row.secure_url);
-    return result;
+    for (const row of rows) resultado.set(row.banner_hash, row.secure_url);
+    return resultado;
   }
 
   /** Registra la URL de un banner (idempotente por `banner_hash`). */
@@ -2478,11 +2478,11 @@ export class BotDatabase {
    * modo:off`: quien apaga sus alertas no debe aparecer en próximos digests).
    */
   async deletePendingDigestEventsByUser(discordId: string): Promise<number> {
-    const result = await this.pool.query(
+    const resultado = await this.pool.query(
       'DELETE FROM pending_digest_events WHERE discord_id = $1 AND published_at IS NULL',
       [discordId],
     );
-    return result.rowCount ?? 0;
+    return resultado.rowCount ?? 0;
   }
 
   private mapPendingDigestEvent(row: PendingDigestEventRecord): PendingDigestEvent {

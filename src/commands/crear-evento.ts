@@ -93,11 +93,11 @@ export async function execute(
   }
 
   // Solo administradores o moderadores (ManageGuild).
-  const permissions = interaction.memberPermissions;
-  const isPrivileged =
-    (permissions?.has(PermissionFlagsBits.Administrator) ?? false) ||
-    (permissions?.has(PermissionFlagsBits.ManageGuild) ?? false);
-  if (!isPrivileged) {
+  const permisos = interaction.memberPermissions;
+  const esPrivilegiado =
+    (permisos?.has(PermissionFlagsBits.Administrator) ?? false) ||
+    (permisos?.has(PermissionFlagsBits.ManageGuild) ?? false);
+  if (!esPrivilegiado) {
     await interaction.reply({
       content: '⛔ Este comando es exclusivo de administradores y moderadores.',
       flags: MessageFlags.Ephemeral,
@@ -107,21 +107,21 @@ export async function execute(
 
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-  const title = interaction.options.getString('titulo', true).trim();
-  const description = interaction.options.getString('descripcion')?.trim() || null;
-  const startsMs = parseEventDateTime(
+  const titulo = interaction.options.getString('titulo', true).trim();
+  const descripcion = interaction.options.getString('descripcion')?.trim() || null;
+  const inicioMs = parseEventDateTime(
     interaction.options.getString('fecha', true),
     interaction.options.getString('hora', true),
   );
 
-  if (startsMs === null) {
+  if (inicioMs === null) {
     await interaction.editReply({
       content:
         '❌ Fecha/hora no válida. Usa `fecha` como `DD/MM/YYYY` y `hora` como `HH:MM` (24 h, hora Colombia). Ejemplo: `20/12/2026` y `21:00`.',
     });
     return;
   }
-  if (startsMs <= Date.now()) {
+  if (inicioMs <= Date.now()) {
     await interaction.editReply({
       content: '❌ El evento debe ser en el futuro. Revisa la fecha/hora (hora Colombia).',
     });
@@ -133,8 +133,8 @@ export async function execute(
   // EVENTS_CHANNEL_ID), aunque el comando se invoque desde un canal privado.
   // El mismo channel_id se guarda en Neon para los recordatorios.
   const channelId = context.config.eventsChannelId;
-  const channel = await context.client.channels.fetch(channelId).catch(() => null);
-  if (!channel || !channel.isSendable()) {
+  const canal = await context.client.channels.fetch(channelId).catch(() => null);
+  if (!canal || !canal.isSendable()) {
     await interaction.editReply({
       content: `❌ No puedo publicar en <#${channelId}>. Revisa que el bot tenga acceso al canal.`,
     });
@@ -148,17 +148,17 @@ export async function execute(
   // diagnóstico. Ambas son best effort y corren en paralelo: sin
   // GEMINI_API_KEY, o ante errores de cuota/billing (403/429) o timeout
   // (>12 s), el evento se publica igual, sin IA.
-  const [aiCopy, bannerOutcome] = await Promise.all([
-    description === null
+  const [textoIA, resultadoBanner] = await Promise.all([
+    descripcion === null
       ? generateEventCopy(context.config, {
-          title,
+          title: titulo,
           kindLabel: 'evento personalizado del servidor LIGOLEYEN',
-          startsAtLabel: formatBogotaDateTime(startsMs),
+          startsAtLabel: formatBogotaDateTime(inicioMs),
         })
       : Promise.resolve(null),
-    getOrCreateEventBanner(context.config, { title, detail: description }, context.database),
+    getOrCreateEventBanner(context.config, { title: titulo, detail: descripcion }, context.database),
   ]);
-  const finalDescription = description ?? aiCopy;
+  const descripcionFinal = descripcion ?? textoIA;
 
   // Pipeline unificado (Gemini → Cloudinary → caché Neon `event_banners`):
   // `url` = persistir solo la URL en custom_events (reutilizada en los
@@ -166,18 +166,18 @@ export async function execute(
   // único en Discord; `none` = sin IA → publicar sin imagen.
   let bannerUrl: string | null = null;
   let bannerPublicId: string | null = null;
-  if (bannerOutcome.kind === 'url') {
-    bannerUrl = bannerOutcome.secureUrl;
-    bannerPublicId = bannerOutcome.publicId;
+  if (resultadoBanner.kind === 'url') {
+    bannerUrl = resultadoBanner.secureUrl;
+    bannerPublicId = resultadoBanner.publicId;
   }
 
   // 1) Registro en Neon (custom_events).
   const eventId = await context.database.createCustomEvent({
     guildId: guild.id,
     channelId,
-    title,
-    description: finalDescription,
-    startsAt: new Date(startsMs).toISOString(),
+    title: titulo,
+    description: descripcionFinal,
+    startsAt: new Date(inicioMs).toISOString(),
     createdBy: interaction.user.id,
     bannerUrl,
     bannerPublicId,
@@ -186,27 +186,27 @@ export async function execute(
   // 2) Evento nativo de Discord (best effort: los fallos —p. ej. 50013— se
   //    toleran con WARN y el anuncio con botones se publica igualmente).
   //    External con ubicación «Discord LIGOLEYEN» y duración de 2 horas.
-  const eventResult = await createGuildScheduledEvent(guild, {
-    name: title,
-    startsAtMs: startsMs,
+  const resultadoEvento = await createGuildScheduledEvent(guild, {
+    name: titulo,
+    startsAtMs: inicioMs,
     durationMinutes: DEFAULT_EVENT_DURATION_MINUTES,
-    description: finalDescription,
+    description: descripcionFinal,
     location: 'Discord LIGOLEYEN',
   });
-  if (eventResult) {
-    await context.database.setCustomEventDiscordEventId(eventId, eventResult.eventId);
+  if (resultadoEvento) {
+    await context.database.setCustomEventDiscordEventId(eventId, resultadoEvento.eventId);
   }
 
   // 3) Anuncio con botones de asistencia (✅ Voy / 🤔 Tal vez / ❌ Paso).
-  const event: CustomEvent = {
+  const evento: CustomEvent = {
     id: eventId,
     guildId: guild.id,
     channelId,
     messageId: null,
-    discordEventId: eventResult?.eventId ?? null,
-    title,
-    description: finalDescription,
-    startsAt: new Date(startsMs).toISOString(),
+    discordEventId: resultadoEvento?.eventId ?? null,
+    title: titulo,
+    description: descripcionFinal,
+    startsAt: new Date(inicioMs).toISOString(),
     createdBy: interaction.user.id,
     goingIds: [],
     maybeIds: [],
@@ -217,41 +217,41 @@ export async function execute(
     bannerUrl,
     bannerPublicId,
   };
-  const announcementEmbed = buildCustomEventEmbed(event, eventResult?.url ?? null);
-  const files: AttachmentBuilder[] = [];
-  if (bannerOutcome.kind === 'attachment') {
+  const embedAnuncio = buildCustomEventEmbed(evento, resultadoEvento?.url ?? null);
+  const archivos: AttachmentBuilder[] = [];
+  if (resultadoBanner.kind === 'attachment') {
     // Fallback (sin Cloudinary o con subida fallida): adjunto único en Discord.
-    files.push(new AttachmentBuilder(bannerOutcome.buffer, { name: 'banner.png' }));
-    announcementEmbed.setImage('attachment://banner.png');
+    archivos.push(new AttachmentBuilder(resultadoBanner.buffer, { name: 'banner.png' }));
+    embedAnuncio.setImage('attachment://banner.png');
   }
-  const message = await channel.send({
-    embeds: [announcementEmbed],
+  const mensaje = await canal.send({
+    embeds: [embedAnuncio],
     components: buildCustomEventComponents(eventId, false),
-    ...(files.length > 0 ? { files } : {}),
+    ...(archivos.length > 0 ? { files: archivos } : {}),
   });
-  await context.database.setCustomEventMessageId(eventId, message.id);
+  await context.database.setCustomEventMessageId(eventId, mensaje.id);
 
   logger.info('Evento personalizado creado', {
     eventId,
     guildId: guild.id,
     channelId,
-    startsAtMs: startsMs,
+    startsAtMs: inicioMs,
     creatorId: interaction.user.id,
-    discordEventId: eventResult?.eventId ?? null,
-    aiCopy: aiCopy !== null,
-    aiBanner: bannerOutcome.kind !== 'none',
+    discordEventId: resultadoEvento?.eventId ?? null,
+    aiCopy: textoIA !== null,
+    aiBanner: resultadoBanner.kind !== 'none',
     bannerUrl,
     bannerPublicId,
   });
 
   await interaction.editReply({
     content: [
-      `✅ Evento **${title}** creado en <#${channelId}>. Inicio: **${formatBogotaDateTime(startsMs)}** (hora Colombia).`,
-      `📣 Anuncio publicado en <#${channelId}>: ${messageLink(guild.id, channelId, message.id)}`,
+      `✅ Evento **${titulo}** creado en <#${channelId}>. Inicio: **${formatBogotaDateTime(inicioMs)}** (hora Colombia).`,
+      `📣 Anuncio publicado en <#${channelId}>: ${messageLink(guild.id, channelId, mensaje.id)}`,
       '⏰ Avisos automáticos 1 hora antes y al iniciar.',
-      eventResult ? `📅 Evento nativo de Discord: ${eventResult.url}` : null,
-      aiCopy ? '✍️ Descripción épica generada con IA (Google AI Studio).' : null,
-      bannerOutcome.kind === 'none'
+      resultadoEvento ? `📅 Evento nativo de Discord: ${resultadoEvento.url}` : null,
+      textoIA ? '✍️ Descripción épica generada con IA (Google AI Studio).' : null,
+      resultadoBanner.kind === 'none'
         ? null
         : bannerUrl
           ? '🎨 Banner IA subido a Cloudinary (URL guardada en Neon).'
@@ -266,17 +266,17 @@ export async function execute(
  * `DD/MM/YYYY` + `HH:MM` → epoch ms en America/Bogota. Devuelve null si el
  * formato no es válido o la fecha no existe en el calendario (p. ej. 30/02).
  */
-function parseEventDateTime(dateRaw: string, timeRaw: string): number | null {
-  const date = DATE_PATTERN.exec(dateRaw.trim());
-  const time = TIME_PATTERN.exec(timeRaw.trim());
-  if (!date || !time) return null;
+function parseEventDateTime(fechaCruda: string, horaCruda: string): number | null {
+  const fecha = DATE_PATTERN.exec(fechaCruda.trim());
+  const partesHora = TIME_PATTERN.exec(horaCruda.trim());
+  if (!fecha || !partesHora) return null;
 
-  const day = Number(date[1]);
-  const month = Number(date[2]);
-  const year = Number(date[3]);
-  const hour = Number(time[1]);
-  const minute = Number(time[2]);
-  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59) {
+  const dia = Number(fecha[1]);
+  const mes = Number(fecha[2]);
+  const anio = Number(fecha[3]);
+  const hora = Number(partesHora[1]);
+  const minuto = Number(partesHora[2]);
+  if (mes < 1 || mes > 12 || dia < 1 || dia > 31 || hora > 23 || minuto > 59) {
     return null;
   }
 
@@ -284,7 +284,7 @@ function parseEventDateTime(dateRaw: string, timeRaw: string): number | null {
   // (30/02 → null) y la interpreta como hora de Colombia (UTC-5 fijo).
   const pad = (value: number): string => String(value).padStart(2, '0');
   return parseBogotaDateTime(
-    `${year}-${pad(month)}-${pad(day)} ${pad(hour)}:${pad(minute)}`,
+    `${anio}-${pad(mes)}-${pad(dia)} ${pad(hora)}:${pad(minuto)}`,
   );
 }
 

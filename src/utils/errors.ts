@@ -3,8 +3,8 @@ import { RiotApiError } from '../services/riot/riotApiError.js';
 export class AppError extends Error {
   readonly userMessage: string;
 
-  constructor(userMessage: string, options?: { cause?: unknown }) {
-    super(userMessage, options);
+  constructor(userMessage: string, opciones?: { cause?: unknown }) {
+    super(userMessage, opciones);
     this.name = new.target.name;
     this.userMessage = userMessage;
   }
@@ -63,19 +63,19 @@ export class BuildUnavailableError extends AppError {}
 
 export class LaneDetectionError extends AppError {
   constructor(
-    message = 'No pude detectar la línea habitual de ese campeón. Indícala con el argumento `linea`.',
-    options?: { cause?: unknown },
+    mensaje = 'No pude detectar la línea habitual de ese campeón. Indícala con el argumento `linea`.',
+    opciones?: { cause?: unknown },
   ) {
-    super(message, options);
+    super(mensaje, opciones);
   }
 }
 
 export class ProviderUnavailableError extends AppError {
   constructor(
-    message = 'No pude consultar la fuente de builds en este momento. Inténtalo de nuevo en unos minutos.',
-    options?: { cause?: unknown },
+    mensaje = 'No pude consultar la fuente de builds en este momento. Inténtalo de nuevo en unos minutos.',
+    opciones?: { cause?: unknown },
   ) {
-    super(message, options);
+    super(mensaje, opciones);
   }
 }
 

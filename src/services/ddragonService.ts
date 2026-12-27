@@ -131,10 +131,10 @@ export class DdragonService {
     const version = await this.getVersion();
     const localized = await this.getRawChampions(version, this.locale);
 
-    let english: DdragonChampionListResponse | null = null;
+    let ingles: DdragonChampionListResponse | null = null;
     if (this.locale !== 'en_US') {
       try {
-        english = await this.getRawChampions(version, 'en_US');
+        ingles = await this.getRawChampions(version, 'en_US');
       } catch (error) {
         // Los alias en inglés son una comodidad, no un requisito para que funcione el bot.
         logger.warn('No se pudieron cargar los alias de campeones en inglés', { error });
@@ -150,7 +150,7 @@ export class DdragonService {
       if (!Number.isFinite(key)) continue;
 
       const aliases = new Set<string>();
-      for (const candidate of [raw.name, raw.id, english?.data[raw.id]?.name]) {
+      for (const candidate of [raw.name, raw.id, ingles?.data[raw.id]?.name]) {
         if (!candidate) continue;
         const normalized = normalizeLookup(candidate);
         if (normalized.length > 0) aliases.add(normalized);
@@ -263,18 +263,18 @@ export class DdragonService {
         ),
     );
 
-    const result = new Map<number, ItemStatic>();
+    const resultado = new Map<number, ItemStatic>();
     for (const [rawId, item] of Object.entries(response.data)) {
       const id = Number(rawId);
       if (!Number.isFinite(id) || !item.name) continue;
       const image = item.image?.full;
-      result.set(id, {
+      resultado.set(id, {
         id,
         name: item.name,
         iconUrl: image ? `${this.cdnBase}/cdn/${version}/img/item/${image}` : '',
       });
     }
-    return result;
+    return resultado;
   }
 
   async getSpellCatalog(): Promise<Map<number, SpellStatic>> {
@@ -298,17 +298,17 @@ export class DdragonService {
         ),
     );
 
-    const result = new Map<number, SpellStatic>();
+    const resultado = new Map<number, SpellStatic>();
     for (const spell of Object.values(response.data)) {
       const id = Number(spell.id);
       if (!Number.isFinite(id) || !spell.name) continue;
-      result.set(id, {
+      resultado.set(id, {
         id,
         name: spell.name,
         iconUrl: `${this.cdnBase}/cdn/${version}/img/spell/${spell.image.full}`,
       });
     }
-    return result;
+    return resultado;
   }
 
   async getRuneCatalog(): Promise<Map<string, string>> {
@@ -332,18 +332,18 @@ export class DdragonService {
         ),
     );
 
-    const result = new Map<string, string>();
+    const resultado = new Map<string, string>();
     for (const tree of response) {
       for (const slot of tree.slots ?? []) {
         for (const rune of slot.runes ?? []) {
           const normalized = normalizeLookup(rune.name);
-          if (normalized && !result.has(normalized)) {
-            result.set(normalized, `${this.cdnBase}/cdn/img/${rune.icon}`);
+          if (normalized && !resultado.has(normalized)) {
+            resultado.set(normalized, `${this.cdnBase}/cdn/img/${rune.icon}`);
           }
         }
       }
     }
-    return result;
+    return resultado;
   }
 
   getProfileIconUrl(profileIconId: number, version: string): string {

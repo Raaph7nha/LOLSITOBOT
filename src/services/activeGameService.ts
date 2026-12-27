@@ -24,7 +24,7 @@ export class ActiveGameService {
     if (!game) return null;
 
     const linkedUsers = await this.database.listLinkedUsers();
-    const linkedByPuuid = new Map(linkedUsers.map((linked) => [linked.puuid, linked]));
+    const linkedByPuuid = new Map(linkedUsers.map((vinculado) => [vinculado.puuid, vinculado]));
     const soloQueueType = RANKED_QUEUES[0].type;
 
     const rankResults = await Promise.allSettled(
@@ -37,21 +37,21 @@ export class ActiveGameService {
     const displayNames: Record<string, string> = {};
 
     game.participants.forEach((participant, index) => {
-      const linked = linkedByPuuid.get(participant.puuid);
+      const vinculado = linkedByPuuid.get(participant.puuid);
       displayNames[participant.puuid] =
-        linked !== undefined
-          ? `${linked.gameName}#${linked.tagLine}`
+        vinculado !== undefined
+          ? `${vinculado.gameName}#${vinculado.tagLine}`
           : (participant.riotId ?? participant.summonerName ?? 'Invocador oculto');
 
-      const result = rankResults[index];
-      if (result?.status === 'fulfilled') {
+      const resultado = rankResults[index];
+      if (resultado?.status === 'fulfilled') {
         soloRanks[participant.puuid] =
-          result.value.solo.queueType === soloQueueType ? result.value.solo : null;
+          resultado.value.solo.queueType === soloQueueType ? resultado.value.solo : null;
       } else {
         soloRanks[participant.puuid] = null;
         logger.warn('No se pudo consultar el rango de un participante de la partida activa', {
           puuid: participant.puuid,
-          error: result?.status === 'rejected' ? result.reason : 'resultado ausente',
+          error: resultado?.status === 'rejected' ? resultado.reason : 'resultado ausente',
         });
       }
     });
