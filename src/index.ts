@@ -45,6 +45,12 @@ import {
 import { handleStacksButton } from './services/stackService.js';
 import { TeamLobbyService } from './services/teamLobbyService.js';
 import { handlePartyLobbyButton } from './services/partyLobbyService.js';
+import {
+  esBotonVincularDm,
+  esModalVincularDm,
+  manejarBotonVincularDm,
+  manejarModalVincularDm,
+} from './services/vincularDmService.js';
 import { registerGuildCommands } from './scripts/registerGuildCommands.js';
 import type { BotContext } from './types/bot.js';
 import { DM_FORMAT_HINT, sendLinkReminderDM } from './utils/dmReminder.js';
@@ -314,6 +320,10 @@ async function main(): Promise<void> {
           await handleGameVoiceRoomButton(interaction, context);
         } else if (interaction.customId === 'sinvin_invite_all') {
           await handleInviteAll(interaction, context);
+        } else if (esBotonVincularDm(interaction.customId)) {
+          // Botones de vinculación por DM (vincular_juego:lol/valorant/ambos):
+          // abren el modal de Riot ID del juego elegido (vincularDmService).
+          await manejarBotonVincularDm(interaction);
         }
       } catch (error) {
         logger.error('Falló la interacción de botón', { customId: interaction.customId, error });
@@ -388,6 +398,17 @@ async function main(): Promise<void> {
           await handleEventosModal(interaction, context);
         } catch (error) {
           logger.error('Falló el modal de edición de eventos', {
+            customId: interaction.customId,
+            error,
+          });
+        }
+      } else if (esModalVincularDm(interaction.customId)) {
+        // Modal de Riot ID de la vinculación por DM (vincular_modal:<juego>):
+        // vincula con la misma lógica de AccountService que /vincular.
+        try {
+          await manejarModalVincularDm(interaction, context);
+        } catch (error) {
+          logger.error('Falló el modal de vinculación por DM', {
             customId: interaction.customId,
             error,
           });
