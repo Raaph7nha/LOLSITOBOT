@@ -38,6 +38,9 @@ const DEFAULT_CF_IMAGE_MODEL = '@cf/black-forest-labs/flux-1-schnell';
 /** Presupuesto de tiempo de la generación en Cloudflare Workers AI (ms). */
 const CF_TIMEOUT_MS = 25_000;
 
+/** Tamaño mínimo aceptable de una imagen generada (evita cuadros vacíos o buffers corruptos). */
+const MIN_IMAGE_BYTES = 1024;
+
 /** Longitud máxima del prompt enviado a Workers AI (caracteres limpios). */
 const CF_PROMPT_MAX_LEN = 500;
 
@@ -148,14 +151,19 @@ export function dataDragonSplashUrl(championKey: string): string {
 /**
  * Prompt de la ilustración épica/dramática del campeón, CENTRADO EN EL
  * PERSONAJE REAL: el campeón de LoL jugado con su vestimenta canónica,
- * silueta, arma/magia firma y paleta de color propia, con la pose/atmósfera
+ * silueta, arma/magia firme y paleta de color propia, con la pose/atmósfera
  * según el contexto (victoria/MVP-carry o derrota/SoloQ-tilt) y el ambiente
  * de la Grieta del Invocador de la región del campeón.
  *
- * REGLA ANTI-TEXTO AL FRENTE: `sanitizeImagePrompt` trunca el prompt a 500
- * caracteres, así que la regla estricta va al INICIO para sobrevivir a la
- * truncación (si se cortara, el modelo generaba letras deformes). Prohíbe
- * letras, logos, marcas, HUD, marcadores y cualquier texto deformado por IA.
+ * REGLA ANTI-TEXTO AL FRENTE: el prompt INICIA con la prohibición estricta
+ * de texto para sobrevivir a la truncación. La prohibición incluye:
+ * - Texto, letras, palabras, números, logos, marcas, watermarks
+ * - HUD, marcadores, UI, scoreboards
+ * - Artefactos de texto inventado tipo `VALMANT`, `MigAnt`, `SUMMAIT`
+ * - Cualquier letra o marca deformada por IA
+ *
+ * Los datos exactos de la partida (K/D/A, racha, etc.) viajan en el embed
+ * de la tarjeta, NO en la imagen.
  */
 export function buildRoastImagePrompt(
   championName: string,
@@ -167,7 +175,7 @@ export function buildRoastImagePrompt(
     : 'battered unbroken stance, rain and embers, dramatic low-key light';
   const hint = contextHint?.trim() ? ` Context: ${contextHint.trim().slice(0, 100)}.` : '';
   return (
-    'STRICT RULE: pure character artwork only — no text, no letters, no words, no numbers, no logos, no brand names, no watermarks, no HUD, no scoreboards, no UI, no garbled or fake AI lettering. ' +
+    'STRICT RULE: pure character artwork only — absolutely no text, no letters, no words, no numbers, no logos, no brand names, no watermarks, no HUD, no scoreboards, no UI, no garbled or fake AI lettering, no invented text artifacts like VALMANT, MigAnt, SUMMAIT. ' +
     `League of Legends champion "${championName}" full-body key art: canonical outfit and silhouette, signature weapon or magic, personal color palette, ${mood}. ` +
     `Summoner's Rift atmosphere of the champion's region, painterly cinematic lighting.${hint}`
   );
@@ -176,18 +184,36 @@ export function buildRoastImagePrompt(
 /** Extrae la imagen de una respuesta exitosa de Workers AI (binaria o JSON base64). */
 async function parseWorkersAiImage(response: Response): Promise<Buffer | null> {
   const contentType = response.headers.get('content-type') ?? '';
+  let buffer: Buffer | null = null;
+
   if (contentType.startsWith('image/')) {
-    return Buffer.from(await response.arrayBuffer());
+    const arrayBuffer = await response.arrayBuffer();
+    buffer = Buffer.from(arrayBuffer);
+  } else {
+    const data = (await response.json().catch(() => null)) as
+      | { result?: { image?: string }; errors?: unknown }
+      | null;
+    const base64 = data?.result?.image;
+    if (typeof base64 === 'string' && base64.length > 0) {
+      buffer = Buffer.from(base64, 'base64');
+    }
   }
-  const data = (await response.json().catch(() => null)) as
-    | { result?: { image?: string }; errors?: unknown }
-    | null;
-  const base64 = data?.result?.image;
-  if (typeof base64 === 'string' && base64.length > 0) {
-    return Buffer.from(base64, 'base64');
+
+  // Validación de buffer: tamaño mínimo y bytes mágicos PNG/JPEG
+  if (!buffer || buffer.length < MIN_IMAGE_BYTES) {
+    console.warn('[roast] cloudflare workers ai respondió sin imagen utilizable (buffer vacío o muy pequeño)');
+    return null;
   }
-  console.warn('[roast] cloudflare workers ai respondió sin imagen utilizable');
-  return null;
+
+  const esPng = buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
+  const esJpeg = buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+
+  if (!esPng && !esJpeg) {
+    console.warn('[roast] cloudflare workers ai respondió con formato no válido (no PNG/JPEG)');
+    return null;
+  }
+
+  return buffer;
 }
 
 /**

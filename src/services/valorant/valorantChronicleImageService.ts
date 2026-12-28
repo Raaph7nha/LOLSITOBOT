@@ -50,25 +50,26 @@ export interface ValorantChronicleImageData {
 /**
  * Prompt de la portada (EN para el modelo externo, según `AGENTS.md`),
  * CENTRADO EN EL PERSONAJE REAL: el agente de VALORANT jugado (p. ej. Clove)
- * con su vestimenta canónica, silueta, arma firma, paleta de color propia, la
+ * con su vestimenta canónica, silueta, arma firme, paleta de color propia, la
  * pose/atmósfera según el resultado (victoria/derrota) y la ambientación del
  * mapa.
  *
- * REGLA ANTI-TEXTO AL FRENTE: `sanitizeImagePrompt` (compartido con LoL)
- * trunca el prompt a 500 caracteres, así que la regla estricta va al
- * INICIO para sobrevivir a la truncación — ponerla al final era la causa de
- * los artefactos de texto inventado (`VALMANT`, `MigAnt`, `SUMMAIT`…): el
- * modelo generaba letras deformes porque nunca recibía la prohibición. La
- * regla prohíbe además letras/logos/marcas/HUD/marcadores/cualquier texto
- * deformado por IA. Los datos exactos de la partida viajan en el embed de la
- * tarjeta, no en la imagen.
+ * REGLA ANTI-TEXTO AL FRENTE: el prompt INICIA con la prohibición estricta
+ * de texto para sobrevivir a la truncación. La prohibición incluye:
+ * - Texto, letras, palabras, números, logos, marcas, watermarks
+ * - HUD, marcadores, UI, scoreboards
+ * - Artefactos de texto inventado tipo `VALMANT`, `MigAnt`, `SUMMAIT`
+ * - Cualquier letra o marca deformada por IA
+ *
+ * Los datos exactos de la partida (Riot ID, agente, mapa, rondas, K/D/A)
+ * viajan en el embed de la tarjeta, NO en la imagen.
  */
 export function buildValorantChroniclePrompt(data: ValorantChronicleImageData): string {
   const pose = data.won
     ? 'triumphant victorious pose, glowing crimson energy rising'
     : 'battle-worn gritty stance, smoldering smoke and embers';
   return (
-    'STRICT RULE: pure character artwork only — no text, no letters, no words, no numbers, no logos, no brand names, no watermarks, no HUD, no scoreboards, no UI, no garbled or fake AI lettering. ' +
+    'STRICT RULE: pure character artwork only — absolutely no text, no letters, no words, no numbers, no logos, no brand names, no watermarks, no HUD, no scoreboards, no UI, no garbled or fake AI lettering, no invented text artifacts like VALMANT, MigAnt, SUMMAIT. ' +
     `VALORANT agent "${data.agent}" full-body key art: canonical outfit and silhouette, signature weapon, personal color palette, ${pose}. ` +
     `${data.map} map atmosphere in the background, dark navy and crimson accents, cinematic tactical FPS splash-art quality.`
   );

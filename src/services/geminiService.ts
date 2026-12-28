@@ -368,10 +368,14 @@ export interface RoastContent {
 /**
  * Prompt del roast estructurado: UNA sola llamada a `GEMINI_TEXT_MODEL`
  * (default `gemini-3.5-flash-lite`) que devuelve un JSON con `roast`
- * (español, < 240 chars, humor sarcástico/bully amistoso con mención
+ * (español, < 240 chars, humor sarcáístico/bully amistoso con mención
  * `<@discordId>`, estadísticas reales y guiños al kit/lore del campeón) e
  * `imagePrompt` (inglés, 250–420 chars, apariencia física/vestimenta/arma
  * icónica/región de Runaterra del campeón real, ambientado según el trigger).
+ *
+ * IMPORTANTE: el `imagePrompt` generado se envía a Cloudflare Workers AI
+ * (`@cf/black-forest-labs/flux-1-schnell`) y debe contener al inicio la
+ * prohibición de texto para evitar artefactos IA como `VALMANT`, `MigAnt`, `SUMMAIT`.
  */
 export function buildRoastStructuredPrompt(request: RoastTextRequest): string {
   return [
@@ -379,7 +383,7 @@ export function buildRoastStructuredPrompt(request: RoastTextRequest): string {
     'Responde UN solo objeto JSON valido (sin markdown y sin texto fuera del JSON) con exactamente dos campos de texto: "roast" e "imagePrompt".',
     `Jugador: <@${request.discordId}>. Campeon: ${request.championName}. Situacion real detectada (${request.triggerType}): ${truncate(request.facts.trim(), 300)}.`,
     'Campo "roast" (espanol): 1-2 frases CORTAS (maximo 239 caracteres) con humor sarcástico y bully amistoso para burlarte cariniosamente de un amigo gamer; empieza mencionando al jugador con su mención <@...>; di su campeon REAL de League of Legends y usa sus estadisticas reales (KDA, racha, muertes, dano o modo) cuando aparezcan en los datos; inclui un guino al kit o al lore del campeon (por ejemplo: trampas y headshots de Caitlyn, lanzas de Kalista, rayos de Volibear, escudo de Braum, niebla de Fiddlesticks); PROHIBIDO groserias pesadas, insultos reales, apodos crueles o toxicidad real (es humor entre amigos que se quieren); sin markdown, sin emojis al inicio y sin mencionar que fue generado por IA.',
-    'Campo "imagePrompt" (ingles, 250-420 caracteres): descripcion visual precisa para el generador @cf/black-forest-labs/flux-1-schnell; describe la apariencia fisica REAL del campeon de League of Legends (piel, cabello, vestimenta, armadura), su arma o herramienta iconica y su region de Runaterra; ambienta la escena segun la situacion detectada: carry_mvp = pose heroica, epica y triunfante con efectos de poder y estilo splash art de fantasia; lose_streak o rough_game = tono comico-dramatico con el campeon derrotado y exhausto, rodeado de humo, escombros o resplandor rojo de derrota, expresivo y humoristico; solo_grind = el campeon solitario en Summoner\'s Rift o en una taberna de Runaterra mirando el horizonte esperando companeros; late_night = iluminacion nocturna de madrugada con luna y ambiente cansado en la Grieta; cualquier otro caso = usa la situacion de los datos con el mismo estilo cinemático; cierra el campo SIEMPRE con: absolutely no text, no letters, no words, no numbers, no logos, no watermarks and no UI elements; pure artwork only.',
+    'Campo "imagePrompt" (ingles, 250-420 caracteres): descripcion visual precisa para el generador @cf/black-forest-labs/flux-1-schnell; describe la apariencia fisica REAL del campeon de League of Legends (piel, cabello, vestimenta, armadura), su arma o herramienta iconica y su region de Runaterra; ambienta la escena segun la situacion detectada: carry_mvp = pose heroica, epica y triunfante con efectos de poder y estilo splash art de fantasia; lose_streak o rough_game = tono comico-dramatico con el campeon derrotado y exhausto, rodeado de humo, escombros o resplandor rojo de derrota, expresivo y humoristico; solo_grind = el campeon solitario en Summoner\'s Rift o en una taberna de Runaterra mirando el horizonte esperando companeros; late_night = iluminacion nocturna de madrugada con luna y ambiente cansado en la Grieta; cualquier otro caso = usa la situacion de los datos con el mismo estilo cinemático; CRUCIAL: INICIA el prompt con: "STRICT RULE: pure character artwork only — absolutely no text, no letters, no words, no numbers, no logos, no brand names, no watermarks, no HUD, no scoreboards, no UI, no garbled or fake AI lettering, no invented text artifacts like VALMANT, MigAnt, SUMMAIT;" y cierra con: pure artwork only.',
   ].join(' ');
 }
 
