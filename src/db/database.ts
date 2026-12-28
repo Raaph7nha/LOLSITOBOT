@@ -2979,51 +2979,60 @@ export class BotDatabase {
   }
 
   /**
-   * Lista de cuentas de VALORANT que puede sondear el poller — RUTEO ESTRICTO
-   * por identidad de VALORANT:
+   * Lista de cuentas de VALORANT que puede sondear el poller. Incluye las
+   * filas HABILITADAS (`valorant_enabled = TRUE`, marcado por `/vincular` con
+   * `juego: valorant` o `juego: ambos`) cuya identidad de VALORANT viene por:
    *
-   * - Solo se devuelven filas con `valorant_enabled = TRUE` Y
-   *   `valorant_riot_id IS NOT NULL`: el poller consulta
-   *   `/valorant/v3/matches/latam/...` y `/valorant/v1/mmr/latam/...` SIEMPRE
-   *   con `valorant_riot_id` (parseado en `name` y `tag`), SIN fallback a
-   *   `game_name#tag_line` de LoL — una Riot ID de LoL consultada en HenrikDev
-   *   (p. ej. `KtadorDKalista/x ZOE`) era la petición inválida que se quiere
-   *   evitar.
-   * - Se EXCLUYEN las cuentas que solo tengan LoL (sin `valorant_riot_id`,
-   *   incluidas las de `/vincular juego: ambos` que comparten cuenta) y las
-   *   no habilitadas (`valorant_enabled = FALSE`): no generan peticiones ni
-   *   404 en el worker de VALORANT. Un miembro que quiera reportes de
-   *   VALORANT con su cuenta principal debe vincularla explícitamente con
-   *   `/vincular Nombre#TAG` + opción `juego: valorant`.
+   * - `valorant_riot_id` presente (cuenta de VALORANT propia, vinculada con
+   *   `juego: valorant`): tiene PRIORIDAD — se usa y se parsea en `name`/`tag`.
+   * - `valorant_riot_id` NULL pero cuenta principal válida (`game_name`,
+   *   `tag_line`, `puuid`): fallback `game_name#tag_line` — caso de
+   *   `/vincular juego: ambos`, donde la MISMA cuenta principal rige para
+   *   ambos juegos (el Riot ID es universal y válido también en VALORANT). El
+   *   fallback SOLO se aplica a cuentas habilitadas: las exclusivas de LoL
+   *   (`valorant_enabled = FALSE`) no se escanean ni generan 404.
    *
-   * `gameName`/`tagLine` se parsean SIEMPRE de `valorant_riot_id` (nunca de
-   * `game_name`/`tag_line`, que son la identidad de LoL y pueden pertenecer a
-   * una cuenta distinta). El PUID efectivo es
-   * `COALESCE(valorant_puuid, puuid)`; las filas sin ningún PUID (vinculación
-   * best-effort guardada con la API caída) se incluyen CON PUID vacío `''`: el
-   * poller las resuelve por name+TAG en su primer ciclo y hace backfill de
-   * `valorant_puuid` (setValorantPuuid) para que dedup y reportes queden
-   * consistentes con el jugador vinculado.
+   * Un miembro habilitado que no juegue VALORANT recibe 404 de HenrikDev → el
+   * worker lo omite en silencio (DEBUG), sin ERROR ruidoso.
+   *
+   * El PUID efectivo es `COALESCE(valorant_puuid, puuid)`; las filas sin
+   * ningún PUID (vinculación best-effort guardada con la API caída) se
+   * incluyen CON PUID vacío `''`: el poller las resuelve por name+TAG en su
+   * primer ciclo y hace backfill de `valorant_puuid` (setValorantPuuid) para
+   * que dedup y reportes queden consistentes con el jugador vinculado.
    */
   async listValorantAccounts(): Promise<{ discordId: string; puuid: string; riotId: string; gameName: string; tagLine: string }[]> {
     const rows = await this.selectRows<{
       discord_id: string;
       puuid: string | null;
-      valorant_riot_id: string;
+      valorant_riot_id: string | null;
       valorant_puuid: string | null;
+      game_name: string | null;
+      tag_line: string | null;
     }>(
-      `SELECT discord_id, puuid, valorant_riot_id, valorant_puuid
+      `SELECT discord_id, puuid, valorant_riot_id, valorant_puuid, game_name, tag_line
        FROM linked_users
        WHERE valorant_enabled = TRUE
-         AND valorant_riot_id IS NOT NULL`,
+         AND (valorant_riot_id IS NOT NULL
+              OR (puuid IS NOT NULL AND game_name IS NOT NULL AND tag_line IS NOT NULL))`,
     );
     return rows.map((row) => {
-      // Identidad de VALORANT: SIEMPRE `valorant_riot_id` parseado (el Riot ID
-      // de LoL no se usa ni como fallback: puede ser otra cuenta).
-      const riotId = row.valorant_riot_id;
-      const separator = riotId.lastIndexOf('#');
-      const gameName = separator > 0 ? riotId.slice(0, separator) : riotId;
-      const tagLine = separator > 0 ? riotId.slice(separator + 1) : '';
+      // Identidad efectiva con prioridad: `valorant_riot_id` (cuenta de
+      // VALORANT) > `game_name#tag_line` (cuenta principal de `juego: ambos`).
+      // Nunca se mezcla: si hay `valorant_riot_id`, name/tag salen de él.
+      let riotId: string;
+      let gameName: string;
+      let tagLine: string;
+      if (row.valorant_riot_id) {
+        riotId = row.valorant_riot_id;
+        const separator = riotId.lastIndexOf('#');
+        gameName = separator > 0 ? riotId.slice(0, separator) : riotId;
+        tagLine = separator > 0 ? riotId.slice(separator + 1) : '';
+      } else {
+        riotId = row.game_name && row.tag_line ? `${row.game_name}#${row.tag_line}` : '';
+        gameName = row.game_name ?? '';
+        tagLine = row.tag_line ?? '';
+      }
       return {
         discordId: row.discord_id,
         puuid: row.valorant_puuid ?? row.puuid ?? '',

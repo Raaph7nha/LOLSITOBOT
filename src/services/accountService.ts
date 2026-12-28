@@ -297,12 +297,13 @@ export class AccountService {
   }
 
   /**
-   * Sincroniza el opt-in estricto del poller de VALORANT
+   * Sincroniza el opt-in del poller de VALORANT
    * (`linked_users.valorant_enabled`) tras una vinculación LoL:
    *
    * - `juego: ambos` (`clearValorantSecondary`): TRUE — la misma cuenta rige
-   *   para ambos juegos, así que el poller debe escanearla (usa el PUID de
-   *   LoL como fallback).
+   *   para ambos juegos; `valorant_riot_id` queda NULL (se limpia la previa
+   *   distinta) y `listValorantAccounts` incluye la cuenta en el siguiente
+   *   ciclo vía el fallback `game_name#tag_line` (solo habilitadas).
    * - `juego: lol`: FALSE salvo que el miembro conserve un `valorant_riot_id`
    *   previo (cuenta de VALORANT aparte vinculada con `juego: valorant`).
    */

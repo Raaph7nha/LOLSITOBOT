@@ -151,11 +151,13 @@ export class ValorantWorker {
         // de cada partida). size ≤ 10 (límite de HenrikDev por petición).
         // SIN filtro por modo: swiftplay, storm, maximum, competitive, etc.
         //
-        // RUTEO ESTRICTO: `usuario.gameName`/`usuario.tagLine` vienen parseados
-        // SIEMPRE de `valorant_riot_id` (listValorantAccounts no devuelve
-        // cuentas sin identidad de VALORANT ni hace fallback a `game_name` de
-        // LoL): nunca se consulta HenrikDev con una Riot ID de League of
-        // Legends (p. ej. `KtadorDKalista/x ZOE`).
+        // Ruteo de cuenta (listValorantAccounts): `usuario.gameName`/`tagLine`
+        // son la identidad de VALORANT con prioridad `valorant_riot_id` y
+        // fallback a la cuenta principal de `juego: ambos` (Riot ID universal,
+        // válido también en VALORANT). Solo se devuelven cuentas habilitadas
+        // (`valorant_enabled = TRUE`): las exclusivas de LoL no se escanean.
+        // Un habilitado que no juegue VALORANT recibe 404 → omisión silenciosa
+        // (DEBUG), nunca ERROR ruidoso.
         const historial = await context.valorant.getMatchHistory(
           usuario.gameName,
           usuario.tagLine,
