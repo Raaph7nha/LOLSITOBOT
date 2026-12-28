@@ -20,6 +20,10 @@ import {
   type GameHubSetupResult,
 } from '../services/gameHubSetupService.js';
 import { LINE_ROLE_DEFS, syncUserRoles } from '../services/roleSyncService.js';
+import {
+  ensureValorantCommunity,
+  type ValorantCommunityResult,
+} from '../services/valorantCommunityService.js';
 import type { BotContext } from '../types/bot.js';
 import type { SlashCommand } from '../types/bot.js';
 import { logger } from '../utils/logger.js';
@@ -33,9 +37,13 @@ const SYNC_PAUSE_MS = 1000;
  * `/setup` (solo administradores): comando consolidado para configuraciones
  * del servidor con subcomandos:
  *
- * - `juegos`: configura roles, canales y el selector de juegos (Roblox, TFT, Dofus, Valorant)
+ * - `juegos`: configura roles, canales y el selector de juegos (Roblox, TFT, Dofus Retro)
  * - `roles-lol`: publica el panel de roles para elegir tu línea main
  * - `sync-roles`: sincroniza roles automáticos de rango y main de todos los vinculados
+ * - `valorant`: provisiona la subcomunidad abierta `🎯 · VALORANT` (canales
+ *   con prefijos visuales + foro `cronicas-valorant` espejo de
+ *   `cronicas-grieta`) y guarda sus IDs en `bot_channels`
+ * - `todo`: ejecuta `juegos` + `valorant` en una sola pasada
  */
 export const data = new SlashCommandBuilder()
   .setName('setup')
@@ -44,7 +52,17 @@ export const data = new SlashCommandBuilder()
   .addSubcommand((subcommand) =>
     subcommand
       .setName('juegos')
-      .setDescription('Configura roles, canales y el selector de juegos (Roblox, TFT, Dofus, Valorant)'),
+      .setDescription('Configura roles, canales y el selector de juegos (Roblox, TFT, Dofus)'),
+  )
+  .addSubcommand((subcommand) =>
+    subcommand
+      .setName('valorant')
+      .setDescription('Provisiona la subcomunidad abierta 🎯 · VALORANT (canales y foro)'),
+  )
+  .addSubcommand((subcommand) =>
+    subcommand
+      .setName('todo')
+      .setDescription('Ejecuta juegos y subcomunidad VALORANT en una sola pasada'),
   )
   .addSubcommand((subcommand) =>
     subcommand.setName('roles-lol').setDescription('Publica el panel de roles para elegir tu línea main'),
@@ -75,6 +93,10 @@ export async function execute(
 
   if (subcommand === 'juegos') {
     await handleJuegos(interaction, context, guild);
+  } else if (subcommand === 'valorant') {
+    await handleValorant(interaction, context, guild);
+  } else if (subcommand === 'todo') {
+    await handleTodo(interaction, context, guild);
   } else if (subcommand === 'roles-lol') {
     await handleRolesLol(interaction, context, guild);
   } else if (subcommand === 'sync-roles') {
@@ -95,6 +117,107 @@ async function handleJuegos(
 
   // 3) Resumen para el admin.
   await interaction.editReply({ embeds: [buildSummaryEmbed(result, panelLine)] });
+}
+
+/**
+ * `/setup valorant`: aprovisiona la subcomunidad abierta `🎯 · VALORANT`
+ * (idempotente, nunca lanza) y guarda los IDs de `reportes-valorant`,
+ * `cronicas-valorant` y `scouting-valorant` en `bot_channels`.
+ */
+async function handleValorant(
+  interaction: ChatInputCommandInteraction,
+  context: BotContext,
+  guild: Guild,
+): Promise<void> {
+  const result = await ensureValorantCommunity(guild, context.database);
+  await interaction.editReply({ embeds: [buildValorantSummaryEmbed(result)] });
+}
+
+/**
+ * `/setup todo`: una sola pasada con el hub de juegos + la subcomunidad
+ * VALORANT (ambos idempotentes); el resumen combina ambas secciones.
+ */
+async function handleTodo(
+  interaction: ChatInputCommandInteraction,
+  context: BotContext,
+  guild: Guild,
+): Promise<void> {
+  const gameResult = await ensureGameHubSetup(guild);
+  const panelLine = await publishPanelLine(context, guild);
+  const valorantResult = await ensureValorantCommunity(guild, context.database);
+
+  const embed = buildSummaryEmbed(gameResult, panelLine);
+  embed.addFields(...buildValorantFields(valorantResult));
+  await interaction.editReply({ embeds: [embed] });
+}
+
+/** Campos del embed con el resumen de la subcomunidad VALORANT. */
+function buildValorantFields(result: ValorantCommunityResult) {
+  const categoryLine = result.categoryCreated
+    ? '🆕 Categoría creada y abierta (`ViewChannel: true` para @everyone).'
+    : result.categorySynced
+      ? '♻️ Categoría existente abierta y permisos sincronizados.'
+      : '_Sin cambios en la categoría._';
+  const channelLines = [
+    ...result.channelsCreated.map((name) => `🆕 ${name}`),
+    ...result.channelsSynced.map((name) => `♻️ ${name}`),
+  ];
+  return [
+    {
+      name: '🎯 Subcomunidad 🎯 · VALORANT (abierta)',
+      value: categoryLine,
+      inline: false,
+    },
+    {
+      name: `📺 Canales VALORANT (${result.channelsCreated.length + result.channelsSynced.length} ${pluralize(result.channelsCreated.length + result.channelsSynced.length, 'listo', 'listos')})`,
+      value:
+        channelLines.length > 0
+          ? channelLines.slice(0, 20).join('\n') +
+            (channelLines.length > 20 ? `\n_…y ${channelLines.length - 20} más._` : '')
+          : '_Sin cambios._',
+      inline: false,
+    },
+    {
+      name: '💾 bot_channels',
+      value:
+        result.registered.length > 0
+          ? result.registered.join('\n')
+          : '_Nada nuevo registrado (entradas vigentes conservadas)._',
+      inline: false,
+    },
+    ...(result.warnings.length > 0
+      ? [
+          {
+            name: '⚠️ Avisos VALORANT',
+            value: result.warnings.join('\n').slice(0, 1024),
+            inline: false,
+          },
+        ]
+      : []),
+  ] satisfies Array<{ name: string; value: string; inline: boolean }>;
+}
+
+/** Embed resumen de `/setup valorant`. */
+function buildValorantSummaryEmbed(result: ValorantCommunityResult): EmbedBuilder {
+  const auditOk = result.warnings.length === 0;
+  const embed = new EmbedBuilder()
+    .setColor(auditOk ? COLORS.win : COLORS.tilt)
+    .setTitle('🎯 Subcomunidad VALORANT aprovisionada')
+    .setDescription(
+      [
+        'Subcomunidad **abierta** `🎯 · VALORANT` (estilo `💗 · LIGOLEYEN`):',
+        '@everyone puede ver (y chatear en los canales abiertos) sin bloqueos privados.',
+        '',
+        'El poller y los reportes de VALORANT publicarán en `reportes-valorant` y',
+        'las tarjetas del foro en `cronicas-valorant` (espejo de `cronicas-grieta`),',
+        '**siempre sin menciones** (`allowedMentions: { parse: [] }`).',
+        '`1557880079407906909` queda solo como fallback hasta el primer `/setup valorant`.',
+      ].join('\n'),
+    )
+    .addFields(...buildValorantFields(result))
+    .setFooter({ text: 'LOLSITO · setup de subcomunidad VALORANT idempotente' })
+    .setTimestamp(new Date());
+  return embed;
 }
 
 async function publishPanelLine(

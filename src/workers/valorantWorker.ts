@@ -1,9 +1,10 @@
 import {
   EmbedBuilder,
 } from 'discord.js';
-import { VALORANT_COLORS } from '../config/constants.js';
+import { DEFAULT_VALORANT_REPORTS_CHANNEL_ID, VALORANT_COLORS } from '../config/constants.js';
 import type { ValorantMatchStats, ValorantMatchReportStatus } from '../types/app.js';
 import type { BotContext } from '../types/bot.js';
+import { publishCardToForumGallery } from '../services/forumGalleryService.js';
 import { logger } from '../utils/logger.js';
 
 /** Interfaz para el contexto de Valorant del worker**. */
@@ -19,7 +20,11 @@ interface ValorantWorkerContext {
  * Este worker:
  * - Revisa el historial de partidas de todos los usuarios vinculados.
  * - Detecta partidas nuevas (dedup por match_id + puuid).
- * - Publica reportes en el canal configurado (sin menciones @everyone/@here).
+ * - Publica reportes en `reportes-valorant` (`bot_channels` → `valorant_reports`;
+ *   fallback `1557880079407906909` hasta el primer `/setup valorant`) y sus
+ *   tarjetas en el foro `cronicas-valorant` (`bot_channels` → `valorant_forum`).
+ *   TODAS las publicaciones van con `allowedMentions: { parse: [] }`
+ *   (sin @everyone/@here ni pings directos).
  * - Integra con el sistema de roast y digest existente.
  */
 export class ValorantWorker {
@@ -186,12 +191,16 @@ export class ValorantWorker {
       // Crear el embed del reporte
       const embed = this.crearEmbedReporte(reporte, partida);
 
-      // Publicar SIN menciones @everyone/@here
+      // Publicar SIN menciones @everyone/@here (anti-spam de la subcomunidad).
       await channel.send({
         content: `Partida de Valorant de ${reporte.gameName}#${reporte.tagLine}`,
         embeds: [embed],
         allowedMentions: { parse: [] }, // SIN menciones
       });
+
+      // Tarjeta del foro de crónicas (`cronicas-valorant`): también sin
+      // menciones; si el foro aún no está configurado se omite en silencio.
+      await this.publicarTarjetaForo(reporte, partida, context);
 
       // Marcar como enviado
       await context.database.markValorantMatchReportSent(
@@ -249,15 +258,71 @@ export class ValorantWorker {
     return embed;
   }
 
+  /**
+   * Publica la tarjeta del reporte como post del foro `cronicas-valorant`
+   * (`bot_channels` → `valorant_forum`, espejo de `cronicas-grieta`). SIEMPRE
+   * con `allowedMentions: { parse: [] }`: sin @everyone/@here ni pings.
+   * Nunca lanza: si el foro no está configurado o falla, el reporte de texto
+   * ya quedó publicado y el fallo solo se loguea.
+   */
+  private async publicarTarjetaForo(
+    reporte: ValorantMatchStats,
+    partida: any,
+    context: BotContext,
+  ): Promise<void> {
+    try {
+      const forumConfig = await context.database
+        .getBotChannel('valorant_forum')
+        .catch(() => null);
+      if (!forumConfig?.channelId) return; // aún no se corrió /setup valorant
+
+      const resultado = reporte.won ? 'Victoria' : 'Derrota';
+      const mapa = partida.map || 'Desconocido';
+      const modo = partida.gameMode || 'Desconocido';
+      const kda =
+        reporte.deaths === 0
+          ? String(reporte.kills)
+          : (reporte.kills / reporte.deaths).toFixed(2);
+
+      const result = await publishCardToForumGallery(context.client, forumConfig.channelId, {
+        name: `🎯 ${reporte.gameName}#${reporte.tagLine} · ${mapa} · ${resultado}`,
+        text: `**${reporte.gameName}#${reporte.tagLine}** — ${resultado} en ${mapa} (${modo}).`,
+        imageUrl: null,
+        color: VALORANT_COLORS.brand,
+        tag: null,
+        fields: [
+          { name: '🕵️ Agente', value: reporte.agent, inline: true },
+          { name: '📊 K/D/A', value: `${reporte.kills}/${reporte.deaths}/${reporte.assists} (${kda})`, inline: true },
+          { name: '🎯 ACS', value: String(reporte.acs), inline: true },
+        ],
+        footer: 'LOLSITO · crónicas Valorant',
+        allowedMentions: { parse: [] }, // SIN menciones (anti-spam)
+      });
+
+      if (!result.published && result.skippedReason !== 'disabled') {
+        logger.warn('[valorant] No se pudo publicar la tarjeta en cronicas-valorant', {
+          matchId: reporte.matchId,
+          skippedReason: result.skippedReason,
+        });
+      }
+    } catch (error) {
+      logger.warn('[valorant] Falló la tarjeta del foro de crónicas (no crítica)', {
+        matchId: reporte.matchId,
+        error,
+      });
+    }
+  }
+
   /** Obtiene el canal de reportes de Valorant configurado**. */
   private async obtenerCanalReportes(context: BotContext): Promise<string | null> {
-    // Primero verificar en bot_channels
+    // 1) Entrada viva de `/setup valorant` (bot_channels → valorant_reports).
     const configured = await context.database.getBotChannel('valorant_reports').catch(() => null);
     if (configured?.channelId) {
       return configured.channelId;
     }
 
-    // Fallback al canal por defecto
-    return context.config.matchReportsChannelId;
+    // 2) Fallback de emergencia: #reportes-lolsito mientras no se haya
+    //    corrido `/setup valorant` (nunca el canal genérico de LoL).
+    return DEFAULT_VALORANT_REPORTS_CHANNEL_ID;
   }
 }

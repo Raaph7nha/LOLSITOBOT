@@ -172,18 +172,23 @@ export const UNLIMITED_OPEN_SLOTS = 999;
 // ── Constantes de VALORANT ────────────────────────────────────────────────────
 
 /**
- * Canal por defecto para reportes de partidas de Valorant.
- * Se publicarán en un canal separado con SIN menciones @everyone/@here.
- * El admin puede reemplazarlo configurando `valorant_reports` en `bot_channels`.
+ * Canal por defecto para reportes de partidas de Valorant: FALLBACK de
+ * emergencia (#reportes-lolsito) mientras no se corra `/setup valorant`, que
+ * registra el canal `valorant_reports` de la subcomunidad abierta
+ * `🎯 · VALORANT` en `bot_channels`. Las publicaciones van SIEMPRE con
+ * `allowedMentions: { parse: [] }` (sin @everyone/@here ni pings).
  */
 export const DEFAULT_VALORANT_REPORTS_CHANNEL_ID = '1557880079407906909';
 
 /** Cooldown de roast de Valorant: 1 hora (tabla `ai_roast_logs`). */
 export const VALORANT_ROAST_COOLDOWN_MS = 60 * 60 * 1000;
 
-/** Colores para embeds de Valorant**. */
+/**
+ * Colores para embeds de Valorant. `brand` es el azul neón en 24 bits
+ * (0x309EFF); los colores de embed de Discord deben caber en 0xFFFFFF.
+ */
 export const VALORANT_COLORS = {
-  brand: 0x309eff5, // Color principal de Valorant (azul neón)
+  brand: 0x309eff, // Color principal de Valorant (azul neón)
   win: 0x00ff00,
   loss: 0xff0000,
   rank: 0x4a9fff,

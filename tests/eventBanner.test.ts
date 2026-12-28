@@ -29,6 +29,17 @@ function stubCloudinaryEnv(): void {
   vi.stubEnv('CLOUDINARY_API_SECRET', 'test-api-secret');
 }
 
+/**
+ * Anula las credenciales CLOUDINARY_* del entorno local (el `.env` real puede
+ * traerlas) para que el test sea hermético: sin credenciales el pipeline debe
+ * degradar a `attachment` con el log "[banner] cloudinary no configurado".
+ */
+function stubCloudinaryEnvVacio(): void {
+  vi.stubEnv('CLOUDINARY_CLOUD_NAME', '');
+  vi.stubEnv('CLOUDINARY_API_KEY', '');
+  vi.stubEnv('CLOUDINARY_API_SECRET', '');
+}
+
 function respuestaImagenGemini(): Response {
   return new Response(
     JSON.stringify({
@@ -174,6 +185,8 @@ describe('getOrCreateEventBanner: Gemini → Cloudinary → caché Neon', () => 
 
   it('Gemini OK sin credenciales de Cloudinary: fallback "attachment" + log informativo', async () => {
     const config = loadConfig(geminiConfig());
+    // Hermetismo: el .env local puede traer CLOUDINARY_* reales; se anulan.
+    stubCloudinaryEnvVacio();
     fetchMock.mockResolvedValueOnce(respuestaImagenGemini());
 
     const resultado = await getOrCreateEventBanner(config, { title: 'Clash' }, null);

@@ -24,15 +24,19 @@ import { COLORS } from '../config/constants.js';
 import type { BotContext } from '../types/bot.js';
 import type { GameVoiceRoom } from '../types/app.js';
 import { getDiscordErrorCode } from './discordEventService.js';
+import {
+  VALORANT_CATEGORY_NAMES,
+  VALORANT_VOICE_TRIGGER_NAME,
+} from './valorantCommunityService.js';
 import { truncate } from '../utils/format.js';
 import { logger } from '../utils/logger.js';
 
 /**
- * Hub multijuego de la comunidad (Roblox · TFT · Dofus Retro · Valorant):
+ * Hub multijuego de la comunidad (Roblox · TFT · Dofus Retro):
  *
  * 1. Roles idempotentes por nombre exacto (sin `hoist`, `mentionable: true`).
  * 2. Auditoría de jerarquía: el rol más alto de LOLSITO debe estar por encima
- *    de los 4 roles de juego y tener ManageRoles + ManageChannels +
+ *    de los 3 roles de juego y tener ManageRoles + ManageChannels +
  *    MoveMembers; si falta algo, el resultado lleva avisos claros.
  * 3. Categorías + canales (chat de comunidad, LFG, voz Join-to-Create y voz
  *    general fija) con `permissionOverwrites` bloqueados para `@everyone` y
@@ -50,10 +54,16 @@ import { logger } from '../utils/logger.js';
  * 5. Panel `LIGOLEYEN · Juegos de la Comunidad` con select
  *    `game_roles_select` en el canal de roles fijo `1557863298567766036`.
  *
+ * VALORANT ya NO vive en este hub privado: es una subcomunidad ABIERTA
+ * (`🎯 · VALORANT`, `ViewChannel: true` para `@everyone`) provisionada por
+ * `valorantCommunityService.ensureValorantCommunity` (`/setup valorant`). Sus
+ * canales siguen usando el disparador Join-to-Create (este servicio acepta
+ * ambos formatos de nombre) y sus salas temporales se limpian igual.
+ *
  * NUNCA se tocan los canales fijos de LoL (categoría de voz LoL,
  * 1557863302510411829, 1557891661445603428, #chat-ligoleyen, hub de eventos,
  * cronicas-grieta): este servicio solo crea/busca sus propios canales por
- * nombre dentro de sus 4 categorías.
+ * nombre dentro de sus 3 categorías.
  */
 
 /** Canal fijo de roles donde vive el panel multijuego (no se renombra ni se toca su estructura). */
@@ -65,8 +75,21 @@ export const GAME_ROLES_SELECT_CUSTOM_ID = 'game_roles_select';
 /** Título del embed del panel (se usa para encontrarlo y editarlo, no duplicarlo). */
 export const GAME_ROLES_PANEL_TITLE = 'LIGOLEYEN · Juegos de la Comunidad';
 
-/** Nombre del canal disparador Join-to-Create (idéntico en las 4 categorías). */
+/**
+ * Nombre del canal disparador Join-to-Create del hub (idéntico en las 3
+ * categorías de juegos; el de VALORANT usa el formato `╠─🔊・`, ver abajo).
+ */
 export const CUSTOM_VOICE_TRIGGER_NAME = '╠-🔊・CREAR PERSONALIZADO';
+
+/**
+ * Nombres aceptados del disparador Join-to-Create: el formato histórico del
+ * hub (`╠-🔊・`) + el de la subcomunidad abierta VALORANT (`╠─🔊・`). Ambos
+ * disparan la creación de salas temporales.
+ */
+const CUSTOM_VOICE_TRIGGER_NAMES: readonly string[] = [
+  CUSTOM_VOICE_TRIGGER_NAME,
+  VALORANT_VOICE_TRIGGER_NAME,
+];
 
 /** Intervalo del barrido de respaldo de salas temporales (30 s, como los lobbies). */
 const GAME_VOICE_SWEEP_MS = 30_000;
@@ -87,7 +110,10 @@ export interface GameHubGame {
   generalVoiceChannelName: string;
 }
 
-/** Los 4 juegos adicionales del hub (el hub de LoL existente no se toca). */
+/**
+ * Los 3 juegos del hub privado (el hub de LoL existente no se toca). Valorant
+ * se gestiona aparte como subcomunidad abierta (`valorantCommunityService`).
+ */
 export const GAME_HUB_GAMES: readonly GameHubGame[] = [
   {
     key: 'roblox',
@@ -124,18 +150,6 @@ export const GAME_HUB_GAMES: readonly GameHubGame[] = [
     lfgChannelName: '╠-🔎buscar-grupo-dofus',
     customVoiceChannelName: CUSTOM_VOICE_TRIGGER_NAME,
     generalVoiceChannelName: '╚-🔊・GENERAL DOFUS',
-  },
-  {
-    key: 'valorant',
-    roleName: 'Valorant',
-    roleColor: 0xff4655,
-    selectEmoji: '🎯',
-    selectDescription: 'Rol, chat, buscar grupo y voz dedicada de Valorant',
-    categoryName: '🎯 • VALORANT',
-    chatChannelName: '╠-💬chat-valorant',
-    lfgChannelName: '╠-🔎buscar-grupo-valorant',
-    customVoiceChannelName: CUSTOM_VOICE_TRIGGER_NAME,
-    generalVoiceChannelName: '╚-🔊・GENERAL VALORANT',
   },
 ] as const satisfies readonly GameHubGame[];
 
@@ -656,8 +670,9 @@ interface GameVoiceRoomRecord {
 }
 
 /**
- * Salas de voz temporales de los juegos: al entrar a cualquiera de los 4
- * canales `╠-🔊・CREAR PERSONALIZADO` se crea `🔊 Sala de <displayName>`
+ * Salas de voz temporales de los juegos: al entrar a cualquiera de los canales
+ * disparador `╠-🔊・CREAR PERSONALIZADO` (hub) o `╠─🔊・CREAR PERSONALIZADO`
+ * (subcomunidad VALORANT) se crea `🔊 Sala de <displayName>`
  * privada en la MISMA categoría (`@everyone` y rol del juego ven pero no
  * pueden conectarse; creador y bot con Connect + ManageChannels +
  * MoveMembers) y se publica un anuncio `🔊 Sala privada de <usuario>` con
@@ -696,7 +711,10 @@ export class GameVoiceRoomService {
       !member.user.bot &&
       newChannel &&
       newChannel.type === ChannelType.GuildVoice &&
-      normalizeChannelName(newChannel.name) === normalizeChannelName(CUSTOM_VOICE_TRIGGER_NAME) &&
+      CUSTOM_VOICE_TRIGGER_NAMES.some(
+        (triggerName) =>
+          normalizeChannelName(newChannel.name) === normalizeChannelName(triggerName),
+      ) &&
       oldState?.channel?.id !== newChannel.id
     ) {
       await this.createTempRoom(newChannel.guild, newChannel.parentId, member);
@@ -743,9 +761,10 @@ export class GameVoiceRoomService {
     try {
       this.hydrateRoomsFromDatabase();
 
-      const gameCategoryNames = new Set(
-        GAME_HUB_GAMES.map((game) => normalizeChannelName(game.categoryName)),
-      );
+      const gameCategoryNames = new Set([
+        ...GAME_HUB_GAMES.map((game) => normalizeChannelName(game.categoryName)),
+        ...VALORANT_CATEGORY_NAMES.map((name) => normalizeChannelName(name)),
+      ]);
       for (const guild of context.client.guilds.cache.values()) {
         let channels: (GuildBasedChannel | null)[] = [...guild.channels.cache.values()];
         if (channels.length === 0) {

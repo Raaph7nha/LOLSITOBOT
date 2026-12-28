@@ -431,7 +431,9 @@ ALTER TABLE game_voice_rooms ADD COLUMN IF NOT EXISTS empty_since TIMESTAMPTZ;
 
 -- Columna opcional para Riot ID específico de Valorant (override del linked_users).
 -- Cuando un usuario quiere usar un Riot ID diferente solo para Valorant.
-ALTER TABLE linked_users ADD COLUMN IF NOT EXISTS valorant_riot_id TEXT;
+-- Migración segura e idempotente: IF NOT EXISTS + DEFAULT NULL (las filas
+-- existentes quedan con NULL y conservan su game_name#tag_line de LoL).
+ALTER TABLE linked_users ADD COLUMN IF NOT EXISTS valorant_riot_id TEXT DEFAULT NULL;
 
 -- Índice para búsquedas eficientes de Valorant por puuid y status pendiente.
 CREATE INDEX IF NOT EXISTS idx_valorant_match_reports_puuid_status
@@ -2789,9 +2791,12 @@ export class BotDatabase {
     return { puuid: rows[0].puuid, riotId };
   }
 
-  /** Lista de usuarios vinculados con su Riot ID de Valorant**. */
-  async listValorantAccounts(): Promise<{ discordId: string; puuid: string; riotId: string; gameName: string; tagLine: string }[]>;
-  async listValorantAccounts(): Promise<{ discordId: string; puuid: string; riotId: string; gameName: string; tagLine: string }[]>;
+  /**
+   * Lista de usuarios vinculados con su Riot ID de Valorant. La columna
+   * `valorant_riot_id` (override opcional) se unifica con el resto de queries:
+   * si es NULL se usa `game_name#tag_line`. Sin referencias a
+   * `riot_id_override` (nombre huérfano que provocaba el error SQL).
+   */
   async listValorantAccounts(): Promise<{ discordId: string; puuid: string; riotId: string; gameName: string; tagLine: string }[]> {
     const rows = await this.selectRows<{
       discord_id: string;
