@@ -5,36 +5,63 @@ import { RiotApiError } from '../riot/riotApiError.js';
 import { ValorantClient } from './valorantClient.js';
 import { logger } from '../../utils/logger.js';
 
-/** Maps de Valorant con sus IDs**. */
-const VALORANT_MAPS: Record<number, ValorantMap> = {
-  2: 'Ascent',
-  3: 'Bind',
-  4: 'Haven',
-  5: 'Icebox',
-  7: 'Split',
-  8: 'Shoreline',
-  9: 'Breeze',
-  10: 'Fracture',
-  11: 'Pearl',
-  12: 'Portals',
-  13: 'Abyss',
-  14: 'Lotus',
-  15: 'Voyager',
-  16: 'Lempicka',
-};
+/**
+ * Servicio de VALORANT sobre la API oficial de HenrikDev
+ * (`https://api.henrikdev.xyz`, región/affinity `latam`).
+ *
+ * Migración desde los endpoints oficiales de Riot:
+ * - Los endpoint `/val/...` de Riot devuelven 403 con keys personales y
+ *   `valorantClient` llamaba a `/lol/match/v5/...` consumiendo el rate limit
+ *   de LoL. Ahora TODO el tráfico de Valorant pasa por HenrikDev
+ *   (header `Authorization`, capa gratuita de 30 peticiones/minuto espaciadas
+ *   por `ValorantClient`).
+ * - El historial de HenrikDev ya trae cada partida COMPLETA (`metadata`,
+ *   `players.all_players`, `teams`), así que el poller no necesita una segunda
+ *   llamada de "detalles" por partida.
+ *
+ * Endpoints usados (región `latam`):
+ * - Cuenta / PUUID: `GET /valorant/v1/account/{name}/{tag}`
+ * - Historial: `GET /valorant/v3/matches/latam/{name}/{tag}?size=5`
+ * - MMR competitivo: `GET /valorant/v1/mmr/latam/{name}/{tag}`
+ *
+ * `gameName` y `tagLine` siempre viajan con `encodeURIComponent` (soporta
+ * símbolos Unicode como `ツ` y TAG con espacios).
+ */
 
-/** Modos de partida**. */
-const VALORANT_MODES: Record<number, ValorantMode> = {
-  0: 'Unrated',
-  1: 'Competitive',
-  2: 'Deathmatch',
-  3: 'Spike Rush',
-  4: 'Escalation',
-  5: 'Team Deathmatch',
-  6: 'TGA',
-};
+/** Affinity (región) de HenrikDev para Valorant; `latam` = Latinoamérica. */
+const DEFAULT_AFFINITY = 'latam';
 
-/** Partida de Valorant con datos del jugador**. */
+/** Nombres de mapas conocidos (HenrikDev devuelve nombres, no IDs numéricos). */
+const VALORANT_MAP_NAMES: ReadonlySet<string> = new Set([
+  'Ascent',
+  'Bind',
+  'Haven',
+  'Icebox',
+  'Split',
+  'Shoreline',
+  'Breeze',
+  'Fracture',
+  'Pearl',
+  'Portals',
+  'Abyss',
+  'Lotus',
+  'Voyager',
+  'Lempicka',
+]);
+
+/** Modos de partida conocidos (names legacy de HenrikDev). */
+const VALORANT_MODE_NAMES: ReadonlySet<string> = new Set([
+  'Competitive',
+  'Unrated',
+  'Rapid',
+  'Spike Rush',
+  'Deathmatch',
+  'Escalation',
+  'Team Deathmatch',
+  'TGA',
+]);
+
+/** Partida de Valorant en el formato interno (la consumen reportes y crónicas). */
 export interface ValorantMatch {
   matchId: string;
   gameMode: ValorantMode;
@@ -43,6 +70,10 @@ export interface ValorantMatch {
   gameCreation: number;
   gameDuration: number;
   winningTeam: number;
+  /** Rondas ganadas por el equipo del jugador (`teams.red/blue.rounds_won`). */
+  roundsWon?: number | null;
+  /** Rondas perdidas por el equipo del jugador (`teams.red/blue.rounds_lost`). */
+  roundsLost?: number | null;
   player: {
     puuid: string;
     name: string;
@@ -50,6 +81,7 @@ export interface ValorantMatch {
     kills: number;
     deaths: number;
     assists: number;
+    /** HenrikDev no expone ACS: se mapea `stats.score` (métrica de combate). */
     acs: number;
     score: number;
     teamId: number;
@@ -57,74 +89,122 @@ export interface ValorantMatch {
   };
 }
 
-/** Respuesta genérica de la API de Valorant**. */
-interface ValorantApiResponse {
-  [key: string]: unknown;
+// ── Tipos de respuesta de HenrikDev (solo los campos que se consumen) ────────
+
+/** Respuesta de `GET /valorant/v1/account/{name}/{tag}`. */
+interface HenrikAccountV1Response {
+  status?: number;
+  data?: {
+    puuid?: string;
+    name?: string;
+    tag?: string;
+    region?: string;
+    account_level?: number;
+  } | null;
 }
 
-/** Servicio para consultar el historial de partidas de Valorant**.
- *
- * Este servicio usa la API de Riot ( parte de Riot Games) para obtener
- * el historial de partidas de Valorant. Incluye caché y manejo de errores.
- */
+/** Respuesta de `GET /valorant/v3/matches/{affinity}/{name}/{tag}`. */
+interface HenrikMatchesV3Response {
+  status?: number;
+  data?: HenrikMatchesV3Match[] | null;
+}
+
+interface HenrikMatchesV3Match {
+  is_available?: boolean;
+  metadata?: {
+    matchid?: string;
+    /** Unix en SEGUNDOS (el formato interno usa milisegundos). */
+    game_start?: number;
+    game_length?: number;
+    game_version?: string;
+    map?: string | null;
+    mode?: string | null;
+    mode_id?: string;
+    rounds_played?: number;
+    region?: string | null;
+  } | null;
+  players?: {
+    all_players?: HenrikMatchesV3Player[];
+  } | null;
+  teams?: {
+    red?: HenrikMatchesV3Team | null;
+    blue?: HenrikMatchesV3Team | null;
+  } | null;
+}
+
+interface HenrikMatchesV3Player {
+  puuid?: string;
+  name?: string;
+  tag?: string;
+  /** 'Red' | 'Blue'. */
+  team?: string;
+  /** Agente del jugador (nombre). */
+  character?: string | null;
+  stats?: {
+    score?: number;
+    kills?: number;
+    deaths?: number;
+    assists?: number;
+  } | null;
+}
+
+interface HenrikMatchesV3Team {
+  has_won?: boolean | null;
+  rounds_won?: number | null;
+  rounds_lost?: number | null;
+}
+
+/** Respuesta de `GET /valorant/v1/mmr/{affinity}/{name}/{tag}`. */
+interface HenrikMmrV1Response {
+  status?: number;
+  data?: {
+    currenttier?: number;
+    currenttierpatched?: string;
+    ranking_in_tier?: number;
+    elo?: number;
+    name?: string;
+    tag?: string;
+  } | null;
+}
+
+/** Servicio para consultar cuentas, partidas y rango de VALORANT vía HenrikDev. */
 export class ValorantService {
   constructor(
     private readonly client: ValorantClient,
     private readonly cache: CacheService,
-    private readonly region: string,
+    /** Affinity/región de HenrikDev (`latam` = Latinoamérica). */
+    private readonly affinity: string = DEFAULT_AFFINITY,
   ) {}
 
-  /** Obtiene el historial de partidas de un jugador por PUUID**.
-   * @param puuid - El PUUID del jugador.
-   * @param count - Número máximo de partidas a obtener.
-   * @param fresh - Si true, ignora la caché.
-   * @returns Array de partidas con datos del jugador.
-   */
-  async getMatchHistory(
-    puuid: string,
-    count: number = 20,
-    fresh: boolean = false,
-  ): Promise<ValorantMatch[]> {
-    const key = `valorant:history:${this.region}:${puuid}:${count}`;
-
-    return this.cache.getOrSet(key, CACHE_TTL.matchIdsSeconds, async () => {
-      try {
-        // Para Valorant, usamos el endpoint de Riot API para obtener el historial
-        // que devuelve partidas de todos los juegos; filtramos por Valorant
-        const response = await this.fetchPlayerMatchHistory(puuid, count);
-        return this.normalizeMatchHistory(response, puuid);
-      } catch (error) {
-        logger.error('Error al obtener historial de Valorant', { puuid, error });
-        return [];
-      }
-    }, { force: fresh });
-  }
-
   /**
-   * Resuelve un Riot ID (`Nombre#TAG`) a su PUUID universal vía Account-V1
-   * (endpoint regional; sirve para cualquier juego de Riot, incluido
-   * VALORANT). Cuenta EXCLUSIVA de VALORANT: no se consulta ningún endpoint
-   * de invocador de LoL (`lol/summoner/v4`), que respondería 404.
+   * Resuelve un Riot ID (`Nombre#TAG`) a su PUUID universal vía HenrikDev
+   * (`GET /valorant/v1/account/{name}/{tag}`): sirve para cuentas EXCLUSIVAS
+   * de VALORANT (no tienen invocador de LoL). Devuelve null si HenrikDev
+   * confirma 404 (la cuenta no existe); los errores de red/API se propagan
+   * para que el llamador decida el best-effort. Lo usa la vinculación de
+   * VALORANT en `/vincular`.
    *
-   * Devuelve null si Riot confirma 404 (la cuenta no existe); los errores de
-   * red/API se propagan para que el llamador decida el best-effort. Lo usa la
-   * vinculación de VALORANT en `/vincular`.
-   *
-   * `gameName` y `tagLine` se codifican con `encodeURIComponent` (soporta
-   * símbolos Unicode como `ツ` y TAG con espacios), y cada fallo se loguea con
-   * el estado HTTP exacto (404/429/401…) y el endpoint consultado.
+   * Cada fallo se loguea con el estado HTTP exacto (404/429/401…) y el
+   * endpoint consultado.
    */
   async getAccountByRiotId(gameName: string, tagLine: string): Promise<RiotAccount | null> {
-    const endpoint = `/riot/account/v1/accounts/by-riot-id/${encodeURIComponent(gameName)}/${encodeURIComponent(tagLine)}`;
-    const key = `valorant:account:${this.region}:${gameName.toLowerCase()}:${tagLine.toLowerCase()}`;
+    const endpoint = `/valorant/v1/account/${encodeURIComponent(gameName)}/${encodeURIComponent(tagLine)}`;
+    const key = `henrik:account:${gameName.toLowerCase()}:${tagLine.toLowerCase()}`;
     return this.cache.getOrSet(key, CACHE_TTL.accountSeconds, async () => {
       try {
-        return await this.client.request<RiotAccount>(endpoint);
+        const response = await this.client.request<HenrikAccountV1Response>(endpoint);
+        const data = response?.data;
+        if (!data?.puuid) return null;
+        return {
+          puuid: data.puuid,
+          gameName: data.name ?? gameName,
+          tagLine: data.tag ?? tagLine,
+        };
       } catch (error) {
         if (error instanceof RiotApiError) {
           // Diagnóstico interno: estado HTTP exacto + endpoint consultado
           // (404 = cuenta inexistente → null; 429/401/red → se propaga).
-          logger.warn('Riot rechazó la validación de cuenta de VALORANT', {
+          logger.warn('HenrikDev rechazó la validación de cuenta de VALORANT', {
             endpoint: error.endpoint,
             status: error.status,
             kind: error.kind,
@@ -137,199 +217,170 @@ export class ValorantService {
     });
   }
 
-  /** Obtiene los detalles de una partida específica**.
-   * @param matchId - El ID de la partida.
-   * @param fresh - Si true, ignora la caché.
-   * @returns Detalles de la partida.
+  /**
+   * Historial de partidas recientes vía HenrikDev
+   * (`GET /valorant/v3/matches/{affinity}/{name}/{tag}?size=`). A diferencia
+   * de la integración Riot anterior NO consume el rate limit de `/lol/match/
+   * v5`: cada partida llega COMPLETA (`metadata`, `players.all_players`,
+   * `teams`), así que el poller no necesita una segunda llamada de detalles.
+   *
+   * `targetPuuid` extrae las estadísticas del jugador objetivo (fallback:
+   * Riot ID name+TAG, sin distinguir mayúsculas). Se omiten las partidas no
+   * disponibles (`is_available: false`) o sin metadata/jugadores. Nunca
+   * lanza: un fallo de API devuelve `[]` (el poller reintenta en el tick).
    */
-  async getMatchDetails(matchId: string, fresh: boolean = false): Promise<ValorantMatch | null> {
-    const key = `valorant:match:${this.region}:${matchId}`;
+  async getMatchHistory(
+    gameName: string,
+    tagLine: string,
+    size: number = 5,
+    targetPuuid: string | null = null,
+    fresh: boolean = false,
+  ): Promise<ValorantMatch[]> {
+    // HenrikDev limita `size` a 10 por petición.
+    const safeSize = Math.min(10, Math.max(1, Math.trunc(size)));
+    const endpoint = `/valorant/v3/matches/${this.affinity}/${encodeURIComponent(gameName)}/${encodeURIComponent(tagLine)}?size=${safeSize}`;
+    const key = `henrik:matches:${this.affinity}:${gameName.toLowerCase()}:${tagLine.toLowerCase()}:${safeSize}:${targetPuuid ?? ''}`;
 
-    return this.cache.getOrSet(key, CACHE_TTL.matchDetailsSeconds, async () => {
-      try {
-        const response = await this.client.request<any>(
-          `/val/match/v1/matches/${encodeURIComponent(matchId)}`,
-        );
-        return this.normalizeMatchDetail(response);
-      } catch (error) {
-        if (error instanceof Error && error.message.includes('404')) {
-          logger.warn('Partida no encontrada en Valorant', { matchId });
-          return null;
+    return this.cache.getOrSet(
+      key,
+      CACHE_TTL.matchIdsSeconds,
+      async () => {
+        try {
+          const response = await this.client.request<HenrikMatchesV3Response>(endpoint);
+          const matches = Array.isArray(response?.data) ? response.data : [];
+          const normalizadas: ValorantMatch[] = [];
+          for (const match of matches) {
+            const partida = this.normalizeHenrikMatch(match, targetPuuid, gameName, tagLine);
+            if (partida) normalizadas.push(partida);
+          }
+          return normalizadas;
+        } catch (error) {
+          logger.error('Error al obtener historial de Valorant (HenrikDev)', {
+            gameName,
+            tagLine,
+            error,
+          });
+          return [];
         }
-        logger.error('Error al obtener detalles de partida Valorant', { matchId, error });
-        return null;
-      }
-    }, { force: fresh });
-  }
-
-  /** Obtiene la cuenta de Valorant por PUUID**.
-   * @param puuid - El PUUID del jugador.
-   * @returns Información de la cuenta.
-   */
-  async getPlayerByPuuid(puuid: string): Promise<{ gameName: string; tagLine: string } | null> {
-    try {
-      const response = await this.client.request<{ accountName: string; tagLine: string }>(
-        `/val/account/v1/accounts/by-puuid/${encodeURIComponent(puuid)}`,
-      );
-
-      return {
-        gameName: response.accountName,
-        tagLine: response.tagLine,
-      };
-    } catch (error) {
-      if (error instanceof Error && error.message.includes('404')) {
-        return null;
-      }
-      logger.error('Error al obtener cuenta de Valorant', { puuid, error });
-      return null;
-    }
-  }
-
-  /** Obtiene el ranking de un jugador de Valorant**.
-   * @param puuid - El PUUID del jugador.
-   * @returns Estado del rango o null si no tiene rango.
-   */
-  async getPlayerRank(puuid: string): Promise<{ tier: string; rankTier: number } | null> {
-    try {
-      const response = await this.client.request<{
-        'RANKED'?: {
-          'Competitive'?: {
-            'Rank'?: {
-              'Tier'?: number;
-              'Division'?: number;
-            };
-            'Wins'?: number;
-            'Losses'?: number;
-          };
-        };
-      }>(`/val/rank/v1/players/${encodeURIComponent(puuid)}/competitive`);
-
-      if (!response.RANKED?.Competitive?.Rank) return null;
-
-      const tier = this.rankTierToString(response.RANKED.Competitive.Rank.Tier ?? 0);
-      const rankTier = response.RANKED.Competitive.Rank.Division ?? 0;
-
-      return { tier, rankTier };
-    } catch (error) {
-      if (error instanceof Error && error.message.includes('404')) {
-        return null;
-      }
-      logger.error('Error al obtener rango de Valorant', { puuid, error });
-      return null;
-    }
-  }
-
-  /** Fetch del historial de partidas desde la API de Riot/Valorant**.
-   */
-  private async fetchPlayerMatchHistory(puuid: string, count: number): Promise<any[]> {
-    // Usar el endpoint de League para obtener IDs de partidas
-    const matchIds = await this.client.request<string[]>(
-      `/lol/match/v5/matches/by-puuid/${encodeURIComponent(puuid)}/ids?start=0&count=${count}`,
+      },
+      { force: fresh },
     );
+  }
 
-    // Para cada matchId, obtener los detalles y filtrar por Valorant
-    const matches: any[] = [];
-    for (const matchId of matchIds) {
+  /**
+   * MMR competitivo de un jugador vía HenrikDev
+   * (`GET /valorant/v1/mmr/{affinity}/{name}/{tag}`). Devuelve `{ tier,
+   * rankTier }` o null si no tiene rango / la API falla (nunca lanza).
+   */
+  async getPlayerRank(
+    gameName: string,
+    tagLine: string,
+  ): Promise<{ tier: string; rankTier: number } | null> {
+    const endpoint = `/valorant/v1/mmr/${this.affinity}/${encodeURIComponent(gameName)}/${encodeURIComponent(tagLine)}`;
+    const key = `henrik:mmr:${this.affinity}:${gameName.toLowerCase()}:${tagLine.toLowerCase()}`;
+    return this.cache.getOrSet(key, CACHE_TTL.leagueSeconds, async () => {
       try {
-        const detail = await this.client.request<any>(
-          `/lol/match/v5/matches/${encodeURIComponent(matchId)}`,
-        );
-        // Verificar si es una partida de Valorant por el gameMode
-        const gameMode = detail?.gameMode || '';
-        if (gameMode.toLowerCase().includes('valorant') || detail?.gameVersion?.includes('Valorant')) {
-          matches.push(detail);
-        }
-      } catch {
-        // Ignorar errores de partidas no encontradas
+        const response = await this.client.request<HenrikMmrV1Response>(endpoint);
+        const data = response?.data;
+        if (!data || typeof data.currenttier !== 'number') return null;
+        return {
+          tier: this.rankTierToString(data.currenttier),
+          rankTier: data.ranking_in_tier ?? 0,
+        };
+      } catch (error) {
+        if (error instanceof RiotApiError && error.status === 404) return null;
+        logger.error('Error al obtener rango de Valorant (HenrikDev)', { gameName, tagLine, error });
+        return null;
       }
-    }
-
-    return matches;
+    });
   }
 
-  /** Normaliza los resultados del historial de partidas**.
+  /**
+   * Mapea una partida v3 de HenrikDev al formato interno `ValorantMatch`:
+   * `metadata` (matchid, game_start en segundos → ms, mapa, modo, versión),
+   * `players.all_players` (jugador objetivo por PUUID o name+TAG) y `teams`
+   * (equipo rojo/azul: `has_won`, `rounds_won`, `rounds_lost`).
    */
-  private normalizeMatchHistory(history: any[], puuid: string): ValorantMatch[] {
-    if (!Array.isArray(history)) return [];
+  private normalizeHenrikMatch(
+    match: HenrikMatchesV3Match | undefined,
+    targetPuuid: string | null,
+    gameName: string,
+    tagLine: string,
+  ): ValorantMatch | null {
+    if (!match || match.is_available === false) return null;
+    const metadata = match.metadata;
+    const players = match.players?.all_players;
+    if (!metadata?.matchid || !Array.isArray(players) || players.length === 0) return null;
 
-    return history
-      .filter((match) => match?.info?.participants?.some?.((p: any) => p.puuid === puuid))
-      .slice(0, 20)
-      .map((match: any) => this.normalizeMatchToPlayer(match, puuid));
-  }
+    // Jugador objetivo: PUUID si se proveyó; fallback Riot ID (case-insensitive).
+    const jugador =
+      (targetPuuid ? players.find((p) => p.puuid === targetPuuid) : undefined) ??
+      players.find(
+        (p) =>
+          p.name?.toLowerCase() === gameName.toLowerCase() &&
+          p.tag?.toLowerCase() === tagLine.toLowerCase(),
+      );
+    if (!jugador) return null;
 
-  /** Normaliza los detalles de una partida a formato de jugador**.
-   */
-  private normalizeMatchToPlayer(match: any, puuid: string): ValorantMatch {
-    const info = match?.info || {};
-    const participants = info?.participants || [];
-    const player = participants.find((p: any) => p.puuid === puuid);
+    const esRoja = (jugador.team ?? '').toLowerCase() === 'red';
+    const equipo = esRoja ? match.teams?.red : match.teams?.blue;
+    const equipoGano = equipo?.has_won === true;
 
-    const mapId = info?.mapId || 2;
-    const map = VALORANT_MAPS[mapId] || 'Ascent';
+    const stats = jugador.stats;
 
     return {
-      matchId: match?.metadata?.matchId || '',
-      gameMode: info?.gameMode || 'Unrated',
-      map,
-      gameVersion: info?.gameVersion || '',
-      gameCreation: info?.gameCreation || 0,
-      gameDuration: info?.gameDuration || 0,
-      winningTeam: info?.teams?.find((t: any) => t?.win)?.teamId || 1,
+      matchId: metadata.matchid,
+      gameMode: this.normalizarModo(metadata.mode),
+      map: this.normalizarMapa(metadata.map),
+      gameVersion: metadata.game_version ?? '',
+      // HenrikDev entrega Unix en segundos; el formato interno usa ms.
+      gameCreation: (metadata.game_start ?? 0) * 1000,
+      gameDuration: metadata.game_length ?? 0,
+      winningTeam: equipoGano ? (esRoja ? 1 : 2) : esRoja ? 2 : 1,
+      roundsWon: equipo?.rounds_won ?? null,
+      roundsLost: equipo?.rounds_lost ?? null,
       player: {
-        puuid: player?.puuid || puuid,
-        name: player?.name || 'Desconocido',
-        agent: player?.agent || 'Desconocido',
-        kills: player?.kills || 0,
-        deaths: player?.deaths || 0,
-        assists: player?.assists || 0,
-        acs: player?.acs || 0,
-        score: player?.score || 0,
-        teamId: player?.teamId || 1,
-        won: player?.win || false,
+        puuid: jugador.puuid ?? targetPuuid ?? '',
+        name: `${jugador.name ?? gameName}#${jugador.tag ?? tagLine}`,
+        // HenrikDev no expone "ACS": `stats.score` es la métrica de combate.
+        acs: stats?.score ?? 0,
+        agent: jugador.character ?? 'Desconocido',
+        kills: stats?.kills ?? 0,
+        deaths: stats?.deaths ?? 0,
+        assists: stats?.assists ?? 0,
+        score: stats?.score ?? 0,
+        teamId: esRoja ? 1 : 2,
+        won: equipoGano,
       },
     };
   }
 
-  /** Normaliza los detalles de una partida**.
-   */
-  private normalizeMatchDetail(detail: any): ValorantMatch | null {
-    if (!detail?.players) return null;
-
-    const info = detail;
-    const mapId = info?.stats?.map || 2;
-    const map = VALORANT_MAPS[mapId] || 'Ascent';
-
-    // El primer jugador del equipo ganador
-    const winningTeam = info?.teams?.find((t: any) => t?.won)?.teamId || 1;
-
-    return {
-      matchId: info.matchId || '',
-      gameMode: info.gameMode || 'Unrated',
-      map,
-      gameVersion: info.gameVersion || '',
-      gameCreation: info?.stats?.gameCreation || 0,
-      gameDuration: info?.stats?.gameLength || 0,
-      winningTeam,
-      player: {
-        puuid: '',
-        name: 'Partida completa',
-        agent: 'Team',
-        kills: 0,
-        deaths: 0,
-        assists: 0,
-        acs: 0,
-        score: 0,
-        teamId: winningTeam,
-        won: true,
-      },
-    };
+  /** Nombre de mapa: los conocidos pasan tal cual; los nuevos de HenrikDev también. */
+  private normalizarMapa(mapa: string | null | undefined): ValorantMap {
+    if (mapa && VALORANT_MAP_NAMES.has(mapa)) return mapa as ValorantMap;
+    if (mapa && mapa.trim().length > 0) return mapa.trim() as ValorantMap;
+    return 'Ascent';
   }
 
-  /** Convierte el número de tier a string legible**.
-   */
+  /** Modo de partida: los conocidos pasan tal cual; desconocidos → 'Unrated'. */
+  private normalizarModo(modo: string | null | undefined): ValorantMode {
+    if (modo && VALORANT_MODE_NAMES.has(modo)) return modo as ValorantMode;
+    return 'Unrated';
+  }
+
+  /** Convierte el número de tier a string legible (MMR v1 `currenttier`). */
   private rankTierToString(rank: number): string {
-    const tiers = ['Unranked', 'Iron', 'Bronze', 'Silver', 'Gold', 'Platinum', 'Emerald', 'Diamond', 'Immortal', 'Radiant'];
+    const tiers = [
+      'Unranked',
+      'Iron',
+      'Bronze',
+      'Silver',
+      'Gold',
+      'Platinum',
+      'Diamond',
+      'Immortal',
+      'Radiant',
+    ];
     return tiers[rank] || 'Unranked';
   }
 }

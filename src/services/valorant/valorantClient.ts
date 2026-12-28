@@ -1,10 +1,23 @@
 import { logger } from '../../utils/logger.js';
 import { RiotApiError } from '../riot/riotApiError.js';
 
+/**
+ * Base oficial de la API de HenrikDev (Valorant). La región/affinity (`latam`)
+ * viaja en la ruta de cada endpoint, NO en el host: una sola base para todos.
+ */
+const HENRIKDEV_BASE_URL = 'https://api.henrikdev.xyz';
+
+/**
+ * Capa gratuita de HenrikDev: 30 peticiones/minuto → una petición cada 2
+ * segundos. `ValorantClient` espaciúa las peticiones con este intervalo por
+ * defecto (no usa el intervalo de 60 ms del cliente de Riot/LoL).
+ */
+const HENRIK_MIN_INTERVAL_MS = 2_000;
+
 /** Opciones del cliente de Valorant API**. */
 export interface ValorantClientOptions {
+  /** API key de HenrikDev (header `Authorization`); vacía = capa gratuita sin key. */
   apiKey: string;
-  region: string;
   minRequestIntervalMs?: number;
   maxRetries?: number;
   retryBaseDelayMs?: number;
@@ -25,8 +38,20 @@ const defaultSleep: Sleep = (ms) => new Promise((resolve) => setTimeout(resolve,
  * - Respeta `Retry-After` en 429/5xx y aplica backoff exponencial con jitter.
  * - Los 4xx no recuperables (400/401/403/404) fallan de inmediato.
  */
+/**
+ * Cliente HTTP para la API oficial de HenrikDev (`https://api.henrikdev.xyz`),
+ * la fuente de los datos de VALORANT de LOLSITO.
+ *
+ * - Autenticación con header `Authorization: ${HENRIK_API_KEY}` (sin
+ *   `RIOT_API_KEY` ni rutas `/lol/match/v5/...`: el tráfico de Valorant ya no
+ *   consume el rate limit de LoL).
+ * - Serializa las peticiones espaciándolas ≥2 s (capa gratuita: 30 req/min).
+ * - Respeta `Retry-After` en 429/5xx y aplica backoff exponencial con jitter;
+ *   el log de rate limit es `"Valorant limitó o falló la petición; reintentando"`.
+ * - Los 4xx no recuperables (400/401/403/404) fallan de inmediato.
+ */
 export class ValorantClient {
-  private readonly regionBase: string;
+  private readonly baseUrl: string;
   private readonly apiKey: string;
   private readonly minRequestIntervalMs: number;
   private readonly maxRetries: number;
@@ -42,8 +67,8 @@ export class ValorantClient {
 
   constructor(options: ValorantClientOptions) {
     this.apiKey = options.apiKey;
-    this.regionBase = `https://${options.region}.api.riotgames.com`;
-    this.minRequestIntervalMs = options.minRequestIntervalMs ?? 60;
+    this.baseUrl = HENRIKDEV_BASE_URL;
+    this.minRequestIntervalMs = options.minRequestIntervalMs ?? HENRIK_MIN_INTERVAL_MS;
     this.maxRetries = options.maxRetries ?? 4;
     this.retryBaseDelayMs = options.retryBaseDelayMs ?? 1_000;
     this.timeoutMs = options.timeoutMs ?? 15_000;
@@ -54,7 +79,7 @@ export class ValorantClient {
   }
 
   async request<T>(path: string): Promise<T> {
-    return this.enqueue(() => this.executeWithRetry<T>(`${this.regionBase}${path}`, path));
+    return this.enqueue(() => this.executeWithRetry<T>(`${this.baseUrl}${path}`, path));
   }
 
   private enqueue<T>(tarea: () => Promise<T>): Promise<T> {
@@ -82,7 +107,10 @@ export class ValorantClient {
           method: 'GET',
           headers: {
             Accept: 'application/json',
-            'X-Riot-Token': this.apiKey,
+            // HenrikDev autentica con `Authorization` (sin prefijo). Si falta
+            // la key se omite el header (capa gratuita limitada); el poller de
+            // Valorant se desactiva en index.ts cuando no hay HENRIK_API_KEY.
+            ...(this.apiKey ? { Authorization: this.apiKey } : {}),
           },
           signal: AbortSignal.timeout(this.timeoutMs),
         });

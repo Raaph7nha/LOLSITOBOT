@@ -80,6 +80,13 @@ const envSchema = z.object({
   RIOT_API_KEY: z.string().trim().min(1, 'falta la API Key de Riot'),
   RIOT_PLATFORM: z.enum(RIOT_PLATFORMS).default('la1'),
   RIOT_REGION: z.enum(RIOT_REGIONS).default('americas'),
+  /**
+   * API key de HenrikDev (fuente oficial de los datos de VALORANT: cuentas,
+   * partidas v3 y MMR en región `latam`). Opcional: si falta, el poller de
+   * VALORANT se desactiva en silencio sin afectar LoL (la vinculación y las
+   * crónicas siguen usando la capa gratuita sin key).
+   */
+  HENRIK_API_KEY: z.string().trim().min(1).optional(),
   DATABASE_URL: z.string().trim().min(1, 'falta DATABASE_URL (cadena de conexión de PostgreSQL)'),
   POLL_INTERVAL_MS: z.coerce.number().int().min(30_000).max(86_400_000).default(180_000),
   MATCH_HISTORY_COUNT: z.coerce.number().int().min(1).max(100).default(10),
@@ -148,6 +155,8 @@ export interface AppConfig {
   riotApiKey: string;
   riotPlatform: RiotPlatform;
   riotRegion: RiotRegion;
+  /** API key de HenrikDev (VALORANT); null = poller de VALORANT desactivado. */
+  henrikApiKey: string | null;
   databaseUrl: string;
   pollIntervalMs: number;
   matchHistoryCount: number;
@@ -194,6 +203,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     'ALERT_NIGHT_END_HOUR',
     'DISCORD_CLIENT_SECRET',
     'DISCORD_REDIRECT_URI',
+    'HENRIK_API_KEY',
     'GEMINI_API_KEY',
     'GEMINI_TEXT_MODEL',
     'GEMINI_IMAGE_MODEL',
@@ -255,6 +265,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     riotApiKey: valor.RIOT_API_KEY,
     riotPlatform: valor.RIOT_PLATFORM,
     riotRegion: valor.RIOT_REGION,
+    henrikApiKey: valor.HENRIK_API_KEY ?? null,
     databaseUrl: valor.DATABASE_URL,
     pollIntervalMs: valor.POLL_INTERVAL_MS,
     matchHistoryCount: valor.MATCH_HISTORY_COUNT,

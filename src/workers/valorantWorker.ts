@@ -18,7 +18,11 @@ interface ValorantWorkerContext {
 /** Worker de polling para partidas de Valorant**.
  *
  * Este worker:
- * - Revisa el historial de partidas de todos los usuarios vinculados.
+ * - Revisa el historial de partidas de todos los usuarios vinculados vía la
+ *   API oficial de HenrikDev (`/valorant/v3/matches/latam/...`, región
+ *   `latam`): cada partida llega COMPLETA (`metadata`, `players.all_players`,
+ *   `teams`), así que no hay una segunda llamada de "detalles" por partida ni
+ *   consumo del rate limit de LoL (`/lol/match/v5`).
  * - Detecta partidas nuevas (dedup por match_id + puuid).
  * - Publica reportes en `reportes-valorant` (`bot_channels` → `valorant_reports`;
  *   fallback `1557880079407906909` hasta el primer `/setup valorant`) y sus
@@ -79,10 +83,14 @@ export class ValorantWorker {
 
     for (const usuario of usuarios) {
       try {
-        // Obtener historial de partidas desde la API de Valorant
+        // Historial de partidas vía HenrikDev (name+TAG del Riot ID efectivo
+        // de VALORANT; el PUUID objetivo extrae las stats del jugador dentro
+        // de cada partida). size ≤ 10 (límite de HenrikDev por petición).
         const historial = await context.valorant.getMatchHistory(
-          usuario.puuid,
+          usuario.gameName,
+          usuario.tagLine,
           this.options.historyCount,
+          usuario.puuid,
           true,
         );
 
@@ -103,13 +111,9 @@ export class ValorantWorker {
             continue;
           }
 
-          // Obtener detalles completos de la partida
-          const detalles = await context.valorant.getMatchDetails(matchId);
-          if (!detalles) continue;
-
-          // Encontrar al jugador en los detalles
-          const jugador = detalles.player;
-          if (!jugador) continue;
+          // El historial de HenrikDev ya trae la partida completa: el jugador
+          // objetivo viene mapeado en `partida.player` (sin segunda llamada).
+          const jugador = partida.player;
 
           // Crear el reporte
           const reporte: ValorantMatchStats = {
@@ -118,8 +122,8 @@ export class ValorantWorker {
             gameName: usuario.gameName,
             tagLine: usuario.tagLine,
             matchId,
-            map: detalles.map,
-            mode: detalles.gameMode,
+            map: partida.map,
+            mode: partida.gameMode,
             teamId: jugador.teamId,
             won: jugador.won,
             kills: jugador.kills,
@@ -128,7 +132,7 @@ export class ValorantWorker {
             acs: jugador.acs,
             score: jugador.score,
             agent: jugador.agent,
-            playedAt: detalles.gameCreation,
+            playedAt: partida.gameCreation,
             status: 'pending' as ValorantMatchReportStatus,
             payloadJson: null,
             createdAt: new Date().toISOString(),
@@ -148,13 +152,13 @@ export class ValorantWorker {
             logger.info('[valorant] Partida procesada', {
               matchId,
               discordId: usuario.discordId,
-              map: detalles.map,
+              map: partida.map,
               agent: jugador.agent,
               result: jugador.won ? 'victoria' : 'derrota',
             });
 
             // Publicar el reporte
-            await this.publicarReporte(reporte, detalles, context);
+            await this.publicarReporte(reporte, partida, context);
           }
         }
       } catch (error) {
@@ -231,6 +235,10 @@ export class ValorantWorker {
     const kda = reporte.deaths === 0 ? reporte.kills : (reporte.kills / reporte.deaths).toFixed(2);
     const mapa = partida.map || 'Desconocido';
     const modo = partida.gameMode || 'Desconocido';
+    // Rondas por equipo desde `teams.red/blue` de HenrikDev (rounds_won/lost
+    // del equipo del jugador); 0 si la partida no las trae.
+    const rondasGanadas = partida.roundsWon ?? 0;
+    const rondasPerdidas = partida.roundsLost ?? 0;
 
     const embed = new EmbedBuilder()
       .setColor(VALORANT_COLORS.brand)
@@ -249,7 +257,7 @@ export class ValorantWorker {
         },
         {
           name: '📊 Estadísticas',
-          value: `K/D/A: **${reporte.kills}/${reporte.deaths}/${reporte.assists}**\nACS: **${reporte.acs}**\nRonda: **${partida.teams?.[0]?.score?.rounds ?? 0} - ${partida.teams?.[1]?.score?.rounds ?? 0}**`,
+          value: `K/D/A: **${reporte.kills}/${reporte.deaths}/${reporte.assists}**\nACS: **${reporte.acs}**\nRonda: **${rondasGanadas} - ${rondasPerdidas}**`,
           inline: false,
         },
       )

@@ -50,14 +50,17 @@ export function createAppServices(config: AppConfig): AppServices {
   });
   const riot = new RiotService(riotClient, cache, config.riotPlatform, config.riotRegion);
 
-  // Cliente y servicio de Valorant
+  // Cliente y servicio de Valorant: API oficial de HenrikDev (región latam),
+  // NO la API de Riot (sus endpoints /val/... devuelven 403 con keys
+  // personales y antes consumían el rate limit de LoL vía /lol/match/v5).
+  // Sin HENRIK_API_KEY el cliente queda sin header Authorization (capa
+  // gratuita) y el poller se omite en index.ts; LoL no se ve afectado. El
+  // espaciado de 2 s (30 req/min) lo aplica el default de ValorantClient.
   const valorantClient = new ValorantClient({
-    apiKey: config.riotApiKey,
-    region: config.riotRegion,
-    minRequestIntervalMs: config.riotMinRequestIntervalMs,
+    apiKey: config.henrikApiKey ?? '',
     maxRetries: config.riotMaxRetries,
   });
-  const valorant = new ValorantService(valorantClient, cache, config.riotRegion);
+  const valorant = new ValorantService(valorantClient, cache, 'latam');
 
   const ddragon = new DdragonService(cache, config.lolLocale);
   const opgg = new OpggMcpClient({ endpoint: config.opggMcpUrl });

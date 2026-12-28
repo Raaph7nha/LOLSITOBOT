@@ -548,17 +548,18 @@ async function main(): Promise<void> {
   context.teamWorker = teamWorker;
   teamWorker.start();
 
-  // Worker de Valorant: polling de partidas de Valorant usando cuentas vinculadas.
-  // Se habilita si hay API Key de Riot disponible (usa la misma key para HenrikDev API).
-  // Si no hay Riot API Key, se omite el arranque del worker de Valorant en silencio.
+  // Worker de Valorant: polling de partidas vía la API oficial de HenrikDev
+  // (HENRIK_API_KEY, región latam). Sin esa key se omite el arranque del
+  // worker EN SILENCIO y LoL no se ve afectado; la vinculación de cuentas y
+  // las crónicas de VALORANT siguen funcionando con la capa gratuita.
   let valorantWorker: any = null;
-  if (config.riotApiKey) {
+  if (config.henrikApiKey) {
     try {
       const { ValorantWorker } = await import('./workers/valorantWorker.js');
       valorantWorker = new ValorantWorker({
         client,
         context,
-        intervalMs: config.pollIntervalMs * 2, // Más lento que LoL para no saturar HenrikDev
+        intervalMs: config.pollIntervalMs * 2, // HenrikDev gratis: 30 req/min (espaciado ≥2 s por petición)
         historyCount: 10,
       });
       valorantWorker.start();
@@ -567,7 +568,7 @@ async function main(): Promise<void> {
       logger.warn('No se pudo iniciar el worker de Valorant', { error });
     }
   } else {
-    logger.info('[valorant] Worker omitido: falta RIOT_API_KEY (se necesita para HenrikDev API)');
+    logger.info('[valorant] Worker omitido: falta HENRIK_API_KEY (API de HenrikDev); LoL no se ve afectado');
   }
 
   // Scheduler persistente (scheduled_jobs en Neon): reportes semanales y
