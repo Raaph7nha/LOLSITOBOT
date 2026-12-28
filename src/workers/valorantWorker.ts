@@ -3,6 +3,7 @@ import {
 } from 'discord.js';
 import { DEFAULT_VALORANT_REPORTS_CHANNEL_ID, VALORANT_COLORS } from '../config/constants.js';
 import type { ValorantMatch } from '../services/valorant/valorantService.js';
+import { renderValorantChronicleImage } from '../services/valorant/valorantChronicleImageService.js';
 import type { ValorantMatchStats, ValorantMatchReportStatus } from '../types/app.js';
 import type { BotContext } from '../types/bot.js';
 import { publishCardToForumGallery } from '../services/forumGalleryService.js';
@@ -491,12 +492,13 @@ export class ValorantWorker {
    * partidas destacadas (ver `esPartidaDestacada`) y SIEMPRE con
    * `allowedMentions: { parse: [] }`: sin @everyone/@here ni pings.
    *
-   * Exige una imagen VÁLIDA antes de crear el hilo: el arte oficial del
-   * agente de HenrikDev (`partida.playerImageUrl`, URL https). Si falta o no
-   * es válida, se omite el post del foro (fallback limpio: el reporte queda
-   * solo en `reportes-valorant`) para evitar tarjetas en blanco en la
-   * galería. Nunca lanza: si el foro no está configurado o falla, el reporte
-   * de texto ya quedó publicado y el fallo solo se loguea.
+   * Imagen de la tarjeta: portada de crónica de VALORANT generada a medida
+   * (`valorantChronicleImageService`, identidad propia separada de LoL) con
+   * respaldo en el arte oficial del agente de HenrikDev. RESILIENCIA SIN
+   * CUADROS VACÍOS: si ninguna de las dos fuentes produce una imagen
+   * válida, NO se abre hilo (el aviso normal queda en `#reportes-valorant`
+   * sin menciones). Nunca lanza: si el foro no está configurado o falla, el
+   * reporte de texto ya quedó publicado y el fallo solo se loguea.
    */
   private async publicarTarjetaForo(
     reporte: ValorantMatchStats,
@@ -509,16 +511,45 @@ export class ValorantWorker {
         .catch(() => null);
       if (!forumConfig?.channelId) return; // aún no se corrió /setup valorant
 
-      // Imagen válida obligatoria (arte oficial del agente): sin ella no se
-      // abre hilo (evita tarjetas en blanco en la galería del foro).
-      const imageUrl =
+      // ── Etiqueta de destaque: MVP / RACHA / DESTACADA ──
+      // La racha cuenta victorias consecutivas previas en
+      // `valorant_match_reports` + la partida actual; MVP (score de combate
+      // más alto de la partida) tiene prioridad sobre la racha.
+      const rachaPrevias = await context.database
+        .valorantWinStreakBefore(reporte.puuid, reporte.playedAt)
+        .catch(() => 0);
+      const rachaTotal = rachaPrevias + 1; // incluye la partida actual
+      const esMvp = partida.esMvp === true;
+      const etiqueta = esMvp
+        ? '🌟 MVP'
+        : rachaTotal >= 2
+          ? `🔥 RACHA x${rachaTotal}`
+          : '🎯 DESTACADA';
+
+      // ── Imagen de crónica de VALORANT (identidad propia, separada de LoL) ──
+      // Generación IA (Cloudflare Workers AI) + subida a Cloudinary
+      // (`ligoleyen/valorant`). Solo se genera para partidas destacadas
+      // (esta puerta ya viene filtrada por `esPartidaDestacada`).
+      const imagenGenerada = await renderValorantChronicleImage({
+        riotId: `${reporte.gameName}#${reporte.tagLine}`,
+        agent: reporte.agent,
+        map: partida.map || 'Desconocido',
+        won: reporte.won,
+      });
+
+      // Resiliencia sin cuadros vacíos: sin imagen generada se usa como
+      // respaldo el arte oficial del agente (HenrikDev); si tampoco hay
+      // imagen válida, NO se abre hilo (el aviso normal queda en
+      // `#reportes-valorant` sin menciones).
+      const arteAgente =
         typeof partida.playerImageUrl === 'string' &&
         partida.playerImageUrl.startsWith('https://')
           ? partida.playerImageUrl
           : null;
+      const imageUrl = imagenGenerada ?? arteAgente;
       if (!imageUrl) {
-        logger.debug(
-          '[valorant] Sin arte de agente válido: hilo del foro omitido (el reporte queda en reportes-valorant)',
+        logger.error(
+          '[valorant] Sin imagen de crónica disponible (generación + arte de agente fallaron): hilo del foro NO abierto; el aviso normal queda en reportes-valorant',
           { matchId: reporte.matchId },
         );
         return;
@@ -531,11 +562,14 @@ export class ValorantWorker {
         reporte.deaths === 0
           ? String(reporte.kills)
           : (reporte.kills / reporte.deaths).toFixed(2);
-      const esMvp = partida.esMvp === true;
-      const etiqueta = esMvp ? '🌟 Match MVP' : '🎯 Partida destacada';
+      const rondasGanadas = partida.roundsWon ?? 0;
+      const rondasPerdidas = partida.roundsLost ?? 0;
+      const dano = typeof partida.player?.damage === 'number' ? partida.player.damage : null;
       const motivo = esMvp
         ? 'Score de combate más alto de la partida.'
-        : `Estadísticas sobresalientes: ${reporte.kills}/${reporte.deaths}/${reporte.assists} (ACS ${reporte.acs}).`;
+        : rachaTotal >= 2
+          ? `${rachaTotal} victorias seguidas.`
+          : `Estadísticas sobresalientes: ${reporte.kills}/${reporte.deaths}/${reporte.assists} (ACS ${reporte.acs}).`;
 
       const result = await publishCardToForumGallery(context.client, forumConfig.channelId, {
         name: `${etiqueta} · ${reporte.gameName}#${reporte.tagLine} · ${mapa} · ${resultado}`,
@@ -547,6 +581,11 @@ export class ValorantWorker {
           { name: '🕵️ Agente', value: reporte.agent, inline: true },
           { name: '📊 K/D/A', value: `${reporte.kills}/${reporte.deaths}/${reporte.assists} (${kda})`, inline: true },
           { name: '🎯 ACS', value: String(reporte.acs), inline: true },
+          {
+            name: '🗺️ Rondas · Daño',
+            value: `${rondasGanadas} - ${rondasPerdidas}${dano !== null ? ` · ${dano} daño` : ''}`,
+            inline: true,
+          },
         ],
         footer: 'LOLSITO · crónicas Valorant',
         allowedMentions: { parse: [] }, // SIN menciones (anti-spam)

@@ -3152,6 +3152,29 @@ export class BotDatabase {
     return rows[0]?.any_report === true;
   }
 
+  /**
+   * Racha de victorias de VALORANT inmediatamente ANTERIOR a la partida dada:
+   * victorias consecutivas en `valorant_match_reports` (ordenadas por
+   * `played_at` descendente, se detiene en la primera no-victoria, máximo 10
+   * previas). La partida actual NO se incluye. La usa la etiqueta de destaque
+   * "RACHA" de la tarjeta de crónica (`#cronicas-valorant`).
+   */
+  async valorantWinStreakBefore(puuid: string, playedAtMs: number): Promise<number> {
+    const rows = await this.selectRows<{ win: number }>(
+      `SELECT win FROM valorant_match_reports
+        WHERE puuid = $1 AND played_at < $2
+        ORDER BY played_at DESC
+        LIMIT 10`,
+      [puuid, playedAtMs],
+    );
+    let racha = 0;
+    for (const row of rows) {
+      if (row.win === 1) racha += 1;
+      else break;
+    }
+    return racha;
+  }
+
   /** Inserta un reporte de Valorant**. */
   async insertValorantMatchReport(report: {
     matchId: string;

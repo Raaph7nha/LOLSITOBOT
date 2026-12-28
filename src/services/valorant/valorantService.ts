@@ -105,6 +105,8 @@ export interface ValorantMatch {
     /** HenrikDev no expone ACS: se mapea `stats.score` (métrica de combate). */
     acs: number;
     score: number;
+    /** Daño total infligido (HenrikDev `damage_made`); null si no viene. */
+    damage?: number | null;
     teamId: number;
     won: boolean;
   };
@@ -176,6 +178,8 @@ interface HenrikMatchesV3Player {
     deaths?: number;
     assists?: number;
   } | null;
+  /** Daño total infligido por el jugador (esquema HenrikDev `damage_made`). */
+  damage_made?: number | null;
 }
 
 interface HenrikMatchesV3Team {
@@ -437,6 +441,7 @@ export class ValorantService {
         name: `${jugador.name ?? gameName}#${jugador.tag ?? tagLine}`,
         // HenrikDev no expone "ACS": `stats.score` es la métrica de combate.
         acs: stats?.score ?? 0,
+        damage: jugador.damage_made ?? null,
         agent: jugador.character ?? 'Desconocido',
         kills: stats?.kills ?? 0,
         deaths: stats?.deaths ?? 0,
