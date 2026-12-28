@@ -54,7 +54,7 @@ export async function sendLinkConfirmationDm(
         `🎉 ¡Tu cuenta de Riot **${vinculado.gameName}#${vinculado.tagLine}** quedó vinculada a tu usuario de Discord!`,
         attribution,
         '',
-        'Esta es tu carta de perfil actualizada. Explora el servidor con `/perfil`, `/stacks` y `/build`.',
+        'Esta es tu carta de perfil actualizada. Explora el servidor con `/leaderboard` y `/buscar-equipo`.',
       ].join('\n'),
       embeds: [embed],
     });

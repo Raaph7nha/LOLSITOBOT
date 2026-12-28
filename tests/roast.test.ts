@@ -11,7 +11,6 @@ import {
   buildGeneralRoastContext,
   TRIGGER_LABELS,
 } from '../src/services/roastService.js';
-import { data as comentarioData } from '../src/commands/comentario.js';
 import type { MatchPerformance, MatchReportRow } from '../src/types/app.js';
 import type { MatchDetails, MatchParticipant } from '../src/types/riot.js';
 import { logger } from '../src/utils/logger.js';
@@ -378,7 +377,7 @@ describe('generateRoastText (Google AI Studio)', () => {
   });
 });
 
-describe('/comentario: contexto general y definición del comando', () => {
+describe('roastService: contexto general de la última partida', () => {
   it('buildGeneralRoastContext arma un contexto general de la última partida', () => {
     const performance = crearRendimiento({
       win: true,
@@ -398,18 +397,5 @@ describe('/comentario: contexto general y definición del comando', () => {
     expect(context.statsLines.join(' ')).toContain('187');
     expect(context.promptFacts).toContain('Yasuo');
     expect(TRIGGER_LABELS.partida_reciente).toContain('partida_reciente');
-  });
-
-  it('el slash command /comentario existe con la opción usuario opcional', () => {
-    const json = comentarioData.toJSON();
-    expect(json.name).toBe('comentario');
-    expect(json.description).toBe(
-      'Genera un comentario sarcástico con IA sobre un jugador vinculado aleatorio (o elegido)',
-    );
-    const usuario = json.options?.find((option) => option.name === 'usuario');
-    expect(usuario).toBeDefined();
-    expect(usuario?.required).toBeFalsy();
-    // 6 = ApplicationCommandOptionType.User
-    expect(usuario?.type).toBe(6);
   });
 });

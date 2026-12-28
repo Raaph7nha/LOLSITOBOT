@@ -8,13 +8,18 @@ y la **API oficial de Riot Games** con manejo estricto de rate limits y caché e
 
 | Comando | Descripción |
 |---|---|
-| `/vincular <riot_id>` | Vincula tu cuenta de Riot (`Nombre#TAG`), guarda PUUID y rango inicial, y marca el historial como línea base para no spamear partidas antiguas. |
-| `/perfil [usuario]` | Embed con ícono de invocador, nivel, rango y LP de Solo/Dúo y Flex (con winrate), Top 3 maestrías y estado en vivo (campeón y tiempo de partida). |
-| `/winrate-duo <@a> <@b>` | Últimas 20 partidas de ambos: juegos juntos, victorias, derrotas, winrate del dúo, KDA combinado y veredicto divertido. |
-| `/build <campeon> [linea]` | Runas, orden de habilidades, hechizos, objetos iniciales/core/situacionales vía OP.GG MCP + iconos de Data Dragon. Detecta la línea sola si la omites. |
-| `/leaderboard` | Clasificación interna por ELO Solo/Dúo (división, LP y winrate), con fallback a datos guardados si Riot falla. |
-| `/partida-activa [usuario]` | Los 10 jugadores de la partida en curso con sus campeones y rangos Solo/Dúo. |
-| `/sin-vincular` | **(Solo administradores)** Lista y menciona a todos los miembros humanos que aún no tienen su cuenta de Riot registrada en la base de datos. |
+| `/vincular <riot_id>` | Vincula tu cuenta de Riot (`Nombre#TAG`) con tu usuario de Discord (LoL y VALORANT), guarda PUUID y marca el historial como línea base para no spamear partidas antiguas. |
+| `/desvincular` | Elimina el vínculo entre tu cuenta de Riot y tu usuario de Discord (los administradores pueden desvincular a otros miembros). |
+| `/buscar-equipo` | Crea una sala interactiva para buscar equipo en #chat-ligoleyen (modalidad, rol y nota; póster épico de la escuadra al llenarse). |
+| `/leaderboard` | Clasifica a los amigos vinculados por rango Solo/Dúo (división, LP y winrate), con fallback a datos guardados si Riot falla. |
+| `/sin-vincular` | **(Solo administradores)** Muestra los miembros humanos que aún no han vinculado su cuenta de Riot (opcionalmente envía la invitación por DM). |
+| `/crear-evento` | **(Administradores)** Crea un evento programado (título, fecha DD/MM/AAAA, hora Colombia y detalles). |
+| `/eventos` | **(Administradores)** Panel de eventos programados del bot (`scheduled_jobs`). |
+| `/clash-aviso` | **(Administradores)** Crea un aviso de Clash con inscripción Voy/Suplente en el hub de eventos. |
+
+> Retirados el 28/12/2026: `/partida-activa`, `/winrate-duo`, `/alertas`, `/build`,
+> `/comentario` y el bloque `/setup` completo (`juegos`, `valorant`, `todo`,
+> `roles-lol`, `sync-roles`). Los workers de reportes/crónicas no dependen de ellos.
 
 ### 🔥 Worker "Flameador" (segundo plano, cada 3 min)
 
@@ -47,7 +52,7 @@ y la **API oficial de Riot Games** con manejo estricto de rate limits y caché e
 ```
 src/
 ├── index.ts              # Arranque del bot + worker
-├── commands/             # Slash Commands (vincular, perfil, winrate-duo, build, leaderboard, partida-activa)
+├── commands/             # Slash Commands (vincular, desvincular, buscar-equipo, leaderboard, sin-vincular, crear-evento, eventos, clash-aviso)
 ├── config/               # env.ts (validación Zod) y constants.ts
 ├── db/                   # PostgreSQL (Neon): usuarios vinculados, rangos, historial de partidas, caché
 ├── embeds/               # Constructores de Embeds ricos
