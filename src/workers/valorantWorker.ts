@@ -2,6 +2,7 @@ import {
   EmbedBuilder,
 } from 'discord.js';
 import { DEFAULT_VALORANT_REPORTS_CHANNEL_ID, VALORANT_COLORS } from '../config/constants.js';
+import type { ValorantMatch } from '../services/valorant/valorantService.js';
 import type { ValorantMatchStats, ValorantMatchReportStatus } from '../types/app.js';
 import type { BotContext } from '../types/bot.js';
 import { publishCardToForumGallery } from '../services/forumGalleryService.js';
@@ -14,9 +15,27 @@ import { logger } from '../utils/logger.js';
  */
 const PLAYER_PAUSE_MS = 3_000;
 
+/**
+ * Control de ráfagas: máximo de reportes NUEVOS publicados por jugador y
+ * ciclo. El excedente no se registra: queda "pendiente" y se publica en el
+ * siguiente ciclo (dispersión temporal sin saturar Discord).
+ */
+const MAX_REPORTES_POR_CICLO_JUGADOR = 2;
+
+/** Pausa entre publicaciones consecutivas de Discord (reporte + foro). */
+const PUBLICATION_PAUSE_MS = 2_000;
+
 /** Pausa entre operaciones (no bloquea el event loop más de lo necesario). */
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Cuenta de VALORANT tal como la ve el poller (`listValorantAccounts`). */
+interface ValorantCuentaPoller {
+  discordId: string;
+  puuid: string;
+  gameName: string;
+  tagLine: string;
 }
 
 /** Interfaz para el contexto de Valorant del worker**. */
@@ -38,9 +57,16 @@ interface ValorantWorkerContext {
  * - Detecta partidas nuevas (dedup por match_id + puuid).
  * - Publica reportes en `reportes-valorant` (`bot_channels` → `valorant_reports`;
  *   fallback `1557880079407906909` hasta el primer `/setup valorant`) y sus
- *   tarjetas en el foro `cronicas-valorant` (`bot_channels` → `valorant_forum`).
+ *   tarjetas en el foro `cronicas-valorant` (`bot_channels` → `valorant_forum`)
+ *   SOLO de partidas destacadas (curaduría alineada con `cronicas-grieta`:
+ *   Match MVP, K/D/A o ACS sobresalientes, o victoria con ventaja clara).
  *   TODAS las publicaciones van con `allowedMentions: { parse: [] }`
  *   (sin @everyone/@here ni pings directos).
+ * - SEMILLA ANTI-BACKFILL: el primer ciclo de un jugador (sin estado previo
+ *   en `valorant_match_reports`) marca su historial reciente como visto
+ *   (status `baseline`) SIN publicar reportes ni abrir hilos retroactivos.
+ * - CONTROL DE RÁFAGAS: máx. 2 reportes nuevos por jugador/ciclo, ≥2 s entre
+ *   publicaciones y ≥3 s entre jugadores.
  * - Integra con el sistema de roast y digest existente.
  */
 export class ValorantWorker {
@@ -112,7 +138,26 @@ export class ValorantWorker {
           usuario.puuid,
           true,
         );
+        // Más recientes primero: si entra el límite por ciclo, se publican
+        // los partidos más recientes (el excedente se difiere al próximo ciclo).
+        historial.sort((a, b) => b.gameCreation - a.gameCreation);
 
+        // ── Semilla inicial / anti-backfill ──
+        // Primer ciclo del jugador (sin estado previo en valorant_match_reports):
+        // se marca su historial reciente como VISTO (status `baseline`) sin
+        // publicar reportes ni abrir hilos retroactivos en cronicas-valorant.
+        // Solo se publican partidas realmente nuevas posteriores a la semilla.
+        const tieneEstadoPrevio = await context.database.hasValorantMatchReports(
+          usuario.puuid,
+        );
+        if (!tieneEstadoPrevio) {
+          await this.seedHistorial(usuario, historial, context);
+          continue;
+        }
+
+        // ── Ciclo normal: solo partidas realmente nuevas ──
+        let publicados = 0;
+        let diferidos = 0;
         for (const partida of historial) {
           const matchId = partida.matchId;
 
@@ -132,30 +177,8 @@ export class ValorantWorker {
 
           // El historial de HenrikDev ya trae la partida completa: el jugador
           // objetivo viene mapeado en `partida.player` (sin segunda llamada).
-          const jugador = partida.player;
-
-          // Crear el reporte
           const reporte: ValorantMatchStats = {
-            puuid: usuario.puuid,
-            discordId: usuario.discordId,
-            gameName: usuario.gameName,
-            tagLine: usuario.tagLine,
-            matchId,
-            map: partida.map,
-            mode: partida.gameMode,
-            teamId: jugador.teamId,
-            won: jugador.won,
-            kills: jugador.kills,
-            deaths: jugador.deaths,
-            assists: jugador.assists,
-            acs: jugador.acs,
-            score: jugador.score,
-            // Rondas del equipo del jugador (HenrikDev `teams.red/blue`);
-            // se persisten en valorant_match_reports y salen en el embed.
-            roundsWon: partida.roundsWon ?? null,
-            roundsLost: partida.roundsLost ?? null,
-            agent: jugador.agent,
-            playedAt: partida.gameCreation,
+            ...this.statsDePartida(usuario, partida),
             status: 'pending' as ValorantMatchReportStatus,
             payloadJson: null,
             createdAt: new Date().toISOString(),
@@ -163,6 +186,15 @@ export class ValorantWorker {
             attempts: 0,
             lastError: null,
           };
+
+          // ── Control de ráfagas: máx. N reportes nuevos por jugador/ciclo ──
+          if (publicados >= MAX_REPORTES_POR_CICLO_JUGADOR) {
+            // El excedente NO se registra: queda pendiente y se publicará en
+            // el próximo ciclo (dispersión temporal). Las partidas que salgan
+            // de la ventana de historial dejarán de publicarse de forma natural.
+            diferidos += 1;
+            continue;
+          }
 
           // Insertar el reporte
           const inserted = await context.database.insertValorantMatchReport({
@@ -176,13 +208,23 @@ export class ValorantWorker {
               matchId,
               discordId: usuario.discordId,
               map: partida.map,
-              agent: jugador.agent,
-              result: jugador.won ? 'victoria' : 'derrota',
+              agent: partida.player.agent,
+              result: partida.player.won ? 'victoria' : 'derrota',
             });
 
-            // Publicar el reporte
+            // Publicar el reporte (texto en reportes-valorant + foro curado)
             await this.publicarReporte(reporte, partida, context);
+            // Control de ráfagas en Discord: espaciar publicaciones consecutivas.
+            await sleep(PUBLICATION_PAUSE_MS);
+            publicados += 1;
           }
+        }
+
+        if (diferidos > 0) {
+          logger.debug(
+            '[valorant] Límite por ciclo alcanzado; partidas diferidas al siguiente ciclo',
+            { discordId: usuario.discordId, diferidos },
+          );
         }
       } catch (error) {
         logger.error('Error procesando historial de Valorant', {
@@ -191,6 +233,93 @@ export class ValorantWorker {
         });
       }
     }
+  }
+
+  /**
+   * Estadísticas comunes de una partida para el reporte (status/payload los
+   * decide el llamador: `pending` + publicación para partidas nuevas;
+   * `baseline` para la semilla inicial).
+   */
+  private statsDePartida(
+    usuario: ValorantCuentaPoller,
+    partida: ValorantMatch,
+  ): Omit<
+    ValorantMatchStats,
+    'status' | 'payloadJson' | 'createdAt' | 'sentAt' | 'attempts' | 'lastError'
+  > {
+    const jugador = partida.player;
+    return {
+      puuid: usuario.puuid,
+      discordId: usuario.discordId,
+      gameName: usuario.gameName,
+      tagLine: usuario.tagLine,
+      matchId: partida.matchId,
+      map: partida.map,
+      mode: partida.gameMode,
+      teamId: jugador.teamId,
+      won: jugador.won,
+      kills: jugador.kills,
+      deaths: jugador.deaths,
+      assists: jugador.assists,
+      acs: jugador.acs,
+      score: jugador.score,
+      // Rondas del equipo del jugador (HenrikDev `teams.red/blue`);
+      // se persisten en valorant_match_reports y salen en el embed.
+      roundsWon: partida.roundsWon ?? null,
+      roundsLost: partida.roundsLost ?? null,
+      agent: jugador.agent,
+      playedAt: partida.gameCreation,
+    };
+  }
+
+  /**
+   * Semilla inicial / anti-backfill: en el primer ciclo de un jugador (sin
+   * estado previo en `valorant_match_reports`) marca su historial reciente
+   * como VISTO con status `baseline` — SIN publicar reportes ni abrir hilos
+   * retroactivos en `cronicas-valorant`. Solo se publican partidas realmente
+   * nuevas posteriores a la semilla.
+   */
+  private async seedHistorial(
+    usuario: ValorantCuentaPoller,
+    historial: ValorantMatch[],
+    context: BotContext,
+  ): Promise<void> {
+    if (historial.length === 0) return; // nada que sembrar
+    let sembrados = 0;
+    for (const partida of historial) {
+      const inserted = await context.database.insertValorantMatchReport({
+        ...this.statsDePartida(usuario, partida),
+        status: 'baseline',
+        payloadJson: null,
+      });
+      if (inserted) sembrados += 1;
+    }
+    logger.info('[valorant] Semilla: historial reciente marcado como visto (sin publicar reportes)', {
+      discordId: usuario.discordId,
+      partidas: sembrados,
+    });
+  }
+
+  /**
+   * Curaduría de `cronicas-valorant` (alineada con `cronicas-grieta` de LoL:
+   * solo las partidas destacadas merecen hilo en el foro). Criterios (basta
+   * uno):
+   *
+   * - **Match MVP**: score de combate más alto de la partida (`partida.esMvp`,
+   *   calculado sobre `players.all_players` de HenrikDev).
+   * - **K/D/A o ACS sobresalientes**: ≥ 20 kills, o ACS ≥ 250, o ≥ 15 kills
+   *   con KDA ≥ 3.
+   * - **Victoria con ventaja clara**: victoria con ≥ 5 rondas de diferencia.
+   */
+  private esPartidaDestacada(reporte: ValorantMatchStats, partida: any): boolean {
+    if (partida.esMvp === true) return true;
+    if (reporte.kills >= 20) return true;
+    if (reporte.acs >= 250) return true;
+    const kda = reporte.deaths === 0 ? reporte.kills : reporte.kills / reporte.deaths;
+    if (reporte.kills >= 15 && kda >= 3) return true;
+    const margenRondas = (partida.roundsWon ?? 0) - (partida.roundsLost ?? 0);
+    if (reporte.won && margenRondas >= 5) return true;
+    return false;
   }
 
   /** Publica un reporte de Valorant en el canal configurado**. */
@@ -225,9 +354,12 @@ export class ValorantWorker {
         allowedMentions: { parse: [] }, // SIN menciones
       });
 
-      // Tarjeta del foro de crónicas (`cronicas-valorant`): también sin
-      // menciones; si el foro aún no está configurado se omite en silencio.
-      await this.publicarTarjetaForo(reporte, partida, context);
+      // Tarjeta del foro de crónicas (`cronicas-valorant`): SOLO partidas
+      // destacadas (curaduría alineada con `cronicas-grieta`); también sin
+      // menciones. Las partidas normales quedan solo en reportes-valorant.
+      if (this.esPartidaDestacada(reporte, partida)) {
+        await this.publicarTarjetaForo(reporte, partida, context);
+      }
 
       // Marcar como enviado
       await context.database.markValorantMatchReportSent(
@@ -291,10 +423,16 @@ export class ValorantWorker {
 
   /**
    * Publica la tarjeta del reporte como post del foro `cronicas-valorant`
-   * (`bot_channels` → `valorant_forum`, espejo de `cronicas-grieta`). SIEMPRE
-   * con `allowedMentions: { parse: [] }`: sin @everyone/@here ni pings.
-   * Nunca lanza: si el foro no está configurado o falla, el reporte de texto
-   * ya quedó publicado y el fallo solo se loguea.
+   * (`bot_channels` → `valorant_forum`, espejo de `cronicas-grieta`). Solo
+   * partidas destacadas (ver `esPartidaDestacada`) y SIEMPRE con
+   * `allowedMentions: { parse: [] }`: sin @everyone/@here ni pings.
+   *
+   * Exige una imagen VÁLIDA antes de crear el hilo: el arte oficial del
+   * agente de HenrikDev (`partida.playerImageUrl`, URL https). Si falta o no
+   * es válida, se omite el post del foro (fallback limpio: el reporte queda
+   * solo en `reportes-valorant`) para evitar tarjetas en blanco en la
+   * galería. Nunca lanza: si el foro no está configurado o falla, el reporte
+   * de texto ya quedó publicado y el fallo solo se loguea.
    */
   private async publicarTarjetaForo(
     reporte: ValorantMatchStats,
@@ -307,6 +445,21 @@ export class ValorantWorker {
         .catch(() => null);
       if (!forumConfig?.channelId) return; // aún no se corrió /setup valorant
 
+      // Imagen válida obligatoria (arte oficial del agente): sin ella no se
+      // abre hilo (evita tarjetas en blanco en la galería del foro).
+      const imageUrl =
+        typeof partida.playerImageUrl === 'string' &&
+        partida.playerImageUrl.startsWith('https://')
+          ? partida.playerImageUrl
+          : null;
+      if (!imageUrl) {
+        logger.debug(
+          '[valorant] Sin arte de agente válido: hilo del foro omitido (el reporte queda en reportes-valorant)',
+          { matchId: reporte.matchId },
+        );
+        return;
+      }
+
       const resultado = reporte.won ? 'Victoria' : 'Derrota';
       const mapa = partida.map || 'Desconocido';
       const modo = partida.gameMode || 'Desconocido';
@@ -314,11 +467,16 @@ export class ValorantWorker {
         reporte.deaths === 0
           ? String(reporte.kills)
           : (reporte.kills / reporte.deaths).toFixed(2);
+      const esMvp = partida.esMvp === true;
+      const etiqueta = esMvp ? '🌟 Match MVP' : '🎯 Partida destacada';
+      const motivo = esMvp
+        ? 'Score de combate más alto de la partida.'
+        : `Estadísticas sobresalientes: ${reporte.kills}/${reporte.deaths}/${reporte.assists} (ACS ${reporte.acs}).`;
 
       const result = await publishCardToForumGallery(context.client, forumConfig.channelId, {
-        name: `🎯 ${reporte.gameName}#${reporte.tagLine} · ${mapa} · ${resultado}`,
-        text: `**${reporte.gameName}#${reporte.tagLine}** — ${resultado} en ${mapa} (${modo}).`,
-        imageUrl: null,
+        name: `${etiqueta} · ${reporte.gameName}#${reporte.tagLine} · ${mapa} · ${resultado}`,
+        text: `**${reporte.gameName}#${reporte.tagLine}** — ${resultado} en ${mapa} (${modo}). ${motivo}`,
+        imageUrl,
         color: VALORANT_COLORS.brand,
         tag: null,
         fields: [

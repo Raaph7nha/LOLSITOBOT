@@ -74,6 +74,19 @@ export interface ValorantMatch {
   roundsWon?: number | null;
   /** Rondas perdidas por el equipo del jugador (`teams.red/blue.rounds_lost`). */
   roundsLost?: number | null;
+  /**
+   * Match MVP: el jugador objetivo tiene el score de combate más alto de la
+   * partida (`players.all_players[].stats.score`). Lo usa la curaduría del
+   * foro `cronicas-valorant`.
+   */
+  esMvp?: boolean;
+  /**
+   * Arte oficial del agente del jugador (`players.all_players[].assets.agent.
+   * full`, URL https) — portada válida de la tarjeta del foro. `null` si
+   * HenrikDev no la trae: el post del foro se omite (fallback limpio a
+   * `reportes-valorant`) para evitar tarjetas en blanco.
+   */
+  playerImageUrl?: string | null;
   player: {
     puuid: string;
     name: string;
@@ -140,6 +153,15 @@ interface HenrikMatchesV3Player {
   team?: string;
   /** Agente del jugador (nombre). */
   character?: string | null;
+  /** Arte oficial del agente (portada de la tarjeta del foro). */
+  assets?: {
+    agent?: {
+      small?: string | null;
+      bust?: string | null;
+      full?: string | null;
+      killfeed?: string | null;
+    } | null;
+  } | null;
   stats?: {
     score?: number;
     kills?: number;
@@ -340,6 +362,22 @@ export class ValorantService {
 
     const stats = jugador.stats;
 
+    // Match MVP: score de combate más alto de TODOS los jugadores de la
+    // partida (empates → MVP). HenrikDev no expone "MVP" nativo.
+    const scoreJugador = stats?.score ?? 0;
+    const maxScore = players.reduce(
+      (maximo, otro) => Math.max(maximo, otro.stats?.score ?? 0),
+      0,
+    );
+    const esMvp = scoreJugador > 0 && scoreJugador >= maxScore;
+
+    // Arte oficial del agente (URL https válida) para la tarjeta del foro.
+    const arteAgente = jugador.assets?.agent?.full;
+    const playerImageUrl =
+      typeof arteAgente === 'string' && arteAgente.startsWith('https://')
+        ? arteAgente
+        : null;
+
     return {
       matchId: metadata.matchid,
       gameMode: this.normalizarModo(metadata.mode),
@@ -351,6 +389,8 @@ export class ValorantService {
       winningTeam: equipoGano ? (esRoja ? 1 : 2) : esRoja ? 2 : 1,
       roundsWon: equipo?.rounds_won ?? null,
       roundsLost: equipo?.rounds_lost ?? null,
+      esMvp,
+      playerImageUrl,
       player: {
         puuid: jugador.puuid ?? targetPuuid ?? '',
         name: `${jugador.name ?? gameName}#${jugador.tag ?? tagLine}`,

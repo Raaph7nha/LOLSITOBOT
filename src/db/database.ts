@@ -3122,6 +3122,20 @@ export class BotDatabase {
     return rows[0]?.any_report === true;
   }
 
+  /**
+   * True si el jugador ya tiene estado previo en `valorant_match_reports`
+   * (cualquier reporte/historial registrado para su PUID). Lo usa el poller
+   * para detectar el PRIMER ciclo de un jugador y sembrar su historial
+   * reciente como visto (status `baseline`) sin publicar retroactivamente.
+   */
+  async hasValorantMatchReports(puuid: string): Promise<boolean> {
+    const rows = await this.selectRows<{ any_report: boolean }>(
+      'SELECT COUNT(*) > 0 AS any_report FROM valorant_match_reports WHERE puuid = $1',
+      [puuid],
+    );
+    return rows[0]?.any_report === true;
+  }
+
   /** Inserta un reporte de Valorant**. */
   async insertValorantMatchReport(report: {
     matchId: string;
