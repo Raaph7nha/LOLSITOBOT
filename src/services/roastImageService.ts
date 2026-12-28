@@ -2,6 +2,7 @@ import { logger } from '../utils/logger.js';
 import { ROAST_IMAGE_FOLDER, uploadEventBanner } from './cloudinaryService.js';
 import type { EventBannerCacheStore } from './cloudinaryService.js';
 import type { DdragonService } from './ddragonService.js';
+import { ANTI_TEXT_RULE } from './geminiService.js';
 
 /**
  * Imagen temática del campeón para cada comentario sarcástico del canal de
@@ -11,16 +12,25 @@ import type { DdragonService } from './ddragonService.js';
  * 1. Caché Neon (`event_banners`) con `banner_hash = 'roast:' +
  *    championName.toLowerCase() + ':' + triggerType`: si existe, se devuelve su
  *    `secure_url` de Cloudinary al instante (`[banner] cache hit`).
- * 2. Cloudflare Workers AI (`@cf/black-forest-labs/flux-1-schnell` por defecto,
- *    override `CLOUDFLARE_IMAGE_MODEL`): POST a
+ * 2. Cloudflare Workers AI — EXCLUSIVAMENTE modelos de imagen de Cloudflare
+ *    (los modelos de imagen de Gemini `GEMINI_IMAGE_MODEL` NO se usan para
+ *    crónicas ni roasts): modelo principal
+ *    `@cf/black-forest-labs/flux-2-dev` (override `CLOUDFLARE_IMAGE_MODEL`) y,
+ *    si falla o devuelve una respuesta inválida, fallback automático
+ *    `@cf/leonardo/phoenix-1.0` (con `negative_prompt` anti-texto). POST a
  *    `https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/run/{model}`
- *    con `Authorization: Bearer {token}` y body minimalista `{ prompt, steps: 4 }`
- *    (`num_steps` NO es compatible con Flux Schnell; si `steps: 4` devuelve 400,
- *    se reintenta una única vez con solo `{ prompt }`).
+ *    con `Authorization: Bearer {token}`: el modelo principal recibe
+ *    `{ prompt, steps: 4 }` (si devuelve 400, un único reintento con solo
+ *    `{ prompt }`) y phoenix recibe `{ prompt, negative_prompt }`.
  *    Se aceptan respuestas binarias (`image/png`/`image/jpeg` →
- *    `arrayBuffer()` → Buffer) y JSON (`{ result: { image: "<base64>" } }`).
+ *    `arrayBuffer()` → Buffer) y JSON (`{ result: { image: "<base64>" } }`),
+ *    SIEMPRE validadas con `esBufferImagenValida` (tamaño mínimo + bytes
+ *    mágicos PNG/JPEG): un buffer inválido cuenta como fallo del modelo y
+ *    dispara el fallback automático.
  *    El buffer se sube a Cloudinary (carpeta `ligoleyen/roasts`) y en Neon solo
  *    se guardan `secure_url` y `public_id` (nunca base64/BYTEA).
+ *    Si AMBOS modelos fallan se loguea el error (`[banner] ambos modelos …`)
+ *    y se continúa el orden de fallbacks: NUNCA se publica una portada vacía.
  * 3. Fallback garantizado: splash art oficial de Riot Data Dragon
  *    (`https://ddragon.leagueoflegends.com/cdn/img/champion/splash/{key}_0.jpg`)
  *    normalizando nombres especiales (`Wukong` → `MonkeyKing`,
@@ -32,8 +42,28 @@ import type { DdragonService } from './ddragonService.js';
  * fallback final siempre produce una URL válida.
  */
 
-/** Modelo por defecto de Cloudflare Workers AI (override: `CLOUDFLARE_IMAGE_MODEL`). */
-const DEFAULT_CF_IMAGE_MODEL = '@cf/black-forest-labs/flux-1-schnell';
+/**
+ * Modelo PRINCIPAL de Cloudflare Workers AI para crónicas y roasts
+ * (override: `CLOUDFLARE_IMAGE_MODEL`). Este pipeline NO usa modelos de imagen
+ * de Gemini: la generación es exclusivamente de Cloudflare Workers AI.
+ */
+const DEFAULT_CF_IMAGE_MODEL = '@cf/black-forest-labs/flux-2-dev';
+
+/**
+ * Fallback automático de Cloudflare Workers AI: se intenta cuando el modelo
+ * principal falla o devuelve una respuesta inválida. Toda invocación de este
+ * modelo lleva `negative_prompt` anti-texto (`PHOENIX_NEGATIVE_PROMPT`).
+ */
+export const CF_FALLBACK_IMAGE_MODEL = '@cf/leonardo/phoenix-1.0';
+
+/**
+ * `negative_prompt` obligatorio al invocar `@cf/leonardo/phoenix-1.0`: bloquea
+ * texto tipográfico, watermarks, firmas, logos, marcas, HUD, marcadores, UI y
+ * deformaciones (cero artefactos de texto inventado tipo `VALMANT`, `MigAnt`,
+ * `SUMMAIT`).
+ */
+export const PHOENIX_NEGATIVE_PROMPT =
+  'text, typography, letters, words, watermark, signature, logo, brand name, HUD, scoreboard, UI overlay, blurry, deformed, extra limbs';
 
 /** Presupuesto de tiempo de la generación en Cloudflare Workers AI (ms). */
 const CF_TIMEOUT_MS = 25_000;
@@ -44,9 +74,9 @@ const MIN_IMAGE_BYTES = 1024;
 /** Longitud máxima del prompt enviado a Workers AI (caracteres limpios). */
 const CF_PROMPT_MAX_LEN = 500;
 
-/** Prompt de respaldo cuando el sanitizado queda vacío (Flux nunca recibe prompt vacío). */
+/** Prompt de respaldo cuando el sanitizado queda vacío (nunca se envía prompt vacío). */
 const FALLBACK_CF_PROMPT =
-  'Epic cinematic dark fantasy digital painting of a League of Legends champion, dramatic lighting, Summoner\'s Rift scenery, key art quality';
+  'Epic cinematic dark fantasy digital painting of a legendary champion, dramatic lighting, painterly key art quality, pure character artwork';
 
 /** Base de los splash arts oficiales de Riot Data Dragon. */
 const DDRAGON_SPLASH_BASE = 'https://ddragon.leagueoflegends.com/cdn/img/champion/splash';
@@ -79,9 +109,10 @@ export interface RoastImageRequest {
   /** Contexto extra del prompt (KDA, racha, etc.). */
   contextHint?: string | null;
   /**
-   * `imagePrompt` en inglés generado por Gemini (`generateRoastContent`): si
-   * viene, es el prompt enviado a Cloudflare Workers AI (tiene prioridad sobre
-   * el prompt local `buildRoastImagePrompt`); null/undefined = prompt local.
+   * `imagePrompt` en inglés (35–55 palabras) generado por Gemini
+   * (`generateRoastContent`) con la descripción oficial del campeón: si viene,
+   * es el prompt enviado a Cloudflare Workers AI (tiene prioridad sobre el
+   * prompt local `buildRoastImagePrompt`); null/undefined = prompt local.
    */
   imagePrompt?: string | null;
   ddragon: DdragonService;
@@ -150,17 +181,18 @@ export function dataDragonSplashUrl(championKey: string): string {
 
 /**
  * Prompt de la ilustración épica/dramática del campeón, CENTRADO EN EL
- * PERSONAJE REAL: el campeón de LoL jugado con su vestimenta canónica,
- * silueta, arma/magia firme y paleta de color propia, con la pose/atmósfera
- * según el contexto (victoria/MVP-carry o derrota/SoloQ-tilt) y el ambiente
- * de la Grieta del Invocador de la región del campeón.
+ * PERSONAJE REAL (último recurso local cuando ni Gemini ni el llamador
+ * entregaron `imagePrompt`): el campeón de LoL jugado con su vestimenta
+ * canónica, silueta, arma/magia firma y paleta de color propia, con la
+ * pose/atmósfera según el contexto (victoria/MVP-carry o derrota/SoloQ-tilt)
+ * y el ambiente de la región de Runaterra del campeón.
  *
  * REGLA ANTI-TEXTO AL FRENTE: el prompt INICIA con la prohibición estricta
- * de texto para sobrevivir a la truncación. La prohibición incluye:
- * - Texto, letras, palabras, números, logos, marcas, watermarks
- * - HUD, marcadores, UI, scoreboards
- * - Artefactos de texto inventado tipo `VALMANT`, `MigAnt`, `SUMMAIT`
- * - Cualquier letra o marca deformada por IA
+ * (`ANTI_TEXT_RULE` de `geminiService`) para sobrevivir a la truncación a 500
+ * caracteres de `sanitizeImagePrompt`. NO nombra el juego ni mapas (cero
+ * artefactos de texto inventado tipo `VALMANT`, `MigAnt`, `SUMMAIT`): los
+ * datos exactos de la partida viajan en el embed de la tarjeta, no en la
+ * imagen.
  *
  * Los datos exactos de la partida (K/D/A, racha, etc.) viajan en el embed
  * de la tarjeta, NO en la imagen.
@@ -171,18 +203,40 @@ export function buildRoastImagePrompt(
   contextHint?: string | null,
 ): string {
   const mood = win
-    ? 'triumphant victorious pose, golden rim light, trophy glow'
-    : 'battered unbroken stance, rain and embers, dramatic low-key light';
+    ? 'triumphant victorious dynamic pose, golden rim light, trophy glow'
+    : 'battered unbroken stance, rain and embers, dramatic low-key cinematic light';
   const hint = contextHint?.trim() ? ` Context: ${contextHint.trim().slice(0, 100)}.` : '';
   return (
-    'STRICT RULE: pure character artwork only — absolutely no text, no letters, no words, no numbers, no logos, no brand names, no watermarks, no HUD, no scoreboards, no UI, no garbled or fake AI lettering, no invented text artifacts like VALMANT, MigAnt, SUMMAIT. ' +
-    `League of Legends champion "${championName}" full-body key art: canonical outfit and silhouette, signature weapon or magic, personal color palette, ${mood}. ` +
-    `Summoner's Rift atmosphere of the champion's region, painterly cinematic lighting.${hint}`
+    `${ANTI_TEXT_RULE} ` +
+    `Champion "${championName}" of Runaterra, canonical outfit and silhouette, signature weapon or magic energy, personal color palette, ${mood}, ` +
+    `atmosphere of the champion's home region, painterly cinematic lighting, epic high-detail key art. Pure artwork only.${hint}`
   );
 }
 
-/** Extrae la imagen de una respuesta exitosa de Workers AI (binaria o JSON base64). */
-async function parseWorkersAiImage(response: Response): Promise<Buffer | null> {
+/**
+ * Valida que un buffer generado sea una imagen real: tamaño mínimo
+ * (`MIN_IMAGE_BYTES`) y bytes mágicos PNG/JPEG. Un buffer inválido (vacío,
+ * corrupto o contenido que no es imagen) cuenta como FALLO del modelo:
+ * dispara el fallback automático y evita subir "cuadros vacíos" a Cloudinary
+ * o abrir hilos sin portada en los foros de crónicas. Compartido por el
+ * pipeline de LoL (roasts) y el de crónicas de VALORANT.
+ */
+export function esBufferImagenValida(buffer: Buffer | null): buffer is Buffer {
+  if (!buffer || buffer.length < MIN_IMAGE_BYTES) return false;
+  const esPng =
+    buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
+  const esJpeg = buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  return esPng || esJpeg;
+}
+
+/**
+ * Extrae la imagen de una respuesta exitosa de Workers AI (binaria o JSON
+ * base64) y la VALIDA con `esBufferImagenValida` (tamaño mínimo + bytes
+ * mágicos PNG/JPEG): una respuesta cuyo contenido no es imagen se trata como
+ * fallo del modelo (null) para que `generateWithCloudflare` intente el
+ * fallback automático en vez de subir un cuadro vacío.
+ */
+async function parseWorkersAiImage(response: Response, model: string): Promise<Buffer | null> {
   const contentType = response.headers.get('content-type') ?? '';
   let buffer: Buffer | null = null;
 
@@ -199,17 +253,10 @@ async function parseWorkersAiImage(response: Response): Promise<Buffer | null> {
     }
   }
 
-  // Validación de buffer: tamaño mínimo y bytes mágicos PNG/JPEG
-  if (!buffer || buffer.length < MIN_IMAGE_BYTES) {
-    console.warn('[roast] cloudflare workers ai respondió sin imagen utilizable (buffer vacío o muy pequeño)');
-    return null;
-  }
-
-  const esPng = buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
-  const esJpeg = buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
-
-  if (!esPng && !esJpeg) {
-    console.warn('[roast] cloudflare workers ai respondió con formato no válido (no PNG/JPEG)');
+  if (!esBufferImagenValida(buffer)) {
+    console.warn(
+      `[banner] ${model} respondió sin imagen utilizable (vacía, muy pequeña o no PNG/JPEG; ${buffer?.length ?? 0} bytes)`,
+    );
     return null;
   }
 
@@ -217,22 +264,22 @@ async function parseWorkersAiImage(response: Response): Promise<Buffer | null> {
 }
 
 /**
- * Genera la ilustración con Cloudflare Workers AI. Envía el body minimalista
- * `{ prompt, steps: 4 }` compatible con Flux Schnell (sin `num_steps` ni campos
- * no soportados); si devuelve 400, reintenta una única vez con solo
- * `{ prompt }`. Antes del fallback loguea el detalle exacto del error
- * (`[banner] cloudflare error {status}: {body}` con los primeros 400 chars).
- * Acepta respuesta binaria (`content-type: image/*`) y JSON
- * (`{ result: { image: "<base64>" } }`). Devuelve el Buffer o null
- * (400/404/402/429/límite diario, respuesta sin imagen o error de red): nunca
- * lanza.
+ * Intenta UN modelo de Cloudflare Workers AI con su body específico. El
+ * modelo principal recibe `{ prompt, steps: 4 }` y, si devuelve 400, un único
+ * reintento con solo `{ prompt }` (compatibilidad con variantes de Flux);
+ * phoenix recibe `{ prompt, negative_prompt: PHOENIX_NEGATIVE_PROMPT }` con el
+ * mismo reintento de compatibilidad. Antes del fallback loguea el detalle
+ * exacto del error (`[banner] cloudflare error {status} ({model}): {body}`,
+ * primeros 400 chars). Devuelve el Buffer validado o null (4xx/5xx, cuota,
+ * respuesta inválida o error de red): nunca lanza.
  */
-export async function generateWithCloudflare(
+async function intentarModeloCloudflare(
   config: CloudflareImageConfig,
+  model: string,
   prompt: string,
+  bodyExtra: Record<string, unknown>,
 ): Promise<Buffer | null> {
-  const url = `https://api.cloudflare.com/client/v4/accounts/${config.accountId}/ai/run/${config.model}`;
-  const finalPrompt = sanitizeImagePrompt(prompt);
+  const url = `https://api.cloudflare.com/client/v4/accounts/${config.accountId}/ai/run/${model}`;
   const headers = {
     Authorization: `Bearer ${config.apiToken}`,
     'Content-Type': 'application/json',
@@ -241,43 +288,102 @@ export async function generateWithCloudflare(
     const response = await fetch(url, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ prompt: finalPrompt, steps: 4 }),
+      body: JSON.stringify({ prompt, ...bodyExtra }),
       signal: AbortSignal.timeout(CF_TIMEOUT_MS),
     });
     if (!response.ok) {
       // Log del detalle exacto antes del fallback (402/429 = créditos/cuota agotada).
       const errBody = await response.text().catch(() => '');
-      console.warn(`[banner] cloudflare error ${response.status}: ${errBody.slice(0, 400)}`);
-      // 400 con `steps: 4`: el modelo puede rechazar ese campo → un único reintento
-      // con el body mínimo `{ prompt }` (Flux Schnell acepta prompt suelto).
+      console.warn(`[banner] cloudflare error ${response.status} (${model}): ${errBody.slice(0, 400)}`);
+      // 400: el modelo puede rechazar campos extra (`steps`/`negative_prompt`) →
+      // un único reintento con el body mínimo `{ prompt }`.
       if (response.status === 400) {
         const retryResponse = await fetch(url, {
           method: 'POST',
           headers,
-          body: JSON.stringify({ prompt: finalPrompt }),
+          body: JSON.stringify({ prompt }),
           signal: AbortSignal.timeout(CF_TIMEOUT_MS),
         });
         if (retryResponse.ok) {
-          const retryBuffer = await parseWorkersAiImage(retryResponse);
+          const retryBuffer = await parseWorkersAiImage(retryResponse, model);
           if (retryBuffer) return retryBuffer;
         } else {
           const retryBody = await retryResponse.text().catch(() => '');
           console.warn(
-            `[banner] cloudflare error ${retryResponse.status}: ${retryBody.slice(0, 400)}`,
+            `[banner] cloudflare error ${retryResponse.status} (${model}): ${retryBody.slice(0, 400)}`,
           );
         }
       }
       return null;
     }
-    return await parseWorkersAiImage(response);
+    return await parseWorkersAiImage(response, model);
   } catch (error) {
     console.warn(
-      `[roast] fallo de red/timeout con Cloudflare Workers AI: ${
+      `[banner] fallo de red/timeout con ${model}: ${
         error instanceof Error ? error.message : String(error)
       }`,
     );
     return null;
   }
+}
+
+/**
+ * Genera la ilustración con Cloudflare Workers AI — EXCLUSIVAMENTE modelos de
+ * Cloudflare (los modelos de imagen de Gemini no se usan en crónicas/roasts):
+ *
+ * 1. Modelo principal `config.model` (`@cf/black-forest-labs/flux-2-dev` por
+ *    defecto, override `CLOUDFLARE_IMAGE_MODEL`) con `{ prompt, steps: 4 }`.
+ * 2. Si falla o devuelve una respuesta inválida (buffer no validado), fallback
+ *    automático `@cf/leonardo/phoenix-1.0` con
+ *    `{ prompt, negative_prompt: PHOENIX_NEGATIVE_PROMPT }`.
+ * 3. Si AMBOS modelos fallan, loguea el error (`[banner] ambos modelos …`) y
+ *    devuelve null: el llamador decide el siguiente paso (Data Dragon en LoL /
+ *    NO abrir hilo en crónicas de VALORANT) sin dejar nunca un cuadro vacío.
+ *
+ * Acepta respuesta binaria (`content-type: image/*`) y JSON
+ * (`{ result: { image: "<base64>" } }`), siempre validada. Nunca lanza.
+ */
+export async function generateWithCloudflare(
+  config: CloudflareImageConfig,
+  prompt: string,
+): Promise<Buffer | null> {
+  const finalPrompt = sanitizeImagePrompt(prompt);
+  // Si el override de CLOUDFLARE_IMAGE_MODEL ya apunta a phoenix, se le envía
+  // `negative_prompt` desde el intento principal (nunca se le llama sin él).
+  const esPhoenix = config.model === CF_FALLBACK_IMAGE_MODEL;
+
+  // 1) Modelo principal (flux-2-dev u override; phoenix conserva su negative_prompt).
+  const principal = await intentarModeloCloudflare(
+    config,
+    config.model,
+    finalPrompt,
+    esPhoenix ? { negative_prompt: PHOENIX_NEGATIVE_PROMPT } : { steps: 4 },
+  );
+  if (principal) return principal;
+
+  // 2) Fallback automático: leonardo phoenix-1.0 con negative_prompt anti-texto.
+  if (!esPhoenix) {
+    console.info(
+      `[banner] el modelo principal (${config.model}) falló; probando el fallback ${CF_FALLBACK_IMAGE_MODEL}`,
+    );
+    const fallback = await intentarModeloCloudflare(
+      config,
+      CF_FALLBACK_IMAGE_MODEL,
+      finalPrompt,
+      { negative_prompt: PHOENIX_NEGATIVE_PROMPT },
+    );
+    if (fallback) {
+      console.info(`[banner] el fallback ${CF_FALLBACK_IMAGE_MODEL} generó la imagen`);
+      return fallback;
+    }
+  }
+
+  // 3) Guardrail: ambos modelos fallaron. Se loguea el error y se devuelve
+  //    null para que NUNCA se publique una portada vacía en los foros.
+  console.error(
+    `[banner] ambos modelos de Cloudflare Workers AI fallaron (${config.model} y ${CF_FALLBACK_IMAGE_MODEL}); no hay imagen de crónica`,
+  );
+  return null;
 }
 
 /**
@@ -329,8 +435,8 @@ export async function getRoastImage(request: RoastImageRequest): Promise<RoastIm
   const cfConfig = readCloudflareImageConfig();
   if (cfConfig) {
     // Prioridad: `imagePrompt` enriquecido por Gemini (apariencia real del
-    // campeón, arma icónica, región de Runaterra y ambientación por trigger);
-    // sin él se usa el prompt local clásico.
+    // campeón con descripción oficial de Data Dragon, ambientación por
+    // trigger); sin él se usa el prompt local de respaldo.
     const imagePrompt =
       request.imagePrompt?.trim() ||
       buildRoastImagePrompt(request.championName, request.win, request.contextHint);
@@ -363,6 +469,13 @@ export async function getRoastImage(request: RoastImageRequest): Promise<RoastIm
         return { imageUrl: uploaded.result.secureUrl, source: 'cloudflare' };
       }
       console.warn(`[banner] subida a cloudinary falló: ${uploaded.message}`);
+    } else {
+      // Guardrail visible: modelo principal + fallback de Cloudflare fallaron.
+      // El error ya lo registró `generateWithCloudflare`; aquí se marca el
+      // salto al fallback de Data Dragon (la portada NUNCA queda vacía).
+      console.warn(
+        '[banner] Cloudflare Workers AI no produjo imagen (modelo principal + fallback fallaron); fallback a Data Dragon',
+      );
     }
   } else {
     console.info(

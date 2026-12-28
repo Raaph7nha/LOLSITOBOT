@@ -36,6 +36,43 @@ const GEMINI_ROAST_FALLBACK_MODEL = 'gemini-3-flash-preview';
 /** Límite duro del comentario sarcástico (< 240 caracteres). */
 const MAX_ROAST_LENGTH = 239;
 
+// ── Dirección de arte de las crónicas (imagePrompt) ─────────────────────────
+
+/**
+ * Regla anti-texto compacta (ASCII seguro) que TODO `imagePrompt` de crónica
+ * (LoL y VALORANT) debe INICIAR, generada por Gemini o por el respaldo
+ * determinístico. Va al frente para sobrevivir a la truncación a 500
+ * caracteres de `sanitizeImagePrompt` y porque Flux no acepta `negative_prompt`
+ * (el fallback `@cf/leonardo/phoenix-1.0` sí lo recibe en el body). Prohíbe
+ * todo elemento textual: cero artefactos de letras deformes inventadas tipo
+ * `VALMANT`, `MigAnt` o `SUMMAIT`.
+ */
+export const ANTI_TEXT_RULE =
+  'STRICT RULE: pure character artwork only, no text, no letters, no numbers, no logos, no watermarks, no HUD, no UI, no invented lettering.';
+
+/** Cierre obligatorio de todo `imagePrompt` de crónica. */
+export const IMAGE_PROMPT_CLOSING = 'Pure artwork only.';
+
+/**
+ * Ventana de palabras aceptada para un `imagePrompt` de crónica: el objetivo
+ * exigido a Gemini es de 35–55 palabras EN TOTAL; el rango de validación es
+ * algo más laxo (20–80) para no descartar respuestas ligeramente cortas/largas
+ * y caer siempre en el respaldo determinístico enriquecido.
+ */
+export const MIN_IMAGE_PROMPT_WORDS = 20;
+export const MAX_IMAGE_PROMPT_WORDS = 80;
+
+/** Cuenta las palabras de un texto (separadores de espacios colapsados). */
+export function contarPalabrasImagenPrompt(texto: string): number {
+  return texto.split(/\s+/).filter(Boolean).length;
+}
+
+/** True si el `imagePrompt` está dentro de la ventana de palabras válida. */
+export function esImagePromptEnRango(texto: string): boolean {
+  const palabras = contarPalabrasImagenPrompt(texto);
+  return palabras >= MIN_IMAGE_PROMPT_WORDS && palabras <= MAX_IMAGE_PROMPT_WORDS;
+}
+
 export interface GeneratedBanner {
   /** Imagen en base64 (sin prefijo `data:`). */
   base64: string;
@@ -111,7 +148,11 @@ async function callGenerateContent(
 }
 
 /** WARN específico según el tipo de fallo (cuota/billing, timeout u otro). */
-function logGeminiFailure(kind: 'banner' | 'copy' | 'roast' | 'squad', model: string, error: unknown): void {
+function logGeminiFailure(
+  kind: 'banner' | 'copy' | 'roast' | 'squad' | 'cronica',
+  model: string,
+  error: unknown,
+): void {
   if (error instanceof GeminiApiError && (error.status === 403 || error.status === 429)) {
     logger.warn(
       `Google AI Studio rechazó la generación del ${kind} (cuota/billing ${error.status}); se continúa sin IA`,
@@ -351,6 +392,12 @@ export interface RoastTextRequest {
   triggerType: string;
   /** Datos reales de la partida/racha para el prompt (KDA, derrotas, etc.). */
   facts: string;
+  /**
+   * Descripción oficial del campeón (Data Dragon: `blurb` o epithet `title`);
+   * null si no está disponible. Se pasa a Gemini para que describa la
+   * apariencia física EXACTA del personaje en el `imagePrompt`.
+   */
+  officialDescription?: string | null;
 }
 
 /** Resultado estructurado de la llamada única de roast: texto + prompt de imagen. */
@@ -358,9 +405,10 @@ export interface RoastContent {
   /** Comentario sarcástico en español (< 240 chars); null si Gemini no pudo generarlo. */
   roast: string | null;
   /**
-   * Descripción visual en inglés (250–420 chars) para
-   * `@cf/black-forest-labs/flux-1-schnell`; incluye el respaldo fiel al
-   * campeón si el JSON de Gemini falla al parsearse.
+   * Descripción visual en inglés (35–55 palabras) para
+   * `@cf/black-forest-labs/flux-2-dev` (fallback `@cf/leonardo/phoenix-1.0`);
+   * incluye el respaldo determinístico enriquecido si el JSON de Gemini falla
+   * al parsearse o el campo queda fuera de rango.
    */
   imagePrompt: string | null;
 }
@@ -368,22 +416,30 @@ export interface RoastContent {
 /**
  * Prompt del roast estructurado: UNA sola llamada a `GEMINI_TEXT_MODEL`
  * (default `gemini-3.5-flash-lite`) que devuelve un JSON con `roast`
- * (español, < 240 chars, humor sarcáístico/bully amistoso con mención
+ * (español, < 240 chars, humor sarcástico/bully amistoso con mención
  * `<@discordId>`, estadísticas reales y guiños al kit/lore del campeón) e
- * `imagePrompt` (inglés, 250–420 chars, apariencia física/vestimenta/arma
- * icónica/región de Runaterra del campeón real, ambientado según el trigger).
+ * `imagePrompt` (inglés, 35–55 palabras, apariencia física EXACTA del
+ * campeón según su descripción oficial de Data Dragon, ambientado según el
+ * trigger).
  *
  * IMPORTANTE: el `imagePrompt` generado se envía a Cloudflare Workers AI
- * (`@cf/black-forest-labs/flux-1-schnell`) y debe contener al inicio la
- * prohibición de texto para evitar artefactos IA como `VALMANT`, `MigAnt`, `SUMMAIT`.
+ * (`@cf/black-forest-labs/flux-2-dev`, fallback `@cf/leonardo/phoenix-1.0`) y
+ * debe INICIAR con `ANTI_TEXT_RULE` y CERRAR con `IMAGE_PROMPT_CLOSING`: la
+ * prohibición absoluta de texto/títulos/logos/nombres de juego/mapas/UI evita
+ * los artefactos IA `VALMANT`, `MigAnt`, `SUMMAIT`.
  */
 export function buildRoastStructuredPrompt(request: RoastTextRequest): string {
+  const descripcionOficial = request.officialDescription?.trim()
+    ? `Descripcion oficial del campeon (Data Dragon): "${truncate(request.officialDescription.trim(), 500)}".`
+    : 'Descripcion oficial del campeon no disponible: usa tu conocimiento canonico del campeon.';
   return [
     'Eres el humorista sarcástico del servidor de Discord de League of Legends "LIGOLEYEN".',
     'Responde UN solo objeto JSON valido (sin markdown y sin texto fuera del JSON) con exactamente dos campos de texto: "roast" e "imagePrompt".',
     `Jugador: <@${request.discordId}>. Campeon: ${request.championName}. Situacion real detectada (${request.triggerType}): ${truncate(request.facts.trim(), 300)}.`,
+    descripcionOficial,
     'Campo "roast" (espanol): 1-2 frases CORTAS (maximo 239 caracteres) con humor sarcástico y bully amistoso para burlarte cariniosamente de un amigo gamer; empieza mencionando al jugador con su mención <@...>; di su campeon REAL de League of Legends y usa sus estadisticas reales (KDA, racha, muertes, dano o modo) cuando aparezcan en los datos; inclui un guino al kit o al lore del campeon (por ejemplo: trampas y headshots de Caitlyn, lanzas de Kalista, rayos de Volibear, escudo de Braum, niebla de Fiddlesticks); PROHIBIDO groserias pesadas, insultos reales, apodos crueles o toxicidad real (es humor entre amigos que se quieren); sin markdown, sin emojis al inicio y sin mencionar que fue generado por IA.',
-    'Campo "imagePrompt" (ingles, 250-420 caracteres): descripcion visual precisa para el generador @cf/black-forest-labs/flux-1-schnell; describe la apariencia fisica REAL del campeon de League of Legends (piel, cabello, vestimenta, armadura), su arma o herramienta iconica y su region de Runaterra; ambienta la escena segun la situacion detectada: carry_mvp = pose heroica, epica y triunfante con efectos de poder y estilo splash art de fantasia; lose_streak o rough_game = tono comico-dramatico con el campeon derrotado y exhausto, rodeado de humo, escombros o resplandor rojo de derrota, expresivo y humoristico; solo_grind = el campeon solitario en Summoner\'s Rift o en una taberna de Runaterra mirando el horizonte esperando companeros; late_night = iluminacion nocturna de madrugada con luna y ambiente cansado en la Grieta; cualquier otro caso = usa la situacion de los datos con el mismo estilo cinemático; CRUCIAL: INICIA el prompt con: "STRICT RULE: pure character artwork only — absolutely no text, no letters, no words, no numbers, no logos, no brand names, no watermarks, no HUD, no scoreboards, no UI, no garbled or fake AI lettering, no invented text artifacts like VALMANT, MigAnt, SUMMAIT;" y cierra con: pure artwork only.',
+    'Campo "imagePrompt" (ingles, 35-55 palabras EN TOTAL, sin comillas ni markdown): direccion de arte para el generador @cf/black-forest-labs/flux-2-dev; USA la descripcion oficial del campeon para describir su apariencia fisica EXACTA (rostro, peinado, atuendo canonico, paleta de colores, arma/habilidades y energia caracteristica); anade una pose dinamica e iluminacion cinematografica acorde a la situacion detectada: carry_mvp = pose heroica epica y triunfante con efectos de poder; lose_streak o rough_game = tono comico-dramatico con el campeon derrotado y exhausto entre humo y escombros; solo_grind = el campeon solitario mirando el horizonte esperando companeros; late_night = luna nocturna y ambiente cansado; cualquier otro caso = usa la situacion de los datos con el mismo estilo cinemático; describe el entorno de la region del campeon de forma generica.',
+    `REGLAS OBLIGATORIAS del imagePrompt: (1) INICIA exactamente con: ${ANTI_TEXT_RULE} (2) PROHIBIDO ABSOLUTO dentro del imagePrompt: cualquier texto, titulo, cartel, logo, marca de agua, firma, nombre de juego, nombre de mapa, HUD, marcador o interfaz — cero artefactos de letras deformes inventadas tipo VALMANT, MigAnt o SUMMAIT; no menciones el nombre del juego ni mapas. (3) CIERRA exactamente con: ${IMAGE_PROMPT_CLOSING}`,
   ].join(' ');
 }
 
@@ -424,29 +480,43 @@ function parseRoastJsonPayload(raw: string): RoastJsonPayload | null {
 }
 
 /**
- * `imagePrompt` de respaldo cuando el JSON de Gemini falla al parsearse (o el
- * campo viene vacío/corto): exige explícitamente el diseño de personaje real
- * del campeón de League of Legends en estilo splash art de Runaterra.
+ * `imagePrompt` de respaldo DETERMINÍSTICO ENRIQUECIDO cuando Gemini no
+ * responde, el JSON falla al parsearse o el campo queda fuera de rango:
+ * diseño de personaje real del campeón con su descripción oficial (Data
+ * Dragon), regla anti-texto al frente y cierre obligatorio. No nombra el
+ * juego ni mapas (cero artefactos tipo `VALMANT`, `MigAnt`, `SUMMAIT`).
  */
-export function buildFallbackImagePrompt(championName: string): string {
+export function buildFallbackImagePrompt(
+  championName: string,
+  officialDescription?: string | null,
+): string {
+  const descripcion = officialDescription?.trim()
+    ? ` Official design: ${truncate(officialDescription.trim(), 200)}.`
+    : '';
   return (
-    `League of Legends champion ${championName}, authentic Runeterra character design, fantasy splash art style, ` +
-    'accurate physical appearance, clothing and iconic weapon, Summoner\'s Rift scenery, cinematic dramatic lighting, ' +
-    'epic high-detail digital painting, League of Legends key-art vibe. ' +
-    'Absolutely no text, no letters, no words, no numbers, no logos, no watermarks and no UI elements; pure artwork only.'
+    `${ANTI_TEXT_RULE} ` +
+    `Champion "${championName}" of Runaterra, authentic canonical character design,${descripcion} ` +
+    'accurate face, hairstyle, outfit and personal color palette, signature weapon or magic energy, ' +
+    'dynamic heroic pose, cinematic dramatic lighting, epic high-detail painterly key art. ' +
+    IMAGE_PROMPT_CLOSING
   );
 }
 
 /**
- * Resuelve el `imagePrompt` final: si el campo de Gemini llega con contenido
- * razonable (>= 60 caracteres) se usa (recortado a 420); si falta, viene vacío
- * o el JSON falló, se devuelve el respaldo fiel al campeón.
+ * Resuelve el `imagePrompt` final: si el campo de Gemini llega dentro de la
+ * ventana de palabras válida (20–80, objetivo 35–55) se usa (recortado a 500
+ * caracteres); si falta, viene vacío, queda fuera de rango o el JSON falló, se
+ * devuelve el respaldo determinístico enriquecido con la descripción oficial.
  */
-function resolveRoastImagePrompt(rawImagePrompt: unknown, championName: string): string {
+function resolveRoastImagePrompt(
+  rawImagePrompt: unknown,
+  championName: string,
+  officialDescription?: string | null,
+): string {
   const cleaned =
     typeof rawImagePrompt === 'string' ? rawImagePrompt.replace(/\s+/g, ' ').trim() : '';
-  if (cleaned.length >= 60) return cleaned.slice(0, 420);
-  return buildFallbackImagePrompt(championName);
+  if (esImagePromptEnRango(cleaned)) return cleaned.slice(0, 500);
+  return buildFallbackImagePrompt(championName, officialDescription);
 }
 
 /**
@@ -455,13 +525,13 @@ function resolveRoastImagePrompt(rawImagePrompt: unknown, championName: string):
  * `gemini-3.5-flash-lite`), pidiendo respuesta JSON estructurada
  * (`responseMimeType` + `responseSchema`; si el modelo la rechaza con 400 se
  * reintenta solo con `responseMimeType`). Si el JSON falla al parsearse, el
- * texto limpio se usa como `roast` y el `imagePrompt` pasa al respaldo que
- * incluye explícitamente `"League of Legends champion ${championName},
- * authentic Runeterra character design, fantasy splash art style"`. Si el
- * modelo configurado devuelve 404, intenta UNA vez con `gemini-3-flash-preview`;
- * ante cualquier otro fallo loguea WARN y devuelve null (el roastService usa su
- * fallback local aleatorio). Nunca usa endpoints de imagen de Gemini. Nunca
- * lanza.
+ * texto limpio se usa como `roast` y el `imagePrompt` pasa al respaldo
+ * determinístico enriquecido (`buildFallbackImagePrompt` con la descripción
+ * oficial de Data Dragon). Si el modelo configurado devuelve 404, intenta UNA
+ * vez con `gemini-3-flash-preview`; ante cualquier otro fallo loguea WARN y
+ * devuelve null (el roastService usa su fallback local aleatorio). Nunca usa
+ * endpoints de imagen de Gemini (la imagen la renderiza exclusivamente
+ * Cloudflare Workers AI). Nunca lanza.
  */
 export async function generateRoastContent(
   config: AppConfig,
@@ -525,7 +595,11 @@ export async function generateRoastContent(
         typeof parsed?.roast === 'string' ? parsed.roast : parsed ? '' : raw,
         request.discordId,
       );
-      const imagePrompt = resolveRoastImagePrompt(parsed?.imagePrompt, request.championName);
+      const imagePrompt = resolveRoastImagePrompt(
+        parsed?.imagePrompt,
+        request.championName,
+        request.officialDescription,
+      );
       if (!roast) return { roast: null, imagePrompt };
       return { roast, imagePrompt };
     } catch (error) {
@@ -555,6 +629,119 @@ export async function generateRoastText(
 ): Promise<string | null> {
   const content = await generateRoastContent(config, request);
   return content?.roast ?? null;
+}
+
+// ── Dirección de arte de la crónica de VALORANT (solo texto; la imagen la
+//    renderiza Cloudflare Workers AI, NUNCA un modelo de imagen de Gemini) ──
+
+/** Datos del agente para la dirección de arte de la crónica de VALORANT. */
+export interface ValorantChronicleImagePromptRequest {
+  /** Nombre del agente (nombre en inglés que devuelve HenrikDev, p. ej. `Clove`). */
+  agent: string;
+  /**
+   * Descripción oficial del agente (valorant-api.com); null si no está
+   * disponible. Gemini la usa como referencia fiel del diseño del personaje.
+   */
+  officialDescription: string | null;
+  /** Resultado de la partida: cambia la pose y la iluminación del arte. */
+  won: boolean;
+}
+
+/**
+ * Prompt de dirección de arte para el `imagePrompt` de la crónica de VALORANT:
+ * UNA sola llamada a `GEMINI_TEXT_MODEL` (default `gemini-3.5-flash-lite`) que
+ * devuelve el `imagePrompt` en inglés (35–55 palabras EN TOTAL) con la
+ * apariencia física EXACTA del agente (rostro, peinado, atuendo, paleta de
+ * colores, habilidades/energía) según su descripción oficial de
+ * valorant-api.com, pose dinámica e iluminación cinematográfica según el
+ * resultado de la partida. El imagePrompt INICIA con `ANTI_TEXT_RULE` y CIERRA
+ * con `IMAGE_PROMPT_CLOSING`: prohibición absoluta de texto, títulos, carteles,
+ * logos, nombres de juego, nombres de mapa e interfaces (cero artefactos tipo
+ * `VALMANT`, `MigAnt`, `SUMMAIT`).
+ */
+export function buildValorantChronicleImagePrompt(
+  request: ValorantChronicleImagePromptRequest,
+): string {
+  const resultado = request.won
+    ? 'VICTORIA: pose dinamica triunfal con efectos de energia heroica e iluminacion cinematografica luminosa'
+    : 'DERROTA: pose batallida y determinada entre humo y brasas, con iluminacion cinematografica dramatica';
+  const descripcion = request.officialDescription?.trim()
+    ? `Descripcion oficial del agente (valorant-api.com): "${truncate(request.officialDescription.trim(), 600)}".`
+    : 'Descripcion oficial del agente no disponible: usa tu conocimiento canonico del agente.';
+  return [
+    'Eres el director de arte de las cronicas de VALORANT de LOLSITO.',
+    `Agente jugado: ${request.agent}. Resultado de la partida: ${resultado}.`,
+    descripcion,
+    'Responde UN solo imagePrompt en INGLES de 35-55 palabras EN TOTAL (sin comillas, sin markdown, sin prefacios ni explicaciones) que cumpla estas reglas exactas:',
+    `1) INICIA el imagePrompt exactamente con: ${ANTI_TEXT_RULE}`,
+    '2) Describe la apariencia fisica EXACTA del agente usando la descripcion oficial: rostro, peinado, atuendo canonico, paleta de colores y sus habilidades/energia caracteristicas visibles.',
+    '3) Anade una pose dinamica e iluminacion cinematografica acordes al resultado de la partida; estilo key art cinemografico de altisimo detalle.',
+    '4) PROHIBIDO ABSOLUTO dentro del imagePrompt: el nombre del juego, nombres de mapas, titulos, carteles, logos, marcas de agua, firmas, HUD, marcadores o cualquier elemento textual o de interfaz; describe el entorno fisico de forma generica (instalacion tactica futurista acorde al agente) sin nombrar el juego ni el mapa.',
+    `5) CIERRA el imagePrompt exactamente con: ${IMAGE_PROMPT_CLOSING}`,
+  ].join(' ');
+}
+
+/**
+ * Genera el `imagePrompt` (35–55 palabras en inglés) de la crónica de
+ * VALORANT con `GEMINI_TEXT_MODEL` (default `gemini-3.5-flash-lite`). Devuelve
+ * el texto limpio (recortado a 500 caracteres) SOLO si está dentro de la
+ * ventana de palabras válida; null si Gemini no está configurado, falla,
+ * devuelve texto vacío o el resultado queda fuera de rango — el llamador usa
+ * entonces el respaldo determinístico enriquecido
+ * (`buildValorantChroniclePrompt` de `valorantChronicleImageService`). Si el
+ * modelo configurado devuelve 404, intenta UNA vez con `gemini-3-flash-preview`.
+ * Nunca usa endpoints de imagen de Gemini. Nunca lanza.
+ */
+export async function generateValorantChronicleImagePrompt(
+  config: AppConfig,
+  request: ValorantChronicleImagePromptRequest,
+): Promise<string | null> {
+  if (!isGeminiEnabled(config)) return null;
+
+  const prompt = buildValorantChronicleImagePrompt(request);
+  const models =
+    config.geminiTextModel === GEMINI_ROAST_FALLBACK_MODEL
+      ? [config.geminiTextModel]
+      : [config.geminiTextModel, GEMINI_ROAST_FALLBACK_MODEL];
+
+  for (let index = 0; index < models.length; index += 1) {
+    const model = models[index] as string;
+    try {
+      const data = await callGenerateContent(config, model, {
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: { temperature: 0.8 },
+      });
+      const raw = extractText(data);
+      if (!raw) {
+        logger.warn('Google AI Studio devolvió texto vacío para el imagePrompt de la crónica', {
+          model,
+          blockReason: data.promptFeedback?.blockReason ?? null,
+        });
+        return null;
+      }
+      const cleaned = raw.replace(/\s+/g, ' ').trim();
+      if (!esImagePromptEnRango(cleaned)) {
+        logger.warn(
+          'El imagePrompt de la crónica quedó fuera de rango (20-80 palabras); se usará el respaldo determinístico',
+          { model, words: contarPalabrasImagenPrompt(cleaned) },
+        );
+        return null;
+      }
+      return cleaned.slice(0, 500);
+    } catch (error) {
+      const isNotFound = error instanceof GeminiApiError && error.status === 404;
+      if (isNotFound && index < models.length - 1) {
+        logger.info(
+          `[valorant-cronica] ${model} devolvió 404; reintentando una vez con ${models[index + 1]}`,
+          { model, fallback: models[index + 1] },
+        );
+        continue;
+      }
+      logGeminiFailure('cronica', model, error);
+      return null;
+    }
+  }
+  return null;
 }
 
 // ── Póster de escuadra de /buscar-equipo (party_lobbies) ────────────────────
@@ -622,7 +809,7 @@ export function buildSquadContentPrompt(request: SquadContentRequest): string {
     `La sala interactiva /buscar-equipo «${request.mode}» acaba de llenarse con esta escuadra:${noteLine}`,
     ...memberLines,
     'Campo "hypeCopy" (español): UNA frase épica y divertida (máximo 219 caracteres) que presente a la escuadra como el arranque de una final de los Worlds; puede mencionar sus campeones o rangos; sin comillas, sin markdown, sin emojis al inicio y sin mencionar que fue generada por IA.',
-    'Campo "imagePrompt" (inglés, 300-450 caracteres): descripción visual precisa para el generador @cf/black-forest-labs/flux-1-schnell; describe a los campeones REALES de League of Legends de la lista (usa sus nombres en inglés) posando juntos como una escuadra heroica en Summoner\'s Rift, estilo splash art épico de Runaterra, iluminación cinematográfica y pintura digital de altísimo detalle; cierra el campo SIEMPRE con: absolutely no text, no letters, no words, no numbers, no logos, no watermarks and no UI elements; pure artwork only.',
+    'Campo "imagePrompt" (inglés, 300-450 caracteres): descripción visual precisa para el generador @cf/black-forest-labs/flux-2-dev; describe a los campeones REALES de League of Legends de la lista (usa sus nombres en inglés) posando juntos como una escuadra heroica en Summoner\'s Rift, estilo splash art épico de Runaterra, iluminación cinematográfica y pintura digital de altísimo detalle; cierra el campo SIEMPRE con: absolutely no text, no letters, no words, no numbers, no logos, no watermarks and no UI elements; pure artwork only.',
   ].join(' ');
 }
 
