@@ -168,6 +168,8 @@ export class AccountService {
       return existing;
     }
     await this.database.clearValorantSecondaryAccount(discordId);
+    // Sin cuenta de VALORANT ya no hay nada que sondear: opt-in OFF.
+    await this.database.setValorantEnabled(discordId, false);
     return existing;
   }
 
@@ -234,6 +236,8 @@ export class AccountService {
           await this.database.saveRankState(rank);
         }
       }
+      // Opt-in estricto del poller de VALORANT (ver `syncValorantOptIn`).
+      await this.syncValorantOptIn(discordId, options.clearValorantSecondary === true);
       const user = await this.database.getLinkedUserByDiscordId(discordId);
       if (!user) throw new Error('El vínculo existente desapareció durante la actualización.');
       return {
@@ -277,6 +281,9 @@ export class AccountService {
       options.clearValorantSecondary !== true,
     );
 
+    // Opt-in estricto del poller de VALORANT (ver `syncValorantOptIn`).
+    await this.syncValorantOptIn(discordId, options.clearValorantSecondary === true);
+
     const user = await this.database.getLinkedUserByDiscordId(discordId);
     if (!user) throw new Error('No se pudo guardar el vínculo en la base de datos.');
 
@@ -287,6 +294,23 @@ export class AccountService {
       updatedExisting: existingByDiscord !== null,
       historyReady,
     };
+  }
+
+  /**
+   * Sincroniza el opt-in estricto del poller de VALORANT
+   * (`linked_users.valorant_enabled`) tras una vinculación LoL:
+   *
+   * - `juego: ambos` (`clearValorantSecondary`): TRUE — la misma cuenta rige
+   *   para ambos juegos, así que el poller debe escanearla (usa el PUID de
+   *   LoL como fallback).
+   * - `juego: lol`: FALSE salvo que el miembro conserve un `valorant_riot_id`
+   *   previo (cuenta de VALORANT aparte vinculada con `juego: valorant`).
+   */
+  private async syncValorantOptIn(discordId: string, clearValorantSecondary: boolean): Promise<void> {
+    const account = await this.database.getLinkedAccountByDiscordId(discordId);
+    const habilitado =
+      clearValorantSecondary === true || (account?.valorantRiotId ?? null) !== null;
+    await this.database.setValorantEnabled(discordId, habilitado);
   }
 
   /**

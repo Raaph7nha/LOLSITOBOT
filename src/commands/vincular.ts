@@ -149,6 +149,9 @@ function buildSecondaryNote(primaryRiotId: string, secondaryRiotId: string | nul
  * `/vincular ... juego: valorant` (flujo propio): vincula la cuenta de
  * VALORANT del ejecutor de forma independiente — sin exigir ni sobrescribir su
  * cuenta de LoL (si no tiene LoL vinculado, la fila nace solo con VALORANT).
+ * Además marca el OPT-IN ESTRICTO del poller (`linked_users.valorant_enabled =
+ * TRUE`): solo las cuentas vinculadas con `juego: valorant` o `juego: ambos`
+ * se escanean en HenrikDev (los exclusivos de LoL no generan 404).
  * La respuesta es efímera y muestra ambas cuentas cuando el miembro tiene las
  * dos.
  */
@@ -200,6 +203,10 @@ async function linkSecondaryForSelf(
       'No tienes cuenta de LoL vinculada. Si también juegas League of Legends, usa `/vincular Nombre#TAG` con la opción `juego: lol`.',
     );
   }
+  lines.push(
+    '',
+    '🎯 Tu cuenta quedó activa en el poller de VALORANT (opt-in estricto: solo se escanean cuentas vinculadas con `juego: valorant` o `juego: ambos`).',
+  );
   await interaction.editReply({ content: lines.join('\n') });
 
   logger.info('Cuenta de VALORANT vinculada vía /vincular', {
@@ -271,6 +278,7 @@ async function linkForAnotherMember(
           (tieneLol ? `${account.gameName}#${account.tagLine}` : '').trim().toLowerCase()
           ? '🎯 Usa la misma cuenta en LoL y VALORANT.'
           : '🎯 El poller de VALORANT usará la cuenta de VALORANT para los reportes.',
+        '🎯 Opt-in estricto activado: el poller de VALORANT ya escanea esta cuenta.',
       ]
         .filter(Boolean)
         .join('\n'),

@@ -7,6 +7,18 @@ import type { BotContext } from '../types/bot.js';
 import { publishCardToForumGallery } from '../services/forumGalleryService.js';
 import { logger } from '../utils/logger.js';
 
+/**
+ * Pausa mínima entre consultas de jugadores distintos: la capa gratuita de
+ * HenrikDev permite 30 req/min; espaciar los jugadores (≥3 s) evita 429 y
+ * deja margen para las peticiones de otros módulos.
+ */
+const PLAYER_PAUSE_MS = 3_000;
+
+/** Pausa entre operaciones (no bloquea el event loop más de lo necesario). */
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /** Interfaz para el contexto de Valorant del worker**. */
 interface ValorantWorkerContext {
   client: any; // Client de Discord
@@ -81,7 +93,14 @@ export class ValorantWorker {
 
     const processedMatches = new Set<string>();
 
-    for (const usuario of usuarios) {
+    for (let indice = 0; indice < usuarios.length; indice += 1) {
+      const usuario = usuarios[indice];
+      if (!usuario) continue;
+
+      // Espacia las consultas entre jugadores activos (≥3 s) para respetar la
+      // capa gratuita de HenrikDev (30 req/min).
+      if (indice > 0) await sleep(PLAYER_PAUSE_MS);
+
       try {
         // Historial de partidas vía HenrikDev (name+TAG del Riot ID efectivo
         // de VALORANT; el PUUID objetivo extrae las stats del jugador dentro
@@ -131,6 +150,10 @@ export class ValorantWorker {
             assists: jugador.assists,
             acs: jugador.acs,
             score: jugador.score,
+            // Rondas del equipo del jugador (HenrikDev `teams.red/blue`);
+            // se persisten en valorant_match_reports y salen en el embed.
+            roundsWon: partida.roundsWon ?? null,
+            roundsLost: partida.roundsLost ?? null,
             agent: jugador.agent,
             playedAt: partida.gameCreation,
             status: 'pending' as ValorantMatchReportStatus,

@@ -255,6 +255,18 @@ export class ValorantService {
           }
           return normalizadas;
         } catch (error) {
+          if (error instanceof RiotApiError && error.status === 404) {
+            // HenrikDev 404 (códigos internos 23/24: jugador sin partidas
+            // recientes o cuenta inexistente) es un estado NORMAL para el
+            // poller: DEBUG silencioso y se continúa con el siguiente jugador
+            // (sin ERROR ruidoso en los logs de producción).
+            logger.debug('HenrikDev 404 para un jugador de VALORANT (sin partidas o cuenta no encontrada)', {
+              gameName,
+              tagLine,
+              detail: error.detail,
+            });
+            return [];
+          }
           logger.error('Error al obtener historial de Valorant (HenrikDev)', {
             gameName,
             tagLine,

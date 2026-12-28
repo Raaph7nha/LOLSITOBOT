@@ -14,6 +14,13 @@ const HENRIKDEV_BASE_URL = 'https://api.henrikdev.xyz';
  */
 const HENRIK_MIN_INTERVAL_MS = 2_000;
 
+/**
+ * Pausa mínima cuando HenrikDev responde 429 SIN header `Retry-After`: la
+ * ventana de rate limit de la capa gratuita es de 1 minuto, así que se espera
+ * ≥60 s antes de reintentar (evita martillar la API y más 429).
+ */
+const HENRIK_429_MIN_PAUSE_MS = 60_000;
+
 /** Opciones del cliente de Valorant API**. */
 export interface ValorantClientOptions {
   /** API key de HenrikDev (header `Authorization`); vacía = capa gratuita sin key. */
@@ -158,7 +165,14 @@ export class ValorantClient {
         });
       }
 
-      const retryAfterMs = retryAfterSeconds === null ? 0 : retryAfterSeconds * 1_000;
+      // 429 sin `Retry-After` → pausa mínima de 60 s (ventana de 1 minuto de
+      // la capa gratuita); el resto de errores usa solo el backoff exponencial.
+      const retryAfterMs =
+        retryAfterSeconds === null
+          ? response.status === 429
+            ? HENRIK_429_MIN_PAUSE_MS
+            : 0
+          : retryAfterSeconds * 1_000;
       const delay = Math.max(retryAfterMs, this.exponentialDelay(attempt));
       logger.warn('Valorant limitó o falló la petición; reintentando', {
         endpoint,

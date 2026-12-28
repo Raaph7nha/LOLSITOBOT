@@ -560,7 +560,9 @@ async function main(): Promise<void> {
         client,
         context,
         intervalMs: config.pollIntervalMs * 2, // HenrikDev gratis: 30 req/min (espaciado ≥2 s por petición)
-        historyCount: 10,
+        // size=5 por jugador: HenrikDev `/valorant/v3/matches/latam/...?size=5`
+        // (mínimo de consultas por tick; el poller espacia ≥3 s entre jugadores).
+        historyCount: 5,
       });
       valorantWorker.start();
       logger.info('Worker de Valorant iniciado');

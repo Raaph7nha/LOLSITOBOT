@@ -447,6 +447,12 @@ ALTER TABLE linked_users ADD COLUMN IF NOT EXISTS valorant_puuid TEXT DEFAULT NU
 ALTER TABLE linked_users ALTER COLUMN puuid DROP NOT NULL;
 ALTER TABLE linked_users ALTER COLUMN game_name DROP NOT NULL;
 ALTER TABLE linked_users ALTER COLUMN tag_line DROP NOT NULL;
+-- Opt-in estricto del poller de VALORANT: solo se escanean los miembros que
+-- se vincularon con /vincular juego: valorant o juego: ambos (los jugadores
+-- exclusivos de LoL no se escanean ni generan 404 innecesarios en HenrikDev).
+-- Backfill idempotente: quien ya tenga valorant_riot_id queda marcado TRUE.
+ALTER TABLE linked_users ADD COLUMN IF NOT EXISTS valorant_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+UPDATE linked_users SET valorant_enabled = TRUE WHERE valorant_riot_id IS NOT NULL AND valorant_enabled = FALSE;
 
 -- Índice para búsquedas eficientes de Valorant por puuid y status pendiente.
 CREATE INDEX IF NOT EXISTS idx_valorant_match_reports_puuid_status
@@ -495,6 +501,7 @@ interface LinkedUserRecord {
   alert_mode: string;
   valorant_riot_id: string | null;
   valorant_puuid: string | null;
+  valorant_enabled: boolean;
 }
 
 interface PendingDigestEventRecord {
@@ -952,6 +959,7 @@ export class BotDatabase {
       | 'alertMode'
       | 'valorantRiotId'
       | 'valorantPuuid'
+      | 'valorantEnabled'
     >,
     ranks: RankSnapshot[],
     baselineMatchIds: string[],
@@ -1100,13 +1108,27 @@ export class BotDatabase {
   ): Promise<void> {
     await this.pool.query(
       `INSERT INTO linked_users
-         (discord_id, valorant_riot_id, valorant_puuid, linked_at, linked_by_discord_id)
-       VALUES ($1, $2, $3, $4, $5)
+         (discord_id, valorant_riot_id, valorant_puuid, valorant_enabled, linked_at, linked_by_discord_id)
+       VALUES ($1, $2, $3, TRUE, $4, $5)
        ON CONFLICT (discord_id) DO UPDATE SET
          valorant_riot_id = EXCLUDED.valorant_riot_id,
          valorant_puuid = EXCLUDED.valorant_puuid,
+         valorant_enabled = TRUE,
          linked_by_discord_id = EXCLUDED.linked_by_discord_id`,
       [discordId, valorantRiotId, valorantPuuid, new Date().toISOString(), linkedByDiscordId],
+    );
+  }
+
+  /**
+   * Opt-in estricto del poller de VALORANT (`linked_users.valorant_enabled`):
+   * solo con TRUE el poller escanea la cuenta. Lo gestiona `AccountService`
+   * según la opción `juego` de `/vincular` (valorant/ambos → TRUE; lol →
+   * FALSE salvo que conserve `valorant_riot_id`).
+   */
+  async setValorantEnabled(discordId: string, enabled: boolean): Promise<void> {
+    await this.pool.query(
+      'UPDATE linked_users SET valorant_enabled = $1 WHERE discord_id = $2',
+      [enabled, discordId],
     );
   }
 
@@ -2779,6 +2801,7 @@ export class BotDatabase {
         row.alert_mode === 'quiet' || row.alert_mode === 'off' ? row.alert_mode : 'normal',
       valorantRiotId: row.valorant_riot_id ?? null,
       valorantPuuid: row.valorant_puuid ?? null,
+      valorantEnabled: row.valorant_enabled === true,
     };
   }
 
@@ -2964,6 +2987,11 @@ export class BotDatabase {
    * - filas con cuenta principal válida (`game_name#tag_line`): el jugador usa
    *   la misma cuenta en ambos juegos (fallback histórico).
    *
+   * OPT-IN ESTRICTO: solo se devuelven filas con `valorant_enabled = TRUE`
+   * (marcado por `/vincular` con `juego: valorant` o `juego: ambos`), de modo
+   * que los jugadores exclusivos de LoL no se escanean ni generan 404 en
+   * HenrikDev.
+   *
    * El PUID efectivo es `COALESCE(valorant_puuid, puuid)` (la cuenta de
    * VALORANT si existe una aparte; el PUID de LoL si comparten cuenta). Se
    * excluyen las filas sin ningún PUID utilizable (el poller no puede
@@ -2980,7 +3008,8 @@ export class BotDatabase {
     }>(
       `SELECT discord_id, puuid, valorant_riot_id, valorant_puuid, game_name, tag_line
        FROM linked_users
-      WHERE COALESCE(valorant_puuid, puuid) IS NOT NULL
+      WHERE valorant_enabled = TRUE
+        AND COALESCE(valorant_puuid, puuid) IS NOT NULL
         AND (valorant_riot_id IS NOT NULL
              OR (puuid IS NOT NULL AND game_name IS NOT NULL AND tag_line IS NOT NULL))`,
     );
@@ -3109,6 +3138,10 @@ export class BotDatabase {
     assists: number;
     acs: number;
     score: number;
+    /** Rondas del equipo del jugador (`teams.red/blue.rounds_won`); null = 0. */
+    roundsWon?: number | null;
+    /** Rondas perdidas del equipo del jugador (`teams.red/blue.rounds_lost`); null = 0. */
+    roundsLost?: number | null;
     agent: string;
     playedAt: number;
     status: ValorantMatchReportStatus;
@@ -3118,15 +3151,17 @@ export class BotDatabase {
     const resultado = await this.pool.query(
       `INSERT INTO valorant_match_reports
          (match_id, puuid, discord_id, game_name, tag_line, map_name, mode,
-          team_id, win, kills, deaths, assists, acs, score, agent, played_at,
+          team_id, win, kills, deaths, assists, acs, score,
+          rounds_won, rounds_perdidos, agent, played_at,
           status, payload_json, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
        ON CONFLICT (match_id, puuid) DO NOTHING`,
       [
         report.matchId, report.puuid, report.discordId, report.gameName, report.tagLine,
         report.map, report.mode, report.teamId, report.won ? 1 : 0, report.kills,
-        report.deaths, report.assists, report.acs, report.score, report.agent,
-        report.playedAt, report.status, report.payloadJson, now, now,
+        report.deaths, report.assists, report.acs, report.score,
+        report.roundsWon ?? 0, report.roundsLost ?? 0, report.agent,
+        report.playedAt, report.status, report.payloadJson, now,
       ],
     );
     return (resultado.rowCount ?? 0) > 0;
@@ -3148,11 +3183,15 @@ export class BotDatabase {
     await this.pool.query(
       `INSERT INTO valorant_match_reports
          (match_id, puuid, discord_id, game_name, tag_line, map_name, mode,
-          team_id, win, kills, deaths, assists, acs, score, agent, played_at,
+          team_id, win, kills, deaths, assists, acs, score,
+          rounds_won, rounds_perdidos, agent, played_at,
           status, payload_json, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
        ON CONFLICT (match_id, puuid) DO NOTHING`,
-      [matchId, puuid, discordId, '', '', '', '', 0, 0, 0, 0, 0, 0, 0, '', 0, 'ignored', '', now, now],
+      [
+        matchId, puuid, discordId, '', '', '', '', 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        '', 0, 'ignored', '', now,
+      ],
     );
   }
 

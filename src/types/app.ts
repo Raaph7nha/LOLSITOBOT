@@ -55,6 +55,13 @@ export interface LinkedAccount {
    * puede pertenecer a dos miembros) y para el poller de VALORANT.
    */
   valorantPuuid: string | null;
+  /**
+   * Opt-in estricto del poller de VALORANT (`linked_users.valorant_enabled`):
+   * solo con TRUE el poller escanea la cuenta. Marcado por `/vincular` con
+   * `juego: valorant` o `juego: ambos`; `juego: lol` lo deja FALSE salvo que
+   * conserve `valorant_riot_id`.
+   */
+  valorantEnabled: boolean;
 }
 
 /**
@@ -480,6 +487,10 @@ export interface ValorantMatchStats {
   assists: number;
   acs: number; // Average Combat Score
   score: number;
+  /** Rondas ganadas por el equipo del jugador (HenrikDev `teams.*.rounds_won`). */
+  roundsWon?: number | null;
+  /** Rondas perdidas por el equipo del jugador (HenrikDev `teams.*.rounds_lost`). */
+  roundsLost?: number | null;
   agent: string;
   playedAt: number;
   status: ValorantMatchReportStatus;
