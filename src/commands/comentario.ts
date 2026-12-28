@@ -5,7 +5,7 @@ import {
   type ChatInputCommandInteraction,
 } from 'discord.js';
 import { COLORS, REPORTES_LOLSITO_CHANNEL_ID } from '../config/constants.js';
-import { generateRoastContent } from '../services/geminiService.js';
+import { buildFallbackImagePrompt, generateRoastContent } from '../services/geminiService.js';
 import {
   buildFallbackRoastText,
   buildGeneralRoastContext,
@@ -48,7 +48,7 @@ const RECENT_MATCHES_TO_SCAN = 5;
 /** Etiquetas de la fuente de imagen para el diagnóstico efímero. */
 const IMAGE_SOURCE_LABELS: Record<'cache' | 'cloudflare' | 'datadragon', string> = {
   cache: 'cache (Neon `event_banners` → URL de Cloudinary, al instante)',
-  cloudflare: 'cloudflare (Workers AI `flux-1-schnell` → subida a Cloudinary)',
+  cloudflare: 'cloudflare (Workers AI `flux-2-dev` → fallback `phoenix-1.0` → subida a Cloudinary)',
   datadragon: 'ddragon (splash art oficial de Riot Data Dragon)',
 };
 
@@ -166,15 +166,26 @@ export async function execute(
       }) ?? buildGeneralRoastContext(usuario.discordId, ultimaPartida.performance, nombreCampeon);
 
     // 4) Texto + imagePrompt con el mismo generador estructurado
-    //    (GEMINI_TEXT_MODEL, UNA llamada `{ roast, imagePrompt }`, con fallback
-    //    local para el texto si Gemini no está disponible o falla).
+    //    (GEMINI_TEXT_MODEL, UNA llamada `{ roast, imagePrompt }` dirigida con
+    //    la descripción OFICIAL del campeón de Data Dragon, con fallback local
+    //    para el texto y respaldo determinístico enriquecido para el imagePrompt
+    //    si Gemini no está disponible o falla).
+    const descripcionOficial = await context.ddragon
+      .getChampionOfficialDescription(ultimaPartida.performance.championId)
+      .catch(() => null);
     const contenidoGemini = await generateRoastContent(context.config, {
       discordId: usuario.discordId,
       championName: nombreCampeon,
       triggerType: trigger.triggerType,
       facts: trigger.promptFacts,
+      officialDescription: descripcionOficial,
     });
     const texto = contenidoGemini?.roast ?? buildFallbackRoastText(trigger, ultimaPartida.performance);
+    // Si Gemini no respondió en absoluto, el imagePrompt determinístico
+    // enriquecido (con descripción oficial) viaja al renderizador de
+    // Cloudflare Workers AI en lugar del prompt local genérico.
+    const imagePrompt =
+      contenidoGemini?.imagePrompt ?? buildFallbackImagePrompt(nombreCampeon, descripcionOficial);
 
     // Identidad + estadísticas clave para la tarjeta del foro (título
     // `<emoji> <RiotId> · <KDA o Racha> <Campeón>` y fields en línea) con los
@@ -188,15 +199,15 @@ export async function execute(
     };
 
     // 5) Imagen con el mismo pipeline (caché → Cloudflare Workers AI con el
-    //    `imagePrompt` de Gemini → Cloudinary → Data Dragon) y publicación en
-    //    la galería del foro (destino principal) con el título identificable
-    //    del invocador; `sendRoastMessage` NO registra en `ai_roast_logs`
-    //    (pruebas seguidas).
+    //    `imagePrompt` de Gemini o su respaldo enriquecido → Cloudinary → Data
+    //    Dragon) y publicación en la galería del foro (destino principal) con
+    //    el título identificable del invocador; `sendRoastMessage` NO registra
+    //    en `ai_roast_logs` (pruebas seguidas).
     const enviado = await sendRoastMessage(
       context,
       trigger,
       texto,
-      contenidoGemini?.imagePrompt ?? null,
+      imagePrompt,
       { forumManual: true, stats: estadisticasForo },
     );
     if (!enviado) {

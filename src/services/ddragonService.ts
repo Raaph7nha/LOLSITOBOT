@@ -19,6 +19,19 @@ interface DdragonChampionListResponse {
   data: Record<string, DdragonChampionRaw>;
 }
 
+/** Entrada de `championFull.json`: incluye el `blurb` (descripción oficial). */
+interface DdragonChampionFullRaw {
+  id: string;
+  key: string;
+  name: string;
+  title: string;
+  blurb?: string;
+}
+
+interface DdragonChampionFullResponse {
+  data: Record<string, DdragonChampionFullRaw>;
+}
+
 interface DdragonItemRaw {
   name: string;
   image?: { full?: string };
@@ -92,6 +105,13 @@ export class DdragonService {
   private itemCatalogPromise: Promise<Map<number, ItemStatic>> | null = null;
   private spellCatalogPromise: Promise<Map<number, SpellStatic>> | null = null;
   private runeCatalogPromise: Promise<Map<string, string>> | null = null;
+  /**
+   * Memoización EN MEMORIA (no persistida en Neon) de `championFull.json` por
+   * locale: el JSON es grande y solo se necesita para la dirección de arte de
+   * las crónicas. Un fallo (404/timeout) se memoiza como `null` para no
+   * reintentar en cada roast; un reinicio del proceso limpia la memoización.
+   */
+  private readonly championFullPorLocale = new Map<string, Promise<DdragonChampionFullResponse | null>>();
 
   constructor(
     private readonly cache: CacheService,
@@ -344,6 +364,53 @@ export class DdragonService {
       }
     }
     return resultado;
+  }
+
+  /**
+   * Descripción oficial de un campeón para la dirección de arte de las
+   * crónicas: el `blurb` de `championFull.json` (lore oficial de Data Dragon,
+   * locale configurado y, en su defecto, `en_US`) o, si no está disponible, el
+   * epithet `title` del catálogo (p. ej. "the Darkin Blade"). Nunca lanza:
+   * devuelve null si ninguna fuente responde (la dirección de arte continúa
+   * solo con el nombre del campeón).
+   */
+  async getChampionOfficialDescription(championId: number): Promise<string | null> {
+    // 1) Blurb oficial (championFull.json): locale configurado, luego en_US.
+    for (const locale of [this.locale, 'en_US']) {
+      const full = await this.getChampionFull(locale);
+      const entrada = full
+        ? Object.values(full.data).find((campeon) => Number(campeon.key) === championId)
+        : undefined;
+      const blurb = entrada?.blurb?.trim();
+      if (blurb) return blurb;
+    }
+    // 2) Epithet oficial del catálogo (siempre disponible con champion.json).
+    try {
+      const catalog = await this.getChampionCatalog();
+      const champion = catalog.byKey.get(championId);
+      const title = champion?.title?.trim();
+      if (title) return title;
+    } catch (error) {
+      logger.debug('Catálogo de campeones no disponible para la descripción oficial', { error });
+    }
+    return null;
+  }
+
+  /** Carga `championFull.json` (memoizado por locale; null si falla). */
+  private getChampionFull(locale: string): Promise<DdragonChampionFullResponse | null> {
+    let promise = this.championFullPorLocale.get(locale);
+    if (!promise) {
+      promise = this.loadChampionFull(locale).catch(() => null);
+      this.championFullPorLocale.set(locale, promise);
+    }
+    return promise;
+  }
+
+  private async loadChampionFull(locale: string): Promise<DdragonChampionFullResponse> {
+    const version = await this.getVersion();
+    return this.fetchJson<DdragonChampionFullResponse>(
+      `/cdn/${version}/data/${locale}/championFull.json`,
+    );
   }
 
   getProfileIconUrl(profileIconId: number, version: string): string {

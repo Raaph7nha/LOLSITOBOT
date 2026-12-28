@@ -42,7 +42,8 @@ import { generateWithCloudflare, readCloudflareImageConfig } from './roastImageS
  *   deshabilitados (queda solo 🔒 Cerrar) y póster épico con IA: campeones
  *   reales (Champion Mastery / historial) → `gemini-3.5-flash-lite` (JSON con
  *   `hypeCopy` + `imagePrompt`) → Cloudflare Workers AI
- *   (`@cf/black-forest-labs/flux-1-schnell`, `steps: 4`) → Cloudinary
+ *   (`@cf/black-forest-labs/flux-2-dev`, fallback automático
+ *   `@cf/leonardo/phoenix-1.0` con `negative_prompt`) → Cloudinary
  *   (`ligoleyen/squads`) → `poster_url` en Neon → embed actualizado con
  *   `.setImage()`. Si Cloudflare falla, respaldo con el splash de Data Dragon
  *   del campeón del creador.
@@ -661,9 +662,10 @@ async function announceFullSquad(context: BotContext, lobby: PartyLobby): Promis
  * 2. UNA llamada a `GEMINI_TEXT_MODEL` (default `gemini-3.5-flash-lite`) que
  *    devuelve JSON con `hypeCopy` (español, < 220) + `imagePrompt` (inglés,
  *    300–450, sin texto en la imagen).
- * 3. Cloudflare Workers AI (`@cf/black-forest-labs/flux-1-schnell`,
- *    `steps: 4`) → subida a Cloudinary (`ligoleyen/squads`) → `poster_url` en
- *    Neon → embed actualizado con `.setImage(posterUrl)`.
+ * 3. Cloudflare Workers AI (`@cf/black-forest-labs/flux-2-dev`, fallback
+ *    automático `@cf/leonardo/phoenix-1.0` con `negative_prompt`) → subida a
+ *    Cloudinary (`ligoleyen/squads`) → `poster_url` en Neon → embed
+ *    actualizado con `.setImage(posterUrl)`.
  * 4. Si Cloudflare falla (o no está configurado), respaldo garantizado: splash
  *    de Data Dragon del campeón del creador.
  */

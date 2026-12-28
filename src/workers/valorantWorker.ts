@@ -542,15 +542,18 @@ export class ValorantWorker {
           : '🎯 DESTACADA';
 
       // ── Imagen de crónica de VALORANT (identidad propia, separada de LoL) ──
-      // Generación IA (Cloudflare Workers AI) + subida a Cloudinary
-      // (`ligoleyen/valorant`). Solo se genera para partidas destacadas
-      // (esta puerta ya viene filtrada por `esPartidaDestacada`).
+      // Dirección de arte con Gemini (SOLO texto, con la descripción oficial
+      // del agente de valorant-api.com) + renderizado EXCLUSIVO con Cloudflare
+      // Workers AI (flux-2-dev principal, phoenix-1.0 con negative_prompt como
+      // fallback) + subida a Cloudinary (`ligoleyen/valorant`). Solo se genera
+      // para partidas destacadas (esta puerta ya viene filtrada por
+      // `esPartidaDestacada`).
       const imagenGenerada = await renderValorantChronicleImage({
         riotId: `${reporte.gameName}#${reporte.tagLine}`,
         agent: reporte.agent,
         map: partida.map || 'Desconocido',
         won: reporte.won,
-      });
+      }, context.config);
 
       // Resiliencia sin cuadros vacíos: sin imagen generada se usa como
       // respaldo el arte oficial del agente (HenrikDev); si tampoco hay

@@ -20,7 +20,8 @@ import type { WebContext } from './context.js';
  * 2. UNA llamada a `GEMINI_TEXT_MODEL` (default `gemini-3.5-flash-lite`) que
  *    devuelve JSON con `hypeCopy` + `imagePrompt` (reutiliza
  *    `generateSquadContent`).
- * 3. Cloudflare Workers AI (`@cf/black-forest-labs/flux-1-schnell`) →
+ * 3. Cloudflare Workers AI (`@cf/black-forest-labs/flux-2-dev`, fallback
+ *    automático `@cf/leonardo/phoenix-1.0` con `negative_prompt`) →
  *    Cloudinary (`ligoleyen/squads`) → `poster_url` en `clash_rosters`.
  * 4. Fallback garantizado: splash oficial de Data Dragon del primer campeón.
  * 5. Anuncio oficial en #clash-torneos (`config.eventsChannelId`, default

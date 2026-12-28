@@ -253,9 +253,10 @@ async function parseWorkersAiImage(response: Response, model: string): Promise<B
     }
   }
 
+  const longitud = buffer?.length ?? 0;
   if (!esBufferImagenValida(buffer)) {
     console.warn(
-      `[banner] ${model} respondió sin imagen utilizable (vacía, muy pequeña o no PNG/JPEG; ${buffer?.length ?? 0} bytes)`,
+      `[banner] ${model} respondió sin imagen utilizable (vacía, muy pequeña o no PNG/JPEG; ${longitud} bytes)`,
     );
     return null;
   }

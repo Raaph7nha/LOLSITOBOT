@@ -35,7 +35,7 @@ import {
   stripForumMentions,
   type ForumCardStats,
 } from './forumCardFormatter.js';
-import { generateRoastContent } from './geminiService.js';
+import { buildFallbackImagePrompt, generateRoastContent } from './geminiService.js';
 import { getRoastImage } from './roastImageService.js';
 
 /**
@@ -695,15 +695,26 @@ export async function maybeRoastPendingMatch(
   }
 
   // 5) Texto + imagePrompt en UNA sola llamada estructurada a GEMINI_TEXT_MODEL
-  //    (default gemini-3.5-flash-lite): `{ roast, imagePrompt }`. El texto usa
-  //    el fallback local aleatorio si Gemini no está disponible o falla.
+  //    (default gemini-3.5-flash-lite): `{ roast, imagePrompt }`. El imagePrompt
+  //    (inglés, 35–55 palabras) se dirige con la descripción OFICIAL del
+  //    campeón (Data Dragon). El texto usa el fallback local aleatorio y el
+  //    imagePrompt el respaldo determinístico enriquecido si Gemini no responde.
+  const descripcionOficial = await context.ddragon
+    .getChampionOfficialDescription(item.payload.championId)
+    .catch(() => null);
   const geminiContent = await generateRoastContent(context.config, {
     discordId,
     championName,
     triggerType: trigger.triggerType,
     facts: trigger.promptFacts,
+    officialDescription: descripcionOficial,
   });
   const text = geminiContent?.roast ?? buildFallbackRoastText(trigger, item.payload);
+  // Guardrail de dirección de arte: si Gemini no respondió en absoluto, el
+  // imagePrompt determinístico enriquecido (con descripción oficial) viaja al
+  // renderizador de Cloudflare Workers AI en lugar del prompt local genérico.
+  const imagePrompt =
+    geminiContent?.imagePrompt ?? buildFallbackImagePrompt(championName, descripcionOficial);
 
   // 6) Identidad + estadísticas clave para el formateador del foro
   //    (`forumCardFormatter`): título `<emoji> <RiotId> · <KDA o Racha/LP>
@@ -731,14 +742,15 @@ export async function maybeRoastPendingMatch(
     return;
   }
 
-  // 8) Publicación inmediata: imagen del campeón (el `imagePrompt` de Gemini
-  //    se pasa al generador de Cloudflare Workers AI) + tarjeta del foro /
-  //    fallback de canal + registro del cooldown con `forum_thread_id`.
+  // 8) Publicación inmediata: imagen del campeón (el `imagePrompt` de Gemini —
+  //    o su respaldo enriquecido — se pasa al generador de Cloudflare Workers
+  //    AI) + tarjeta del foro / fallback de canal + registro del cooldown con
+  //    `forum_thread_id`.
   await publishRoast(
     context,
     trigger,
     text,
-    geminiContent?.imagePrompt ?? null,
+    imagePrompt,
     forumStats,
   );
 }
