@@ -317,6 +317,9 @@ export class ValorantWorker {
       mode: partida.gameMode,
       teamId: jugador.teamId,
       won: jugador.won,
+      // Empate (rondas empatadas): se persiste como win = 2 y se publica
+      // como "Empate" en reporte y crónica.
+      draw: jugador.draw === true,
       kills: jugador.kills,
       deaths: jugador.deaths,
       assists: jugador.assists,
@@ -375,6 +378,11 @@ export class ValorantWorker {
    * - **K/D/A o ACS sobresalientes**: ≥ 20 kills, o ACS ≥ 250, o ≥ 15 kills
    *   con KDA ≥ 3.
    * - **Victoria con ventaja clara**: victoria con ≥ 5 rondas de diferencia.
+   *
+   * Las DERROTAS y los EMPATES NO se bloquean por defecto: califican por MVP
+   * o rendimiento alto (el criterio de ventaja clara solo suma victorias). El
+   * título y el resumen de la tarjeta siempre reflejan el resultado real
+   * (Victoria/Derrota/Empate); la etiqueta RACHA solo aplica a victorias.
    */
   private esPartidaDestacada(reporte: ValorantMatchStats, partida: any): boolean {
     if (partida.esMvp === true) return true;
@@ -451,7 +459,10 @@ export class ValorantWorker {
 
   /** Crea el embed visual para el reporte de Valorant**. */
   private crearEmbedReporte(reporte: ValorantMatchStats, partida: any): EmbedBuilder {
-    const resultado = reporte.won ? '🟢 Victoria' : '🔴 Derrota';
+    // Resultado en TRES estados mostrado UNA sola vez (sin duplicar el
+    // estado): el empate tiene prioridad; el marcador viaja en `Rondas:`.
+    const empate = reporte.draw === true;
+    const resultado = empate ? '⚪ Empate' : reporte.won ? '🟢 Victoria' : '🔴 Derrota';
     const kda = reporte.deaths === 0 ? reporte.kills : (reporte.kills / reporte.deaths).toFixed(2);
     const mapa = partida.map || 'Desconocido';
     const modo = partida.gameMode || 'Desconocido';
@@ -463,23 +474,16 @@ export class ValorantWorker {
     const embed = new EmbedBuilder()
       .setColor(VALORANT_COLORS.brand)
       .setTitle(`🎯 Reporte de Valorant - ${mapa}`)
-      .setDescription(`**${resultado}** · ${modo}`)
+      .setDescription(`**${resultado}** · ${mapa} (${modo})`)
       .addFields(
+        { name: '🕵️ Agente', value: reporte.agent, inline: true },
         {
-          name: '🕵️ Agente',
-          value: reporte.agent,
+          name: '📊 K/D/A',
+          value: `${reporte.kills}/${reporte.deaths}/${reporte.assists} (${kda})`,
           inline: true,
         },
-        {
-          name: '🏆 Resultado',
-          value: resultado,
-          inline: true,
-        },
-        {
-          name: '📊 Estadísticas',
-          value: `K/D/A: **${reporte.kills}/${reporte.deaths}/${reporte.assists}**\nACS: **${reporte.acs}**\nRonda: **${rondasGanadas} - ${rondasPerdidas}**`,
-          inline: false,
-        },
+        { name: '🎯 ACS', value: String(reporte.acs), inline: true },
+        { name: '🗺️ Rondas:', value: `**${rondasGanadas} - ${rondasPerdidas}**`, inline: true },
       )
       .setTimestamp();
 
@@ -512,9 +516,12 @@ export class ValorantWorker {
       if (!forumConfig?.channelId) return; // aún no se corrió /setup valorant
 
       // ── Etiqueta de destaque: MVP / RACHA / DESTACADA ──
-      // La racha cuenta victorias consecutivas previas en
-      // `valorant_match_reports` + la partida actual; MVP (score de combate
+      // La racha SOLO aplica a victorias reales (nunca "RACHA" sobre una
+      // derrota o un empate): cuenta victorias consecutivas previas en
+      // `valorant_match_reports` + la partida actual. MVP (score de combate
       // más alto de la partida) tiene prioridad sobre la racha.
+      const empate = reporte.draw === true;
+      const rachaActiva = reporte.won && !empate;
       const rachaPrevias = await context.database
         .valorantWinStreakBefore(reporte.puuid, reporte.playedAt)
         .catch(() => 0);
@@ -522,7 +529,7 @@ export class ValorantWorker {
       const esMvp = partida.esMvp === true;
       const etiqueta = esMvp
         ? '🌟 MVP'
-        : rachaTotal >= 2
+        : rachaActiva && rachaTotal >= 2
           ? `🔥 RACHA x${rachaTotal}`
           : '🎯 DESTACADA';
 
@@ -555,7 +562,9 @@ export class ValorantWorker {
         return;
       }
 
-      const resultado = reporte.won ? 'Victoria' : 'Derrota';
+      // Resultado real de la partida: título y resumen coinciden siempre
+      // (Victoria/Derrota/Empate — nunca una etiqueta de racha sobre derrota).
+      const resultado = empate ? 'Empate' : reporte.won ? 'Victoria' : 'Derrota';
       const mapa = partida.map || 'Desconocido';
       const modo = partida.gameMode || 'Desconocido';
       const kda =
@@ -567,7 +576,7 @@ export class ValorantWorker {
       const dano = typeof partida.player?.damage === 'number' ? partida.player.damage : null;
       const motivo = esMvp
         ? 'Score de combate más alto de la partida.'
-        : rachaTotal >= 2
+        : rachaActiva && rachaTotal >= 2
           ? `${rachaTotal} victorias seguidas.`
           : `Estadísticas sobresalientes: ${reporte.kills}/${reporte.deaths}/${reporte.assists} (ACS ${reporte.acs}).`;
 

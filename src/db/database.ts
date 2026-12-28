@@ -3186,6 +3186,8 @@ export class BotDatabase {
     mode: string;
     teamId: number;
     won: boolean;
+    /** Empate (rondas empatadas): se persiste como `win = 2`. */
+    draw?: boolean;
     kills: number;
     deaths: number;
     assists: number;
@@ -3200,6 +3202,8 @@ export class BotDatabase {
     status: ValorantMatchReportStatus;
     payloadJson: string | null;
   }): Promise<boolean> {
+    // Convención de la columna `win`: 1 victoria, 0 derrota, 2 empate.
+    const winValor = report.draw === true ? 2 : report.won ? 1 : 0;
     const now = new Date().toISOString();
     const resultado = await this.pool.query(
       `INSERT INTO valorant_match_reports
@@ -3211,7 +3215,7 @@ export class BotDatabase {
        ON CONFLICT (match_id, puuid) DO NOTHING`,
       [
         report.matchId, report.puuid, report.discordId, report.gameName, report.tagLine,
-        report.map, report.mode, report.teamId, report.won ? 1 : 0, report.kills,
+        report.map, report.mode, report.teamId, winValor, report.kills,
         report.deaths, report.assists, report.acs, report.score,
         report.roundsWon ?? 0, report.roundsLost ?? 0, report.agent,
         report.playedAt, report.status, report.payloadJson, now,

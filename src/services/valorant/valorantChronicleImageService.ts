@@ -48,23 +48,29 @@ export interface ValorantChronicleImageData {
 }
 
 /**
- * Prompt de la portada (EN para el modelo externo, según `AGENTS.md`):
- * identidad visual de VALORANT (fondo azul oscuro #0F1923, acentos carmesí
- * #FF4655, estética táctica limpia) con agente, mapa y ambientación por
- * resultado. Mismo regla estricta que los roasts de LoL: SIN texto incrustado
- * (los modelos de imagen lo deforman; los datos exactos viajan en el embed).
+ * Prompt de la portada (EN para el modelo externo, según `AGENTS.md`),
+ * CENTRADO EN EL PERSONAJE REAL: el agente de VALORANT jugado (p. ej. Clove)
+ * con su vestimenta canónica, silueta, arma firma, paleta de color propia, la
+ * pose/atmósfera según el resultado (victoria/derrota) y la ambientación del
+ * mapa.
+ *
+ * REGLA ANTI-TEXTO AL FRENTE: `sanitizeImagePrompt` (compartido con LoL)
+ * trunca el prompt a 500 caracteres, así que la regla estricta va al
+ * INICIO para sobrevivir a la truncación — ponerla al final era la causa de
+ * los artefactos de texto inventado (`VALMANT`, `MigAnt`, `SUMMAIT`…): el
+ * modelo generaba letras deformes porque nunca recibía la prohibición. La
+ * regla prohíbe además letras/logos/marcas/HUD/marcadores/cualquier texto
+ * deformado por IA. Los datos exactos de la partida viajan en el embed de la
+ * tarjeta, no en la imagen.
  */
 export function buildValorantChroniclePrompt(data: ValorantChronicleImageData): string {
-  const mood = data.won
-    ? 'triumphant victory moment, the spike site secured, glowing crimson energy rising, heroic confident stance'
-    : 'gritty defeat moment, defuse denied, smoldering battlefield with drifting smoke, determined lone stance';
+  const pose = data.won
+    ? 'triumphant victorious pose, glowing crimson energy rising'
+    : 'battle-worn gritty stance, smoldering smoke and embers';
   return (
-    `Clean esports match highlight key art, VALORANT tactical shooter aesthetic: ` +
-    `the VALORANT agent "${data.agent}" in a dynamic combat pose on the map "${data.map}", ${mood}. ` +
-    `Dark navy background (#0F1923) with vibrant crimson red accents (#FF4655), ` +
-    `futuristic minimal HUD vibe, sharp geometric shapes, flat clean composition, cinematic lighting, ` +
-    'premium tactical FPS splash art quality. ' +
-    'STRICT RULE: absolutely no text, no letters, no words, no numbers, no logos, no watermarks and no UI elements; pure artwork only.'
+    'STRICT RULE: pure character artwork only — no text, no letters, no words, no numbers, no logos, no brand names, no watermarks, no HUD, no scoreboards, no UI, no garbled or fake AI lettering. ' +
+    `VALORANT agent "${data.agent}" full-body key art: canonical outfit and silhouette, signature weapon, personal color palette, ${pose}. ` +
+    `${data.map} map atmosphere in the background, dark navy and crimson accents, cinematic tactical FPS splash-art quality.`
   );
 }
 

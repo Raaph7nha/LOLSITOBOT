@@ -146,8 +146,16 @@ export function dataDragonSplashUrl(championKey: string): string {
 }
 
 /**
- * Prompt de la ilustración épica/dramática del campeón acorde al contexto:
- * victoria (MVP/carry) o derrota/SoloQ (tilt/madrugada). Sin texto incrustado.
+ * Prompt de la ilustración épica/dramática del campeón, CENTRADO EN EL
+ * PERSONAJE REAL: el campeón de LoL jugado con su vestimenta canónica,
+ * silueta, arma/magia firma y paleta de color propia, con la pose/atmósfera
+ * según el contexto (victoria/MVP-carry o derrota/SoloQ-tilt) y el ambiente
+ * de la Grieta del Invocador de la región del campeón.
+ *
+ * REGLA ANTI-TEXTO AL FRENTE: `sanitizeImagePrompt` trunca el prompt a 500
+ * caracteres, así que la regla estricta va al INICIO para sobrevivir a la
+ * truncación (si se cortara, el modelo generaba letras deformes). Prohíbe
+ * letras, logos, marcas, HUD, marcadores y cualquier texto deformado por IA.
  */
 export function buildRoastImagePrompt(
   championName: string,
@@ -155,13 +163,13 @@ export function buildRoastImagePrompt(
   contextHint?: string | null,
 ): string {
   const mood = win
-    ? 'triumphant victory pose, glowing trophy of dominion, golden hour rim light, the enemy team defeated in the background'
-    : 'dramatic defeat scene, rain and dark storm clouds, lone heroic stance refusing to fall, embers and mist';
-  const hint = contextHint?.trim() ? ` Context: ${contextHint.trim().slice(0, 200)}.` : '';
+    ? 'triumphant victorious pose, golden rim light, trophy glow'
+    : 'battered unbroken stance, rain and embers, dramatic low-key light';
+  const hint = contextHint?.trim() ? ` Context: ${contextHint.trim().slice(0, 100)}.` : '';
   return (
-    `Epic dramatic high-detail digital painting of the League of Legends champion "${championName}" — ${mood}. ` +
-    `Summoner's Rift scenery, cinematic lighting, League of Legends key-art vibe.${hint} ` +
-    'STRICT RULE: absolutely no text, no letters, no words, no numbers, no logos, no watermarks and no UI elements; pure artwork only.'
+    'STRICT RULE: pure character artwork only — no text, no letters, no words, no numbers, no logos, no brand names, no watermarks, no HUD, no scoreboards, no UI, no garbled or fake AI lettering. ' +
+    `League of Legends champion "${championName}" full-body key art: canonical outfit and silhouette, signature weapon or magic, personal color palette, ${mood}. ` +
+    `Summoner's Rift atmosphere of the champion's region, painterly cinematic lighting.${hint}`
   );
 }
 

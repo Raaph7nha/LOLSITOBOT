@@ -482,6 +482,13 @@ export interface ValorantMatchStats {
   mode: string;
   teamId: number; // 1 o 2
   won: boolean;
+  /**
+   * Empate (rondas del equipo empatadas con las del rival): el poller publica
+   * `Victoria`/`Derrota`/`Empate`; en BD se guarda como `win = 2`
+   * (1 victoria, 0 derrota, 2 empate). Las rachas de victorias solo cuentan
+   * `win = 1`.
+   */
+  draw?: boolean;
   kills: number;
   deaths: number;
   assists: number;

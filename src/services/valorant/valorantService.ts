@@ -1,5 +1,5 @@
 import { CACHE_TTL } from '../../config/constants.js';
-import type { RiotAccount, ValorantMap, ValorantMode } from '../../types/riot.js';
+import type { RiotAccount, ValorantMode } from '../../types/riot.js';
 import type { CacheService } from '../cacheService.js';
 import { RiotApiError } from '../riot/riotApiError.js';
 import { ValorantClient } from './valorantClient.js';
@@ -31,24 +31,6 @@ import { logger } from '../../utils/logger.js';
 /** Affinity (región) de HenrikDev para Valorant; `latam` = Latinoamérica. */
 const DEFAULT_AFFINITY = 'latam';
 
-/** Nombres de mapas conocidos (HenrikDev devuelve nombres, no IDs numéricos). */
-const VALORANT_MAP_NAMES: ReadonlySet<string> = new Set([
-  'Ascent',
-  'Bind',
-  'Haven',
-  'Icebox',
-  'Split',
-  'Shoreline',
-  'Breeze',
-  'Fracture',
-  'Pearl',
-  'Portals',
-  'Abyss',
-  'Lotus',
-  'Voyager',
-  'Lempicka',
-]);
-
 /**
  * Modos de partida conocidos (names legacy de HenrikDev). Incluye los modos
  * de rotación (Swiftplay, Storm, Maximum): se reconocen para etiquetar la
@@ -73,7 +55,13 @@ const VALORANT_MODE_NAMES: ReadonlySet<string> = new Set([
 export interface ValorantMatch {
   matchId: string;
   gameMode: ValorantMode;
-  map: ValorantMap;
+  /**
+   * Nombre del mapa TAL CUAL lo devuelve HenrikDev: se acepta cualquier mapa
+   * válido (incluyendo `Summit` y mapas futuros) SIN listas negras ni
+   * validación por conjunto — el nombre viaja directo al reporte/crónica.
+   * `'Desconocido'` solo si la partida no trae mapa.
+   */
+  map: string;
   gameVersion: string;
   gameCreation: number;
   gameDuration: number;
@@ -102,13 +90,23 @@ export interface ValorantMatch {
     kills: number;
     deaths: number;
     assists: number;
-    /** HenrikDev no expone ACS: se mapea `stats.score` (métrica de combate). */
+    /**
+     * ACS = `stats.score` de HenrikDev (métrica de combate por partida).
+     * Misma fuente que `score` y que los K/D/A (mismo objeto `stats`), para
+     * que reporte, tarjeta y BD no queden con valores desalineados.
+     */
     acs: number;
     score: number;
     /** Daño total infligido (HenrikDev `damage_made`); null si no viene. */
     damage?: number | null;
     teamId: number;
     won: boolean;
+    /**
+     * Empate: rondas del equipo del jugador empatadas con las del rival
+     * (`rounds_won === rounds_lost`). El poller publica Victoria/Derrota/
+     * Empate; en BD se guarda como `win = 2`.
+     */
+    draw: boolean;
   };
 }
 
@@ -148,6 +146,10 @@ interface HenrikMatchesV3Match {
   } | null;
   players?: {
     all_players?: HenrikMatchesV3Player[];
+    /** Miembros del equipo rojo (alineación fiable de rondas/equipo). */
+    red?: HenrikMatchesV3Player[];
+    /** Miembros del equipo azul (alineación fiable de rondas/equipo). */
+    blue?: HenrikMatchesV3Player[];
   } | null;
   teams?: {
     red?: HenrikMatchesV3Team | null;
@@ -401,17 +403,38 @@ export class ValorantService {
       return null;
     }
 
-    const esRoja = (jugador.team ?? '').toLowerCase() === 'red';
+    // Alineación de equipo: pertenencia a las listas `players.red`/`players.
+    // blue` (fiable) con fallback al string `team`. Evita que las rondas se
+    // mostren invertidas cuando `team` viene ausente o desalineado.
+    const redArr = Array.isArray(match.players?.red) ? match.players?.red ?? [] : [];
+    const blueArr = Array.isArray(match.players?.blue) ? match.players?.blue ?? [] : [];
+    const enRoja = redArr.some((p) => p.puuid === jugador.puuid);
+    const enAzul = blueArr.some((p) => p.puuid === jugador.puuid);
+    const esRoja = enRoja || (!enAzul && (jugador.team ?? '').toLowerCase() === 'red');
     const equipo = esRoja ? match.teams?.red : match.teams?.blue;
     const equipoGano = equipo?.has_won === true;
 
     const stats = jugador.stats;
 
+    // Guardas numéricas: valores no finitos (anomalías de la API) → 0/null,
+    // para que K/D/A y ACS nunca queden desalineados ni en NaN.
+    const num = (valor: number | null | undefined): number =>
+      typeof valor === 'number' && Number.isFinite(valor) ? valor : 0;
+    const numOrNull = (valor: number | null | undefined): number | null =>
+      typeof valor === 'number' && Number.isFinite(valor) ? valor : null;
+
+    // Empate: rondas del equipo del jugador empatadas con las del rival
+    // (modos no estándar). La victoria solo cuenta si no hay empate.
+    const roundsWon = numOrNull(equipo?.rounds_won);
+    const roundsLost = numOrNull(equipo?.rounds_lost);
+    const empate = roundsWon !== null && roundsLost !== null && roundsWon === roundsLost;
+    const won = equipoGano && !empate;
+
     // Match MVP: score de combate más alto de TODOS los jugadores de la
     // partida (empates → MVP). HenrikDev no expone "MVP" nativo.
-    const scoreJugador = stats?.score ?? 0;
+    const scoreJugador = num(stats?.score);
     const maxScore = players.reduce(
-      (maximo, otro) => Math.max(maximo, otro.stats?.score ?? 0),
+      (maximo, otro) => Math.max(maximo, num(otro.stats?.score)),
       0,
     );
     const esMvp = scoreJugador > 0 && scoreJugador >= maxScore;
@@ -426,38 +449,34 @@ export class ValorantService {
     return {
       matchId: metadata.matchid,
       gameMode: this.normalizarModo(metadata.mode),
-      map: this.normalizarMapa(metadata.map),
+      // Mapa abierto: cualquier nombre válido de HenrikDev pasa tal cual
+      // (Summit, mapas nuevos, etc.) — sin listas negras ni conjuntos.
+      map: (metadata.map ?? '').trim() || 'Desconocido',
       gameVersion: metadata.game_version ?? '',
       // HenrikDev entrega Unix en segundos; el formato interno usa ms.
       gameCreation: (metadata.game_start ?? 0) * 1000,
       gameDuration: metadata.game_length ?? 0,
       winningTeam: equipoGano ? (esRoja ? 1 : 2) : esRoja ? 2 : 1,
-      roundsWon: equipo?.rounds_won ?? null,
-      roundsLost: equipo?.rounds_lost ?? null,
+      roundsWon,
+      roundsLost,
       esMvp,
       playerImageUrl,
       player: {
         puuid: jugador.puuid ?? targetPuuid ?? '',
         name: `${jugador.name ?? gameName}#${jugador.tag ?? tagLine}`,
-        // HenrikDev no expone "ACS": `stats.score` es la métrica de combate.
-        acs: stats?.score ?? 0,
-        damage: jugador.damage_made ?? null,
+        // ACS = `stats.score` (misma fuente que score y K/D/A: sin desalineación).
+        acs: scoreJugador,
+        damage: numOrNull(jugador.damage_made),
         agent: jugador.character ?? 'Desconocido',
-        kills: stats?.kills ?? 0,
-        deaths: stats?.deaths ?? 0,
-        assists: stats?.assists ?? 0,
-        score: stats?.score ?? 0,
+        kills: num(stats?.kills),
+        deaths: num(stats?.deaths),
+        assists: num(stats?.assists),
+        score: scoreJugador,
         teamId: esRoja ? 1 : 2,
-        won: equipoGano,
+        won,
+        draw: empate,
       },
     };
-  }
-
-  /** Nombre de mapa: los conocidos pasan tal cual; los nuevos de HenrikDev también. */
-  private normalizarMapa(mapa: string | null | undefined): ValorantMap {
-    if (mapa && VALORANT_MAP_NAMES.has(mapa)) return mapa as ValorantMap;
-    if (mapa && mapa.trim().length > 0) return mapa.trim() as ValorantMap;
-    return 'Ascent';
   }
 
   /**
