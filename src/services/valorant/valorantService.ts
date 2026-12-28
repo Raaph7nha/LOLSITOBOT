@@ -49,11 +49,19 @@ const VALORANT_MAP_NAMES: ReadonlySet<string> = new Set([
   'Lempicka',
 ]);
 
-/** Modos de partida conocidos (names legacy de HenrikDev). */
+/**
+ * Modos de partida conocidos (names legacy de HenrikDev). Incluye los modos
+ * de rotación (Swiftplay, Storm, Maximum): se reconocen para etiquetar la
+ * partida correctamente — el poller NO filtra por modo, así que Swiftplay y
+ * cualquier otro modo se publican igual.
+ */
 const VALORANT_MODE_NAMES: ReadonlySet<string> = new Set([
   'Competitive',
   'Unrated',
   'Rapid',
+  'Swiftplay',
+  'Storm',
+  'Maximum',
   'Spike Rush',
   'Deathmatch',
   'Escalation',
@@ -246,6 +254,11 @@ export class ValorantService {
    * v5`: cada partida llega COMPLETA (`metadata`, `players.all_players`,
    * `teams`), así que el poller no necesita una segunda llamada de detalles.
    *
+   * NO se filtra por modo de juego: `swiftplay` (case-insensitive), storm,
+   * maximum, competitive, etc. se incluyen todos — solo se omiten las
+   * partidas que HenrikDev marca `is_available: false` o sin metadata/
+   * jugadores (cada omisión se loguea en DEBUG con su motivo).
+   *
    * `targetPuuid` extrae las estadísticas del jugador objetivo (fallback:
    * Riot ID name+TAG, sin distinguir mayúsculas). Se omiten las partidas no
    * disponibles (`is_available: false`) o sin metadata/jugadores. Nunca
@@ -341,10 +354,27 @@ export class ValorantService {
     gameName: string,
     tagLine: string,
   ): ValorantMatch | null {
-    if (!match || match.is_available === false) return null;
+    if (!match) return null;
+    if (match.is_available === false) {
+      // Diagnóstico: HenrikDev aún no tiene los datos de esta partida
+      // (típico en modos de poca población). Se omite SIN ERROR ruidoso.
+      logger.debug('[valorant] Partida omitida (is_available = false)', {
+        matchId: match.metadata?.matchid ?? null,
+        modo: match.metadata?.mode ?? null,
+        gameName,
+        tagLine,
+      });
+      return null;
+    }
     const metadata = match.metadata;
     const players = match.players?.all_players;
-    if (!metadata?.matchid || !Array.isArray(players) || players.length === 0) return null;
+    if (!metadata?.matchid || !Array.isArray(players) || players.length === 0) {
+      logger.debug('[valorant] Partida omitida (sin metadata o sin jugadores)', {
+        matchId: metadata?.matchid ?? null,
+        modo: metadata?.mode ?? null,
+      });
+      return null;
+    }
 
     // Jugador objetivo: PUUID si se proveyó; fallback Riot ID (case-insensitive).
     const jugador =
@@ -354,7 +384,18 @@ export class ValorantService {
           p.name?.toLowerCase() === gameName.toLowerCase() &&
           p.tag?.toLowerCase() === tagLine.toLowerCase(),
       );
-    if (!jugador) return null;
+    if (!jugador) {
+      // Diagnóstico: el Riot ID vinculado no aparece entre los jugadores de
+      // la partida (cambio de nombre/TAG, cuenta distinta, etc.).
+      logger.debug('[valorant] Partida omitida (jugador objetivo no encontrado)', {
+        matchId: metadata.matchid,
+        modo: metadata.mode ?? null,
+        targetPuuid,
+        gameName,
+        tagLine,
+      });
+      return null;
+    }
 
     const esRoja = (jugador.team ?? '').toLowerCase() === 'red';
     const equipo = esRoja ? match.teams?.red : match.teams?.blue;
@@ -414,9 +455,16 @@ export class ValorantService {
     return 'Ascent';
   }
 
-  /** Modo de partida: los conocidos pasan tal cual; desconocidos → 'Unrated'. */
+  /**
+   * Modo de partida: los conocidos pasan tal cual (Swiftplay incluido — el
+   * poller no filtra por modo); desconocidos → 'Unrated' con diagnóstico
+   * DEBUG (ayuda a detectar modos nuevos de HenrikDev/Riot).
+   */
   private normalizarModo(modo: string | null | undefined): ValorantMode {
     if (modo && VALORANT_MODE_NAMES.has(modo)) return modo as ValorantMode;
+    if (modo) {
+      logger.debug('[valorant] Modo de partida desconocido; se normaliza a Unrated', { modo });
+    }
     return 'Unrated';
   }
 

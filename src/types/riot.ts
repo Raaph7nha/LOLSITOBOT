@@ -131,8 +131,23 @@ export type ValorantMap =
   | 'Ascent' | 'Bind' | 'Haven' | 'Icebox' | 'Split' | 'Shoreline' | 'Breeze'
   | 'Fracture' | 'Pearl' | 'Portals' | 'Abyss' | 'Lotus' | 'Voyager' | 'Lempicka';
 
-/** Modos de partida**. */
-export type ValorantMode = 'Competitive' | 'Unrated' | 'Rapid' | 'Spike Rush' | 'Deathmatch' | 'Escalation' | 'Team Deathmatch' | 'TGA';
+/**
+ * Modos de partida**. Incluye los modos de rotación actuales (Swiftplay,
+ * Storm, Maximum): el poller de VALORANT NO filtra por modo — todas las
+ * partidas que devuelve HenrikDev se publican (Swiftplay incluido).
+ */
+export type ValorantMode =
+  | 'Competitive'
+  | 'Unrated'
+  | 'Rapid'
+  | 'Swiftplay'
+  | 'Storm'
+  | 'Maximum'
+  | 'Spike Rush'
+  | 'Deathmatch'
+  | 'Escalation'
+  | 'Team Deathmatch'
+  | 'TGA';
 
 /** Estado de rango de Valorant**. */
 export type ValorantRank = 'Radiant' | 'Immortal' | 'Diamond' | 'Platinum' | 'Gold' | 'Silver' | 'Bronze' | 'Iron' | 'Unrated';

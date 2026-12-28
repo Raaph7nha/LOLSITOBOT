@@ -65,6 +65,14 @@ interface ValorantWorkerContext {
  * - SEMILLA ANTI-BACKFILL: el primer ciclo de un jugador (sin estado previo
  *   en `valorant_match_reports`) marca su historial reciente como visto
  *   (status `baseline`) SIN publicar reportes ni abrir hilos retroactivos.
+ *   El rango de timestamps sembrado se loguea (INFO) para auditoría.
+ * - SIN FILTRO POR MODO: `swiftplay` (case-insensitive), storm, maximum,
+ *   competitive, etc. se publican todos; cada omisión (is_available, sin
+ *   metadata, jugador no encontrado, dedup `match_id + puuid`) se loguea en
+ *   DEBUG con su motivo.
+ * - PUID EFECTIVO: si la vinculación best-effort guardó la cuenta sin
+ *   `valorant_puuid`, el poller lo resuelve por name+TAG y hace backfill
+ *   (consistencia entre `valorant_enabled`, `valorant_riot_id` y el PUID).
  * - CONTROL DE RÁFAGAS: máx. 2 reportes nuevos por jugador/ciclo, ≥2 s entre
  *   publicaciones y ≥3 s entre jugadores.
  * - Integra con el sistema de roast y digest existente.
@@ -128,30 +136,72 @@ export class ValorantWorker {
       if (indice > 0) await sleep(PLAYER_PAUSE_MS);
 
       try {
+        // Diagnóstico de producción: cuenta sondeada e identidad efectiva
+        // (valorant_riot_id o fallback de LoL; `valorant_enabled = TRUE` ya
+        // está garantizado por `listValorantAccounts`).
+        logger.debug('[valorant] Sondeando cuenta vinculada', {
+          discordId: usuario.discordId,
+          riotId: usuario.riotId,
+          puuid: usuario.puuid || '(pendiente de resolución)',
+        });
+
         // Historial de partidas vía HenrikDev (name+TAG del Riot ID efectivo
-        // de VALORANT; el PUUID objetivo extrae las stats del jugador dentro
+        // de VALORANT; el PUID objetivo extrae las stats del jugador dentro
         // de cada partida). size ≤ 10 (límite de HenrikDev por petición).
+        // SIN filtro por modo: swiftplay, storm, maximum, competitive, etc.
         const historial = await context.valorant.getMatchHistory(
           usuario.gameName,
           usuario.tagLine,
           this.options.historyCount,
-          usuario.puuid,
+          usuario.puuid || null,
           true,
         );
         // Más recientes primero: si entra el límite por ciclo, se publican
         // los partidos más recientes (el excedente se difiere al próximo ciclo).
         historial.sort((a, b) => b.gameCreation - a.gameCreation);
 
+        // ── PUID efectivo (consistencia con el jugador vinculado) ──
+        // Si la vinculación best-effort (API caída durante `/vincular`) guardó
+        // la cuenta SIN `valorant_puuid`, se resuelve por name+TAG con la
+        // primera partida y se hace backfill, para que la deduplicación
+        // (match_id + puuid) y los reportes coincidan con el jugador vinculado.
+        let puuid = usuario.puuid;
+        if (!puuid) {
+          puuid = historial.find((m) => m.player.puuid)?.player.puuid ?? '';
+          if (puuid) {
+            await context.database
+              .setValorantPuuid(usuario.discordId, puuid)
+              .catch((error: unknown) =>
+                logger.warn('[valorant] No se pudo guardar el PUID de VALORANT (backfill)', {
+                  discordId: usuario.discordId,
+                  error,
+                }),
+              );
+            logger.info('[valorant] PUID de VALORANT resuelto y backilleado', {
+              discordId: usuario.discordId,
+              puuid,
+            });
+          }
+        }
+        if (!puuid) {
+          logger.debug('[valorant] Cuenta sin PUID resolvible; se omite el ciclo', {
+            discordId: usuario.discordId,
+          });
+          continue;
+        }
+
         // ── Semilla inicial / anti-backfill ──
         // Primer ciclo del jugador (sin estado previo en valorant_match_reports):
         // se marca su historial reciente como VISTO (status `baseline`) sin
         // publicar reportes ni abrir hilos retroactivos en cronicas-valorant.
         // Solo se publican partidas realmente nuevas posteriores a la semilla.
+        // (Al no existir estado previo no hay "último timestamp conocido" que
+        // la semilla pueda pisar; el rango sembrado se loguea para auditoría.)
         const tieneEstadoPrevio = await context.database.hasValorantMatchReports(
-          usuario.puuid,
+          puuid,
         );
         if (!tieneEstadoPrevio) {
-          await this.seedHistorial(usuario, historial, context);
+          await this.seedHistorial(usuario, historial, context, puuid);
           continue;
         }
 
@@ -167,18 +217,24 @@ export class ValorantWorker {
           // Verificar si ya existe en la base de datos
           const existing = await context.database.getValorantMatchReport(
             matchId,
-            usuario.puuid,
+            puuid,
           );
 
           if (existing) {
             processedMatches.add(matchId);
+            // Diagnóstico: partida ya registrada (dedup match_id + puuid).
+            logger.debug('[valorant] Partida omitida (ya registrada: match_id + puuid)', {
+              matchId,
+              puuid,
+              discordId: usuario.discordId,
+            });
             continue;
           }
 
           // El historial de HenrikDev ya trae la partida completa: el jugador
           // objetivo viene mapeado en `partida.player` (sin segunda llamada).
           const reporte: ValorantMatchStats = {
-            ...this.statsDePartida(usuario, partida),
+            ...this.statsDePartida(usuario, partida, puuid),
             status: 'pending' as ValorantMatchReportStatus,
             payloadJson: null,
             createdAt: new Date().toISOString(),
@@ -243,13 +299,15 @@ export class ValorantWorker {
   private statsDePartida(
     usuario: ValorantCuentaPoller,
     partida: ValorantMatch,
+    /** PUID efectivo del poller (resuelto/backilleado si hizo falta). */
+    puuid: string,
   ): Omit<
     ValorantMatchStats,
     'status' | 'payloadJson' | 'createdAt' | 'sentAt' | 'attempts' | 'lastError'
   > {
     const jugador = partida.player;
     return {
-      puuid: usuario.puuid,
+      puuid,
       discordId: usuario.discordId,
       gameName: usuario.gameName,
       tagLine: usuario.tagLine,
@@ -283,20 +341,26 @@ export class ValorantWorker {
     usuario: ValorantCuentaPoller,
     historial: ValorantMatch[],
     context: BotContext,
+    puuid: string,
   ): Promise<void> {
     if (historial.length === 0) return; // nada que sembrar
     let sembrados = 0;
     for (const partida of historial) {
       const inserted = await context.database.insertValorantMatchReport({
-        ...this.statsDePartida(usuario, partida),
+        ...this.statsDePartida(usuario, partida, puuid),
         status: 'baseline',
         payloadJson: null,
       });
       if (inserted) sembrados += 1;
     }
+    // Rango de timestamps sembrado (auditoría: la semilla solo marca como
+    // vistos los partidos ya jugados en la ventana consultada).
+    const timestamps = historial.map((partida) => partida.gameCreation);
     logger.info('[valorant] Semilla: historial reciente marcado como visto (sin publicar reportes)', {
       discordId: usuario.discordId,
       partidas: sembrados,
+      desde: timestamps.length > 0 ? new Date(Math.min(...timestamps)).toISOString() : null,
+      hasta: timestamps.length > 0 ? new Date(Math.max(...timestamps)).toISOString() : null,
     });
   }
 

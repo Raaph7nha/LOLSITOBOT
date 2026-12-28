@@ -2993,9 +2993,12 @@ export class BotDatabase {
    * HenrikDev.
    *
    * El PUID efectivo es `COALESCE(valorant_puuid, puuid)` (la cuenta de
-   * VALORANT si existe una aparte; el PUID de LoL si comparten cuenta). Se
-   * excluyen las filas sin ningún PUID utilizable (el poller no puede
-   * consultar historial sin PUID).
+   * VALORANT si existe una aparte; el PUID de LoL si comparten cuenta). Las
+   * filas con `valorant_riot_id` SIN ningún PUID (vinculación best-effort
+   * guardada con la API caída) se incluyen CON PUID vacío `''`: el poller las
+   * resuelve por name+TAG en su primer ciclo y hace backfill de
+   * `valorant_puuid` (setValorantPuuid) para que dedup y reportes queden
+   * consistentes con el jugador vinculado.
    */
   async listValorantAccounts(): Promise<{ discordId: string; puuid: string; riotId: string; gameName: string; tagLine: string }[]> {
     const rows = await this.selectRows<{
@@ -3009,7 +3012,6 @@ export class BotDatabase {
       `SELECT discord_id, puuid, valorant_riot_id, valorant_puuid, game_name, tag_line
        FROM linked_users
       WHERE valorant_enabled = TRUE
-        AND COALESCE(valorant_puuid, puuid) IS NOT NULL
         AND (valorant_riot_id IS NOT NULL
              OR (puuid IS NOT NULL AND game_name IS NOT NULL AND tag_line IS NOT NULL))`,
     );
@@ -3033,6 +3035,20 @@ export class BotDatabase {
         tagLine,
       };
     });
+  }
+
+  /**
+   * Backfill del PUID de VALORANT de un miembro: solo escribe si
+   * `valorant_puuid` está NULL (nunca pisa un PUID existente). Lo usa el
+   * poller cuando la vinculación best-effort (API caída durante `/vincular`)
+   * guardó la cuenta sin PUID: lo resuelve por name+TAG y lo persiste para
+   * que dedup (`match_id + puuid`) y los reportes queden consistentes.
+   */
+  async setValorantPuuid(discordId: string, valorantPuuid: string): Promise<void> {
+    await this.pool.query(
+      'UPDATE linked_users SET valorant_puuid = $1 WHERE discord_id = $2 AND valorant_puuid IS NULL',
+      [valorantPuuid, discordId],
+    );
   }
 
   /** Reporte de partida de Valorant por match_id y puuid**. */
