@@ -274,7 +274,7 @@ async function vincularLolPorDm(
     `✅ ¡Vinculación exitosa! **${escapeMarkdown(resultado.user.gameName)}#${escapeMarkdown(resultado.user.tagLine)}** ya quedó conectada a tu usuario de Discord.`,
     juego === 'ambos'
       ? '🎮🎯 Misma cuenta para LoL y VALORANT: el poller de VALORANT ya escanea tu cuenta.'
-      : '🎮 Cuenta principal de League of Legends vinculada.',
+      : '🎮 Esta Riot ID quedó vinculada a **League of Legends**.',
   ];
 
   // `juego: lol` conserva una cuenta de VALORANT aparte: mostrar ambas cuentas.

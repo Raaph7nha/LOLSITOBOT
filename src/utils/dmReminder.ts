@@ -17,7 +17,7 @@ export const DM_LINK_REMINDER = [
   '🔘 Pulsa el botón de tu juego (LoL / VALORANT / Ambos) y completa el formulario con tu Riot ID.',
   '',
   '📩 ¿Más rápido? Responde a este mensaje con tu Riot ID en el formato `Nombre#TAG`',
-  '(por ejemplo: `Faker#KR1`) y lo vincularé como tu cuenta principal de League of Legends.',
+  '(por ejemplo: `Faker#KR1`) y lo vincularé a **League of Legends**.',
   '',
   '⌨️ También puedes usar el comando `/vincular Nombre#TAG` en el servidor',
   '(opción `juego`: ambos, lol o valorant).',

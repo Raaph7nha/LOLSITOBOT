@@ -30,9 +30,9 @@ export const data = new SlashCommandBuilder()
       .setDescription('Juego al que pertenece la Riot ID (por defecto: ambos)')
       .setRequired(false)
       .addChoices(
-        { name: 'ambos — LoL y VALORANT (cuenta principal)', value: 'ambos' },
-        { name: 'lol — Solo League of Legends', value: 'lol' },
-        { name: 'valorant — Solo VALORANT (cuenta secundaria)', value: 'valorant' },
+        { name: 'Ambos (LoL y VALORANT)', value: 'ambos' },
+        { name: 'Solo LoL', value: 'lol' },
+        { name: 'Solo VALORANT', value: 'valorant' },
       ),
   )
   .addUserOption((option) =>
@@ -110,14 +110,18 @@ export async function execute(
     }
   }
 
-  // Estado de vinculación: si el miembro conserva una cuenta de VALORANT
-  // distinta de la cuenta principal recién vinculada, se muestran ambas
-  // cuentas (efímero, en español).
+  // Juego(s) vinculados con esta Riot ID (claro, sin las etiquetas antiguas
+  // de cuenta principal/secundaria) + estado cuando el miembro conserva una
+  // cuenta de VALORANT distinta (efímero, en español).
+  const juegoLine =
+    juego === 'ambos'
+      ? '🎮🎯 Esta Riot ID quedó vinculada a **LoL y VALORANT** (la misma cuenta rige para ambos juegos).'
+      : '🎮 Esta Riot ID quedó vinculada a **League of Legends**.';
   const secondaryNote = buildSecondaryNote(
     `${result.user.gameName}#${result.user.tagLine}`,
     result.user.valorantRiotId,
   );
-  const extraLines = [roleNote, secondaryNote].filter(Boolean);
+  const extraLines = [juegoLine, roleNote, secondaryNote].filter(Boolean);
   await interaction.editReply({
     embeds: [embed],
     content: extraLines.length > 0 ? extraLines.join('\n') : undefined,
@@ -129,19 +133,19 @@ export async function execute(
 }
 
 /**
- * Nota de estado de vinculación cuando la cuenta principal y la cuenta
- * secundaria de VALORANT difieren; null si no hay secundaria o es la misma
- * cuenta (compatibilidad total con quien juega un solo Riot ID).
+ * Nota de estado de vinculación cuando la Riot ID de LoL y la de VALORANT
+ * difieren; null si no hay cuenta de VALORANT aparte o es la misma Riot ID
+ * (compatibilidad total con quien juega un solo Riot ID).
  */
-function buildSecondaryNote(primaryRiotId: string, secondaryRiotId: string | null): string | null {
-  if (!secondaryRiotId) return null;
-  if (secondaryRiotId.trim().toLowerCase() === primaryRiotId.trim().toLowerCase()) {
+function buildSecondaryNote(lolRiotId: string, valorantRiotId: string | null): string | null {
+  if (!valorantRiotId) return null;
+  if (valorantRiotId.trim().toLowerCase() === lolRiotId.trim().toLowerCase()) {
     return '🎯 Usas la misma cuenta en LoL y VALORANT: todo sigue funcionando como antes.';
   }
   return [
     '🎯 Estado de vinculación:',
-    `🎮 LoL (principal): **${escapeMarkdown(primaryRiotId)}**`,
-    `🎯 VALORANT (secundaria): **${escapeMarkdown(secondaryRiotId)}**`,
+    `🎮 LoL: **${escapeMarkdown(lolRiotId)}**`,
+    `🎯 VALORANT: **${escapeMarkdown(valorantRiotId)}**`,
   ].join('\n');
 }
 
@@ -180,16 +184,17 @@ async function linkSecondaryForSelf(
 
   const lines = [
     tieneLol
-      ? '✅ Cuenta de VALORANT vinculada. Tu cuenta principal de LoL no se tocó.'
-      : '✅ Cuenta de VALORANT vinculada.',
-    '',
+      ? `✅ **VALORANT**: **${escapeMarkdown(valorantId)}** quedó vinculada a tu usuario de Discord. Tu cuenta de LoL no se tocó.`
+      : `✅ **VALORANT**: **${escapeMarkdown(valorantId)}** quedó vinculada a tu usuario de Discord.`,
   ];
   if (tieneLol) {
     const primary = `${account.gameName}#${account.tagLine}`;
     const sameAccount =
       valorantId.trim().toLowerCase() === primary.trim().toLowerCase();
     lines.push(
-      `🎮 LoL (principal): **${escapeMarkdown(primary)}**`,
+      '',
+      '🎯 Estado de vinculación:',
+      `🎮 LoL: **${escapeMarkdown(primary)}**`,
       `🎯 VALORANT: **${escapeMarkdown(valorantId)}**`,
       '',
       sameAccount
@@ -198,14 +203,13 @@ async function linkSecondaryForSelf(
     );
   } else {
     lines.push(
-      `🎯 VALORANT: **${escapeMarkdown(valorantId)}**`,
       '',
-      'No tienes cuenta de LoL vinculada. Si también juegas League of Legends, usa `/vincular Nombre#TAG` con la opción `juego: lol`.',
+      'No tienes una cuenta de LoL vinculada. Si también juegas League of Legends, usa `/vincular` con la opción `juego: Solo LoL`.',
     );
   }
   lines.push(
     '',
-    '🎯 Tu cuenta quedó activa en el poller de VALORANT (opt-in estricto: solo se escanean cuentas vinculadas con `juego: valorant` o `juego: ambos`).',
+    '🎯 El poller de VALORANT ya escanea esta Riot ID para los reportes automáticos de partidas.',
   );
   await interaction.editReply({ content: lines.join('\n') });
 
@@ -270,15 +274,15 @@ async function linkForAnotherMember(
       account.puuid !== null && account.gameName !== null && account.tagLine !== null;
     await interaction.editReply({
       content: [
-        `🔧 Vinculación administrativa: se vinculó la cuenta de VALORANT **${escapeMarkdown(valorantId)}** a <@${targetUser.id}>.`,
+        `🔧 Vinculación administrativa: **VALORANT** **${escapeMarkdown(valorantId)}** quedó vinculada a <@${targetUser.id}>.`,
         tieneLol
-          ? `🎮 LoL (principal): **${escapeMarkdown(`${account.gameName}#${account.tagLine}`)}**`
-          : '🎯 El miembro no tiene cuenta de LoL vinculada.',
+          ? `🎮 LoL: **${escapeMarkdown(`${account.gameName}#${account.tagLine}`)}**`
+          : '🎯 El miembro no tiene una cuenta de LoL vinculada.',
         valorantId.trim().toLowerCase() ===
           (tieneLol ? `${account.gameName}#${account.tagLine}` : '').trim().toLowerCase()
           ? '🎯 Usa la misma cuenta en LoL y VALORANT.'
           : '🎯 El poller de VALORANT usará la cuenta de VALORANT para los reportes.',
-        '🎯 Opt-in estricto activado: el poller de VALORANT ya escanea esta cuenta.',
+        '🎯 El poller de VALORANT ya escanea esta Riot ID.',
       ]
         .filter(Boolean)
         .join('\n'),
@@ -323,6 +327,10 @@ async function linkForAnotherMember(
 
   const embed = await buildLinkEmbed(result, context.ddragon);
   const riotIdText = `${escapeMarkdown(result.user.gameName)}#${escapeMarkdown(result.user.tagLine)}`;
+  const alcance =
+    juego === 'ambos'
+      ? 'para **LoL y VALORANT** (la misma cuenta rige para ambos juegos)'
+      : 'a **League of Legends**';
   const secondaryNote = buildSecondaryNote(
     `${result.user.gameName}#${result.user.tagLine}`,
     result.user.valorantRiotId,
@@ -330,7 +338,7 @@ async function linkForAnotherMember(
   await interaction.editReply({
     embeds: [embed],
     content: [
-      `🔧 Vinculación administrativa: se vinculó la cuenta **${riotIdText}** a <@${targetUser.id}>.`,
+      `🔧 Vinculación administrativa: **${riotIdText}** quedó vinculada a <@${targetUser.id}> ${alcance}.`,
       roleNote,
       secondaryNote,
     ]

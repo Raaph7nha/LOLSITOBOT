@@ -18,7 +18,7 @@ export const data = new SlashCommandBuilder()
       .setRequired(false)
       .addChoices(
         { name: 'todo — Desvincular LoL y VALORANT', value: 'todo' },
-        { name: 'valorant — Quitar solo la cuenta secundaria de VALORANT', value: 'valorant' },
+        { name: 'valorant — Quitar solo VALORANT', value: 'valorant' },
       ),
   )
   .addUserOption((option) =>
@@ -80,8 +80,8 @@ export async function execute(
     const primaryNote = tieneLol
       ? ` ${
           esOtro
-            ? `Su cuenta principal de LoL **${escapeMarkdown(`${actual.gameName}#${actual.tagLine}`)}** sigue vinculada.`
-            : `Tu cuenta principal de LoL **${escapeMarkdown(`${actual.gameName}#${actual.tagLine}`)}** sigue vinculada.`
+            ? `Su cuenta de LoL **${escapeMarkdown(`${actual.gameName}#${actual.tagLine}`)}** sigue vinculada.`
+            : `Tu cuenta de LoL **${escapeMarkdown(`${actual.gameName}#${actual.tagLine}`)}** sigue vinculada.`
         }`
       : '';
     const secondary = escapeMarkdown(actual.valorantRiotId);
