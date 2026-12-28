@@ -53,11 +53,11 @@ export async function execute(
   const idDiscordObjetivo = usuarioObjetivo?.id ?? interaction.user.id;
   const esOtro = usuarioObjetivo !== null && usuarioObjetivo.id !== interaction.user.id;
 
-  // `juego: valorant`: quita SOLO la cuenta secundaria de VALORANT. La
-  // cuenta principal de LoL, su historial, sus rangos y el rol de verificado
-  // quedan intactos.
+  // `juego: valorant`: quita SOLO la cuenta de VALORANT. La cuenta principal de
+  // LoL, su historial, sus rangos y el rol de verificado quedan intactos (si el
+  // miembro estaba vinculado solo a VALORANT, la fila se elimina entera).
   if (juego === 'valorant') {
-    const actual = await context.accounts.findLinkedUser(idDiscordObjetivo);
+    const actual = await context.accounts.findLinkedAccount(idDiscordObjetivo);
     if (!actual) {
       await interaction.editReply({
         content: usuarioObjetivo
@@ -69,28 +69,37 @@ export async function execute(
     if (!actual.valorantRiotId) {
       await interaction.editReply({
         content: usuarioObjetivo
-          ? `<@${usuarioObjetivo.id}> no tiene cuenta secundaria de VALORANT vinculada.`
-          : 'No tienes cuenta secundaria de VALORANT vinculada. Usa `/vincular Nombre#TAG` con la opción `juego: valorant` para guardar una.',
+          ? `<@${usuarioObjetivo.id}> no tiene cuenta de VALORANT vinculada.`
+          : 'No tienes cuenta de VALORANT vinculada. Usa `/vincular Nombre#TAG` con la opción `juego: valorant` para guardar una.',
       });
       return;
     }
 
-    const primary = `${escapeMarkdown(actual.gameName)}#${escapeMarkdown(actual.tagLine)}`;
+    const tieneLol =
+      actual.puuid !== null && actual.gameName !== null && actual.tagLine !== null;
+    const primaryNote = tieneLol
+      ? ` ${
+          esOtro
+            ? `Su cuenta principal de LoL **${escapeMarkdown(`${actual.gameName}#${actual.tagLine}`)}** sigue vinculada.`
+            : `Tu cuenta principal de LoL **${escapeMarkdown(`${actual.gameName}#${actual.tagLine}`)}** sigue vinculada.`
+        }`
+      : '';
     const secondary = escapeMarkdown(actual.valorantRiotId);
     await context.accounts.unlinkValorantSecondary(idDiscordObjetivo);
 
     await interaction.editReply({
       content: esOtro
-        ? `✅ Se quitó la cuenta secundaria de VALORANT **${secondary}** de <@${idDiscordObjetivo}>. Su cuenta principal de LoL **${primary}** sigue vinculada.`
-        : `✅ Se quitó tu cuenta secundaria de VALORANT **${secondary}**. Tu cuenta principal de LoL **${primary}** sigue vinculada.`,
+        ? `✅ Se quitó la cuenta de VALORANT **${secondary}** de <@${idDiscordObjetivo}>.${primaryNote}`
+        : `✅ Se quitó tu cuenta de VALORANT **${secondary}**.${primaryNote}`,
     });
     return;
   }
 
   // `juego: todo` (valor por defecto): desvinculación completa (comportamiento
-  // histórico). Se captura el estado previo para mostrar ambas cuentas cuando
-  // el miembro tenía una secundaria de VALORANT distinta de la principal.
-  const previo = await context.accounts.findLinkedUser(idDiscordObjetivo);
+  // histórico; también elimina filas solo-VALORANT). Se captura el estado
+  // previo para mostrar ambas cuentas cuando el miembro tenía una cuenta de
+  // VALORANT distinta de la principal.
+  const previo = await context.accounts.findLinkedAccount(idDiscordObjetivo);
   const desvinculado = await context.accounts.unlinkAccount(idDiscordObjetivo);
 
   if (!desvinculado) {
@@ -120,12 +129,23 @@ export async function execute(
     }
   }
 
-  const riotId = `${escapeMarkdown(desvinculado.gameName)}#${escapeMarkdown(desvinculado.tagLine)}`;
-  const primaryRiotId = `${desvinculado.gameName}#${desvinculado.tagLine}`;
+  // Nombre desvinculado: cuenta de LoL cuando existe; si la fila era solo de
+  // VALORANT (campos de LoL NULL), el Riot ID de VALORANT.
+  const tieneLol =
+    desvinculado.gameName !== null && desvinculado.tagLine !== null;
+  const riotId =
+    desvinculado.gameName !== null && desvinculado.tagLine !== null
+      ? `${escapeMarkdown(desvinculado.gameName)}#${escapeMarkdown(desvinculado.tagLine)}`
+      : escapeMarkdown(desvinculado.valorantRiotId ?? 'cuenta');
+  const primaryRiotId =
+    desvinculado.gameName !== null && desvinculado.tagLine !== null
+      ? `${desvinculado.gameName}#${desvinculado.tagLine}`
+      : null;
   const secondaryRemoved =
+    primaryRiotId !== null &&
     previo?.valorantRiotId &&
     previo.valorantRiotId.trim().toLowerCase() !== primaryRiotId.trim().toLowerCase()
-      ? `\n🎯 También se quitó la cuenta secundaria de VALORANT **${escapeMarkdown(previo.valorantRiotId)}**.`
+      ? `\n🎯 También se quitó la cuenta de VALORANT **${escapeMarkdown(previo.valorantRiotId)}**.`
       : '';
   await interaction.editReply({
     content: esOtro

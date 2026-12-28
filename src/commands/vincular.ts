@@ -74,17 +74,21 @@ export async function execute(
 
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-  // `juego: valorant`: cuenta SECUNDARIA de Valorant (no toca la cuenta
-  // principal de LoL). Requiere un vínculo principal existente.
+  // `juego: valorant`: cuenta de VALORANT independiente (no toca la cuenta de
+  // LoL; no exige tener LoL vinculado).
   if (juego === 'valorant') {
     await linkSecondaryForSelf(interaction, context, riotId);
     return;
   }
 
+  // `juego: ambos` (valor por defecto): la misma cuenta rige para ambos
+  // juegos → se limpia cualquier cuenta de VALORANT previa distinta.
+  // `juego: lol`: solo LoL → conserva una cuenta de VALORANT vinculada aparte.
   const result = await context.accounts.linkAccount(
     interaction.user.id,
     riotId,
     interaction.user.id,
+    { clearValorantSecondary: juego === 'ambos' },
   );
   const embed = await buildLinkEmbed(result, context.ddragon);
 
@@ -106,9 +110,9 @@ export async function execute(
     }
   }
 
-  // Estado de vinculación: si el miembro conserva una cuenta secundaria de
-  // VALORANT distinta de la cuenta principal recién vinculada, se muestran
-  // ambas cuentas (efímero, en español).
+  // Estado de vinculación: si el miembro conserva una cuenta de VALORANT
+  // distinta de la cuenta principal recién vinculada, se muestran ambas
+  // cuentas (efímero, en español).
   const secondaryNote = buildSecondaryNote(
     `${result.user.gameName}#${result.user.tagLine}`,
     result.user.valorantRiotId,
@@ -142,41 +146,61 @@ function buildSecondaryNote(primaryRiotId: string, secondaryRiotId: string | nul
 }
 
 /**
- * `/vincular ... juego: valorant` (flujo propio): guarda la cuenta secundaria
- * de VALORANT del ejecutor SIN sobrescribir su cuenta de LoL. La respuesta es
- * efímera y muestra ambas cuentas cuando difieren.
+ * `/vincular ... juego: valorant` (flujo propio): vincula la cuenta de
+ * VALORANT del ejecutor de forma independiente — sin exigir ni sobrescribir su
+ * cuenta de LoL (si no tiene LoL vinculado, la fila nace solo con VALORANT).
+ * La respuesta es efímera y muestra ambas cuentas cuando el miembro tiene las
+ * dos.
  */
 async function linkSecondaryForSelf(
   interaction: ChatInputCommandInteraction,
   context: BotContext,
   riotId: string,
 ): Promise<void> {
-  // linkValorantSecondary valida formato (InvalidRiotIdError), exige vínculo
-  // principal (NoPrimaryLinkError), comprueba existencia vía API (404 →
-  // ValorantAccountNotFoundError) y deduplica por PUUID; el manejador global
-  // de errores responde efímeramente con toUserMessage.
-  const user = await context.accounts.linkValorantSecondary(interaction.user.id, riotId);
-  const primary = `${user.gameName}#${user.tagLine}`;
-  const secondary = user.valorantRiotId ?? riotId;
-  const sameAccount =
-    secondary.trim().toLowerCase() === primary.trim().toLowerCase();
+  // linkValorantSecondary valida formato (InvalidRiotIdError), comprueba
+  // existencia vía API (404 → ValorantAccountNotFoundError) y deduplica por
+  // PUUID; el manejador global de errores responde efímeramente con
+  // toUserMessage. No exige vínculo LoL previo.
+  const account = await context.accounts.linkValorantSecondary(
+    interaction.user.id,
+    riotId,
+    interaction.user.id,
+  );
+  const valorantId = account.valorantRiotId ?? riotId;
+  const tieneLol =
+    account.puuid !== null && account.gameName !== null && account.tagLine !== null;
 
   const lines = [
-    '✅ Cuenta secundaria de VALORANT vinculada. Tu cuenta principal de LoL no se tocó.',
+    tieneLol
+      ? '✅ Cuenta de VALORANT vinculada. Tu cuenta principal de LoL no se tocó.'
+      : '✅ Cuenta de VALORANT vinculada.',
     '',
-    `🎮 LoL (principal): **${escapeMarkdown(primary)}**`,
-    `🎯 VALORANT (secundaria): **${escapeMarkdown(secondary)}**`,
-    '',
-    sameAccount
-      ? 'Usas la misma cuenta en ambos juegos: el poller de VALORANT te seguirá reportando como antes.'
-      : 'El poller de VALORANT usará tu cuenta secundaria para los reportes de partidas.',
   ];
+  if (tieneLol) {
+    const primary = `${account.gameName}#${account.tagLine}`;
+    const sameAccount =
+      valorantId.trim().toLowerCase() === primary.trim().toLowerCase();
+    lines.push(
+      `🎮 LoL (principal): **${escapeMarkdown(primary)}**`,
+      `🎯 VALORANT: **${escapeMarkdown(valorantId)}**`,
+      '',
+      sameAccount
+        ? 'Usas la misma cuenta en ambos juegos: el poller de VALORANT te seguirá reportando como antes.'
+        : 'El poller de VALORANT usará tu cuenta de VALORANT para los reportes de partidas.',
+    );
+  } else {
+    lines.push(
+      `🎯 VALORANT: **${escapeMarkdown(valorantId)}**`,
+      '',
+      'No tienes cuenta de LoL vinculada. Si también juegas League of Legends, usa `/vincular Nombre#TAG` con la opción `juego: lol`.',
+    );
+  }
   await interaction.editReply({ content: lines.join('\n') });
 
-  logger.info('Cuenta secundaria de VALORANT vinculada vía /vincular', {
+  logger.info('Cuenta de VALORANT vinculada vía /vincular', {
     discordId: interaction.user.id,
-    primary,
-    secondary,
+    valorantId,
+    tieneLol,
   });
 }
 
@@ -219,26 +243,36 @@ async function linkForAnotherMember(
 
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-  // Admin + `juego: valorant`: cuenta secundaria de VALORANT del objetivo
-  // (su cuenta principal de LoL no se toca).
+  // Admin + `juego: valorant`: cuenta de VALORANT del objetivo, independiente
+  // (no exige ni toca su cuenta de LoL; puede no tener LoL vinculado).
   if (juego === 'valorant') {
-    const user = await context.accounts.linkValorantSecondary(targetUser.id, riotId);
-    const primary = `${user.gameName}#${user.tagLine}`;
-    const secondary = user.valorantRiotId ?? riotId;
+    const account = await context.accounts.linkValorantSecondary(
+      targetUser.id,
+      riotId,
+      interaction.user.id,
+    );
+    const valorantId = account.valorantRiotId ?? riotId;
+    const tieneLol =
+      account.puuid !== null && account.gameName !== null && account.tagLine !== null;
     await interaction.editReply({
       content: [
-        `🔧 Vinculación administrativa: se vinculó la cuenta secundaria de VALORANT **${escapeMarkdown(secondary)}** a <@${targetUser.id}>.`,
-        `🎮 LoL (principal): **${escapeMarkdown(primary)}**`,
-        secondaryNoteLine(primary, secondary),
+        `🔧 Vinculación administrativa: se vinculó la cuenta de VALORANT **${escapeMarkdown(valorantId)}** a <@${targetUser.id}>.`,
+        tieneLol
+          ? `🎮 LoL (principal): **${escapeMarkdown(`${account.gameName}#${account.tagLine}`)}**`
+          : '🎯 El miembro no tiene cuenta de LoL vinculada.',
+        valorantId.trim().toLowerCase() ===
+          (tieneLol ? `${account.gameName}#${account.tagLine}` : '').trim().toLowerCase()
+          ? '🎯 Usa la misma cuenta en LoL y VALORANT.'
+          : '🎯 El poller de VALORANT usará la cuenta de VALORANT para los reportes.',
       ]
         .filter(Boolean)
         .join('\n'),
     });
-    logger.info('Cuenta secundaria de VALORANT vinculada por un administrador', {
+    logger.info('Cuenta de VALORANT vinculada por un administrador', {
       adminId: interaction.user.id,
       targetUserId: targetUser.id,
-      primary,
-      secondary,
+      valorantId,
+      tieneLol,
     });
     return;
   }
@@ -247,10 +281,13 @@ async function linkForAnotherMember(
   // PUID ya pertenece a otro miembro, `linkAccount` lanza
   // `AccountAlreadyLinkedError` con el dueño actual y el manejador global lo
   // responde con el mensaje (incluye la mención al usuario que lo tiene).
+  // `juego: ambos` limpia la cuenta de VALORANT previa del objetivo; `juego:
+  // lol` conserva una cuenta de VALORANT vinculada aparte.
   const result = await context.accounts.linkAccount(
     targetUser.id,
     riotId,
     interaction.user.id,
+    { clearValorantSecondary: juego === 'ambos' },
   );
 
   // Roles automáticos de rango/main del objetivo (fire-and-forget, no bloquea).
@@ -295,14 +332,6 @@ async function linkForAnotherMember(
   // DM de confirmación con carta de perfil y atribución al administrador
   // (se envía una sola vez; best effort: los fallos quedan en WARN).
   void sendLinkConfirmationDm(context, targetUser.id, interaction.user.id);
-}
-
-/** Línea de estado de cuentas para el flujo administrativo (secundaria). */
-function secondaryNoteLine(primary: string, secondary: string): string {
-  if (secondary.trim().toLowerCase() === primary.trim().toLowerCase()) {
-    return '🎯 Usa la misma cuenta en LoL y VALORANT.';
-  }
-  return '🎯 El poller de VALORANT usará la cuenta secundaria para los reportes.';
 }
 
 export const command: SlashCommand = { data, execute };

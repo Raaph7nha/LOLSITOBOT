@@ -14,6 +14,7 @@ import type {
   CustomEventRsvp,
   DefaultScheduledJob,
   GameVoiceRoom,
+  LinkedAccount,
   LinkedUser,
   LiveScoutAlert,
   MatchReportRow,
@@ -438,6 +439,14 @@ ALTER TABLE linked_users ADD COLUMN IF NOT EXISTS valorant_riot_id TEXT DEFAULT 
 -- misma cuenta no puede ser secundaria de dos miembros). NULL = cuenta
 -- principal de LoL compartida con Valorant o PUUID aún no resuelto.
 ALTER TABLE linked_users ADD COLUMN IF NOT EXISTS valorant_puuid TEXT DEFAULT NULL;
+-- Vinculación independiente de LoL y VALORANT: las columnas exclusivas de LoL
+-- aceptan NULL cuando un miembro se vincula ÚNICAMENTE para VALORANT
+-- (/vincular ... juego: valorant). discord_id sigue siendo PRIMARY KEY y
+-- puuid conserva UNIQUE (Postgres permite varios NULL en columnas UNIQUE).
+-- ALTER COLUMN ... DROP NOT NULL es idempotente (re-ejecutarlo no falla).
+ALTER TABLE linked_users ALTER COLUMN puuid DROP NOT NULL;
+ALTER TABLE linked_users ALTER COLUMN game_name DROP NOT NULL;
+ALTER TABLE linked_users ALTER COLUMN tag_line DROP NOT NULL;
 
 -- Índice para búsquedas eficientes de Valorant por puuid y status pendiente.
 CREATE INDEX IF NOT EXISTS idx_valorant_match_reports_puuid_status
@@ -476,9 +485,9 @@ const MATCH_INSERT_SQL = `
 
 interface LinkedUserRecord {
   discord_id: string;
-  puuid: string;
-  game_name: string;
-  tag_line: string;
+  puuid: string | null;
+  game_name: string | null;
+  tag_line: string | null;
   history_initialized: number;
   linked_at: string;
   linked_by_discord_id: string | null;
@@ -870,19 +879,48 @@ export class BotDatabase {
 
   // ── Usuarios vinculados ──────────────────────────────────────────────────
 
+  /**
+   * Usuarios vinculados CON cuenta de LoL válida: las filas solo-VALORANT
+   * (puuid/game_name/tag_line NULL) se excluyen, de modo que el poller de LoL,
+   * los rankings, los lobbies y el resto de consumidores de LoL las ignoren
+   * automáticamente. Las filas de VALORANT las consume `listValorantAccounts`.
+   */
   async listLinkedUsers(): Promise<LinkedUser[]> {
     const rows = await this.selectRows<LinkedUserRecord>(
-      'SELECT * FROM linked_users ORDER BY linked_at ASC, discord_id ASC',
+      `SELECT * FROM linked_users
+        WHERE puuid IS NOT NULL AND game_name IS NOT NULL AND tag_line IS NOT NULL
+        ORDER BY linked_at ASC, discord_id ASC`,
     );
-    return rows.map((row) => this.mapLinkedUser(row));
+    return rows.flatMap((row) => {
+      const user = this.mapLinkedUser(row);
+      return user ? [user] : [];
+    });
   }
 
+  /**
+   * Vínculo LoL de un miembro: la fila completa solo si tiene datos de LoL
+   * válidos; null si no está vinculado O si está vinculado únicamente a
+   * VALORANT (para eso existe `getLinkedAccountByDiscordId`).
+   */
   async getLinkedUserByDiscordId(discordId: string): Promise<LinkedUser | null> {
     const rows = await this.selectRows<LinkedUserRecord>(
       'SELECT * FROM linked_users WHERE discord_id = $1',
       [discordId],
     );
     return rows[0] ? this.mapLinkedUser(rows[0]) : null;
+  }
+
+  /**
+   * Fila completa de `linked_users` de un miembro (vista de BD): incluye las
+   * filas solo-VALORANT con los campos de LoL a NULL. La usan los comandos
+   * `/vincular` y `/desvincular` y la deduplicación de cuentas de VALORANT.
+   */
+  async getLinkedAccountByDiscordId(discordId: string): Promise<LinkedAccount | null> {
+    const rows = await this.selectRows<LinkedUserRecord>(
+      'SELECT * FROM linked_users WHERE discord_id = $1',
+      [discordId],
+    );
+    return rows[0] ? this.mapLinkedAccount(rows[0]) : null;
   }
 
   async getLinkedUserByPuuid(puuid: string): Promise<LinkedUser | null> {
@@ -897,6 +935,12 @@ export class BotDatabase {
    * Sustituye el vínculo de un miembro por otra cuenta Riot y guarda su rango inicial.
    * Si `historyInitialized` es true, las últimas partidas se marcan como línea base
    * para no notificar partidas antiguas. Se ejecuta en una transacción.
+   *
+   * `preserveValorantSecondary` (default true, flujo `juego: lol`): conserva la
+   * cuenta de VALORANT ya vinculada del miembro (igual que la preferencia de
+   * alertas). En false (flujo `juego: ambos`) la fila nueva nace sin
+   * `valorant_riot_id`/`valorant_puuid`: la misma cuenta rige para ambos
+   * juegos y cualquier cuenta de VALORANT previa distinta se limpia.
    */
   async replaceLinkedAccount(
     usuario: Omit<
@@ -913,6 +957,7 @@ export class BotDatabase {
     baselineMatchIds: string[],
     historyInitialized: boolean,
     linkedByDiscordId: string | null = null,
+    preserveValorantSecondary: boolean = true,
   ): Promise<void> {
     // Conserva la preferencia de alertas (/alertas) al re-vincular la cuenta.
     const existing = await this.getLinkedUserByDiscordId(usuario.discordId);
@@ -937,10 +982,11 @@ export class BotDatabase {
           existing.alertMode,
           usuario.discordId,
         ]);
-        // La cuenta secundaria de Valorant sobrevive a re-vincular la cuenta
-        // principal (igual que la preferencia de alertas): no se pierde el
-        // `valorant_riot_id`/`valorant_puuid` ya guardado.
-        if (existing.valorantRiotId) {
+        // La cuenta de Valorant sobrevive a re-vincular la cuenta principal
+        // (igual que la preferencia de alertas) cuando `preserveValorantSecondary`
+        // (flujo `juego: lol`); en `juego: ambos` la fila nueva nace sin cuenta
+        // de VALORANT aparte (la misma cuenta rige para ambos juegos).
+        if (preserveValorantSecondary && existing.valorantRiotId) {
           await client.query(
             'UPDATE linked_users SET valorant_riot_id = $1, valorant_puuid = $2 WHERE discord_id = $3',
             [existing.valorantRiotId, existing.valorantPuuid, usuario.discordId],
@@ -995,9 +1041,15 @@ export class BotDatabase {
    */
   async listLinkedUsersPendingDmNotification(): Promise<LinkedUser[]> {
     const rows = await this.selectRows<LinkedUserRecord>(
-      'SELECT * FROM linked_users WHERE link_dm_notified_at IS NULL ORDER BY linked_at ASC',
+      `SELECT * FROM linked_users
+        WHERE link_dm_notified_at IS NULL
+          AND puuid IS NOT NULL AND game_name IS NOT NULL AND tag_line IS NOT NULL
+        ORDER BY linked_at ASC`,
     );
-    return rows.map((row) => this.mapLinkedUser(row));
+    return rows.flatMap((row) => {
+      const user = this.mapLinkedUser(row);
+      return user ? [user] : [];
+    });
   }
 
   /**
@@ -1019,16 +1071,43 @@ export class BotDatabase {
   }
 
   /**
-   * Elimina el vínculo de un miembro: borra su historial de partidas y su registro
-   * en linked_users (rank_state se elimina en cascada por la FK ON DELETE CASCADE).
-   * Devuelve el usuario desvinculado, o null si no tenía vínculo.
+   * Elimina el vínculo de un miembro (LoL y/o VALORANT): borra su historial de
+   * partidas y su registro en linked_users (rank_state se elimina en cascada
+   * por la FK ON DELETE CASCADE). Devuelve la fila tal como estaba
+   * (`LinkedAccount`: los campos de LoL pueden ser NULL en filas solo de
+   * VALORANT), o null si no tenía vínculo.
    */
-  async unlinkAccount(discordId: string): Promise<LinkedUser | null> {
-    const existing = await this.getLinkedUserByDiscordId(discordId);
+  async unlinkAccount(discordId: string): Promise<LinkedAccount | null> {
+    const existing = await this.getLinkedAccountByDiscordId(discordId);
     if (!existing) return null;
     await this.pool.query('DELETE FROM match_reports WHERE discord_id = $1', [discordId]);
     await this.pool.query('DELETE FROM linked_users WHERE discord_id = $1', [discordId]);
     return existing;
+  }
+
+  /**
+   * UPSERT del vínculo de VALORANT por `discord_id`: guarda `valorant_riot_id`
+   * y `valorant_puuid` SIN tocar los datos de LoL. Si el miembro todavía no
+   * tiene fila, la crea con las columnas de LoL a NULL (vinculado únicamente a
+   * VALORANT). `discord_id` es PRIMARY KEY: el conflicto se resuelve
+   * actualizando solo los campos de VALORANT.
+   */
+  async upsertValorantOnlyAccount(
+    discordId: string,
+    valorantRiotId: string,
+    valorantPuuid: string | null,
+    linkedByDiscordId: string | null = null,
+  ): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO linked_users
+         (discord_id, valorant_riot_id, valorant_puuid, linked_at, linked_by_discord_id)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (discord_id) DO UPDATE SET
+         valorant_riot_id = EXCLUDED.valorant_riot_id,
+         valorant_puuid = EXCLUDED.valorant_puuid,
+         linked_by_discord_id = EXCLUDED.linked_by_discord_id`,
+      [discordId, valorantRiotId, valorantPuuid, new Date().toISOString(), linkedByDiscordId],
+    );
   }
 
   /**
@@ -2669,12 +2748,26 @@ export class BotDatabase {
 
   // ── Mappers ──────────────────────────────────────────────────────────────
 
-  private mapLinkedUser(row: LinkedUserRecord): LinkedUser {
+  private mapLinkedUser(row: LinkedUserRecord): LinkedUser | null {
+    // Las filas solo-VALORANT (datos de LoL NULL) no son un `LinkedUser`: se
+    // excluyen (null) para que los consumidores de LoL las ignoren.
+    if (row.puuid === null || row.game_name === null || row.tag_line === null) return null;
     return {
+      ...this.mapLinkedAccount(row),
       discordId: row.discord_id,
       puuid: row.puuid,
       gameName: row.game_name,
       tagLine: row.tag_line,
+    };
+  }
+
+  /** Fila cruda → `LinkedAccount` (vista de BD: campos de LoL que pueden ser NULL). */
+  private mapLinkedAccount(row: LinkedUserRecord): LinkedAccount {
+    return {
+      discordId: row.discord_id,
+      puuid: row.puuid ?? null,
+      gameName: row.game_name ?? null,
+      tagLine: row.tag_line ?? null,
       historyInitialized: row.history_initialized === 1,
       linkedAt: row.linked_at,
       linkedByDiscordId: row.linked_by_discord_id,
@@ -2830,48 +2923,87 @@ export class BotDatabase {
 
   // ── Reportes de VALORANT ───────────────────────────────────────────────────
 
-  /** Usuario vinculado con su Riot ID de Valorant (si existe override)**. */
+  /**
+   * Cuenta de VALORANT efectiva de un miembro: Riot ID (`valorant_riot_id` o
+   * `game_name#tag_line`) y PUID efectivo (`valorant_puuid` o el PUID de LoL).
+   * null si no está vinculado o no tiene ningún PUID utilizable.
+   */
   async getValorantAccountByDiscordId(discordId: string): Promise<{ puuid: string; riotId: string } | null> {
     const rows = await this.selectRows<{
-      puuid: string;
-      game_name: string;
-      tag_line: string;
+      puuid: string | null;
+      game_name: string | null;
+      tag_line: string | null;
       valorant_riot_id: string | null;
+      valorant_puuid: string | null;
     }>(
       `SELECT puuid,
               game_name,
               tag_line,
-              valorant_riot_id
+              valorant_riot_id,
+              valorant_puuid
        FROM linked_users
        WHERE discord_id = $1`,
       [discordId],
     );
-    if (!rows[0]) return null;
-    const riotId = rows[0].valorant_riot_id ?? `${rows[0].game_name}#${rows[0].tag_line}`;
-    return { puuid: rows[0].puuid, riotId };
+    const row = rows[0];
+    if (!row) return null;
+    const puuid = row.valorant_puuid ?? row.puuid;
+    if (!puuid) return null;
+    const riotId =
+      row.valorant_riot_id ??
+      (row.game_name && row.tag_line ? `${row.game_name}#${row.tag_line}` : '');
+    return { puuid, riotId };
   }
 
   /**
-   * Lista de usuarios vinculados con su Riot ID de Valorant. La columna
-   * `valorant_riot_id` (override opcional) se unifica con el resto de queries:
-   * si es NULL se usa `game_name#tag_line`. Sin referencias a
-   * `riot_id_override` (nombre huérfano que provocaba el error SQL).
+   * Lista de cuentas de VALORANT que puede sondear el poller. Incluye DOS
+   * tipos de filas (vinculación independiente LoL/VALORANT):
+   *
+   * - filas con `valorant_riot_id` (cuenta de VALORANT propia, incluso si el
+   *   miembro no tiene cuenta de LoL vinculada — columnas LoL a NULL), y
+   * - filas con cuenta principal válida (`game_name#tag_line`): el jugador usa
+   *   la misma cuenta en ambos juegos (fallback histórico).
+   *
+   * El PUID efectivo es `COALESCE(valorant_puuid, puuid)` (la cuenta de
+   * VALORANT si existe una aparte; el PUID de LoL si comparten cuenta). Se
+   * excluyen las filas sin ningún PUID utilizable (el poller no puede
+   * consultar historial sin PUID).
    */
   async listValorantAccounts(): Promise<{ discordId: string; puuid: string; riotId: string; gameName: string; tagLine: string }[]> {
     const rows = await this.selectRows<{
       discord_id: string;
-      puuid: string;
+      puuid: string | null;
       valorant_riot_id: string | null;
-      game_name: string;
-      tag_line: string;
-    }>(`SELECT discord_id, puuid, valorant_riot_id, game_name, tag_line FROM linked_users`);
-    return rows.map((row) => ({
-      discordId: row.discord_id,
-      puuid: row.puuid,
-      riotId: row.valorant_riot_id ?? `${row.game_name}#${row.tag_line}`,
-      gameName: row.game_name,
-      tagLine: row.tag_line,
-    }));
+      valorant_puuid: string | null;
+      game_name: string | null;
+      tag_line: string | null;
+    }>(
+      `SELECT discord_id, puuid, valorant_riot_id, valorant_puuid, game_name, tag_line
+       FROM linked_users
+      WHERE COALESCE(valorant_puuid, puuid) IS NOT NULL
+        AND (valorant_riot_id IS NOT NULL
+             OR (puuid IS NOT NULL AND game_name IS NOT NULL AND tag_line IS NOT NULL))`,
+    );
+    return rows.map((row) => {
+      const riotId =
+        row.valorant_riot_id ??
+        (row.game_name && row.tag_line ? `${row.game_name}#${row.tag_line}` : '');
+      // Nombre para los reportes: cuenta de LoL o parseado del Riot ID de VALORANT.
+      let gameName = row.game_name;
+      let tagLine = row.tag_line;
+      if (gameName === null || tagLine === null) {
+        const separator = riotId.lastIndexOf('#');
+        gameName = separator > 0 ? riotId.slice(0, separator) : riotId;
+        tagLine = separator > 0 ? riotId.slice(separator + 1) : '';
+      }
+      return {
+        discordId: row.discord_id,
+        puuid: row.valorant_puuid ?? row.puuid ?? '',
+        riotId,
+        gameName,
+        tagLine,
+      };
+    });
   }
 
   /** Reporte de partida de Valorant por match_id y puuid**. */

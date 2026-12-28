@@ -1,11 +1,10 @@
-import type { RankSet, LinkedUser } from '../types/app.js';
+import type { RankSet, LinkedAccount, LinkedUser } from '../types/app.js';
 import type { RiotAccount, SummonerInfo } from '../types/riot.js';
 import type { BotDatabase } from '../db/database.js';
 import {
   AppError,
   AccountAlreadyLinkedError,
   NotLinkedError,
-  NoPrimaryLinkError,
   RiotAccountNotFoundError,
   ValorantAccountNotFoundError,
 } from '../utils/errors.js';
@@ -36,39 +35,56 @@ export class AccountService {
     return this.database.getLinkedUserByDiscordId(discordId);
   }
 
+  /**
+   * Fila completa de vinculación de un miembro (vista de BD): incluye las
+   * filas solo-VALORANT con los campos de LoL a NULL. `findLinkedUser` en
+   * cambio devuelve null en esas filas (visión exclusiva de LoL).
+   */
+  async findLinkedAccount(discordId: string): Promise<LinkedAccount | null> {
+    return this.database.getLinkedAccountByDiscordId(discordId);
+  }
+
   async requireLinkedUser(discordId: string): Promise<LinkedUser> {
     const user = await this.findLinkedUser(discordId);
     if (!user) throw new NotLinkedError(discordId);
     return user;
   }
 
-  /** Desvincula la cuenta Riot de un miembro. Devuelve el usuario desvinculado o null. */
-  async unlinkAccount(discordId: string): Promise<LinkedUser | null> {
+  /**
+   * Desvincula TODO el vínculo de un miembro (LoL y/o VALORANT). Devuelve la
+   * fila tal como estaba (`LinkedAccount`: campos de LoL NULL en filas solo de
+   * VALORANT) o null si no tenía vínculo.
+   */
+  async unlinkAccount(discordId: string): Promise<LinkedAccount | null> {
     return this.database.unlinkAccount(discordId);
   }
 
   /**
-   * Vincula (o actualiza) la cuenta SECUNDARIA de VALORANT de un miembro sin
-   * tocar su cuenta principal de LoL:
+   * Vincula (o actualiza) la cuenta de VALORANT de un miembro de forma
+   * COMPLETAMENTE INDEPENDIENTE de LoL:
    *
    * 1. Valida el formato `Nombre#TAG` (`parseRiotId` → `InvalidRiotIdError`).
-   * 2. Exige un vínculo principal existente (`NoPrimaryLinkError` si falta).
-   * 3. Best-effort contra la API de Valorant (Account-V1 regional, la misma
+   * 2. Best-effort contra la API de Valorant (Account-V1 regional, la misma
    *    fuente que usa el poller — "HenrikDev" en los comentarios del worker):
    *    404 → `ValorantAccountNotFoundError`; API caída → WARN y se guarda sin
    *    PUUID (la validación de existencia se reintenta en el próximo ciclo).
-   * 4. Deduplicación por PUUID: si la cuenta secundaria ya pertenece a otro
-   *    miembro → `AccountAlreadyLinkedError`.
+   * 3. Deduplicación por PUUID: si la cuenta ya pertenece a otro miembro
+   *    (como cuenta de VALORANT o como cuenta principal de LoL) →
+   *    `AccountAlreadyLinkedError`.
+   * 4. UPSERT por `discord_id` (`upsertValorantOnlyAccount`): si el miembro no
+   *    tiene fila, se crea con las columnas de LoL a NULL (vinculado solo a
+   *    VALORANT); si ya tiene, solo se actualizan los campos de VALORANT — la
+   *    cuenta de LoL nunca se exige ni se toca.
    *
-   * Compatibilidad total: si el usuario juega con la MISMA cuenta en LoL y
-   * VALORANT, basta con guardarla como secundaria (el PUID coincide con el
-   * principal) o simplemente no guardar nada (fallback `game_name#tag_line`).
+   * NO se exige vínculo LoL previo: nadie necesita tener League of Legends
+   * vinculado para poder vincular VALORANT.
    */
-  async linkValorantSecondary(discordId: string, rawRiotId: string): Promise<LinkedUser> {
+  async linkValorantSecondary(
+    discordId: string,
+    rawRiotId: string,
+    linkedByDiscordId: string | null = null,
+  ): Promise<LinkedAccount> {
     const { gameName, tagLine } = parseRiotId(rawRiotId);
-
-    const existing = await this.database.getLinkedUserByDiscordId(discordId);
-    if (!existing) throw new NoPrimaryLinkError();
 
     let valorantPuuid: string | null = null;
     let resolvedGameName = gameName;
@@ -82,40 +98,55 @@ export class AccountService {
         resolvedGameName = account.gameName;
         resolvedTagLine = account.tagLine;
 
-        // Deduplicación: la misma cuenta de Valorant no puede ser secundaria
-        // de dos miembros distintos a la vez.
-        const owner = await this.database.getLinkedUserByValorantPuuid(account.puuid);
-        if (owner && owner.discordId !== discordId) {
-          throw new AccountAlreadyLinkedError(owner);
+        // Deduplicación: la misma cuenta no puede ser la cuenta de VALORANT
+        // de otro miembro ni su cuenta principal de LoL.
+        const ownerValorant = await this.database.getLinkedUserByValorantPuuid(account.puuid);
+        if (ownerValorant && ownerValorant.discordId !== discordId) {
+          throw new AccountAlreadyLinkedError(ownerValorant);
+        }
+        const ownerLol = await this.database.getLinkedUserByPuuid(account.puuid);
+        if (ownerLol && ownerLol.discordId !== discordId) {
+          throw new AccountAlreadyLinkedError(ownerLol);
         }
       } catch (error) {
         if (error instanceof AppError) throw error;
         // Best-effort: la API de Valorant no está disponible; se guarda la
-        // cuenta secundaria sin PUUID (deduplicación se resolverá luego).
+        // cuenta de VALORANT sin PUUID (deduplicación se resolverá luego).
         logger.warn(
-          'No se pudo validar la cuenta secundaria de VALORANT contra la API; se guarda sin PUUID',
+          'No se pudo validar la cuenta de VALORANT contra la API; se guarda sin PUUID',
           { discordId, error },
         );
       }
     }
 
     const valorantRiotId = `${resolvedGameName}#${resolvedTagLine}`;
-    await this.database.setValorantSecondaryAccount(discordId, valorantRiotId, valorantPuuid);
+    await this.database.upsertValorantOnlyAccount(
+      discordId,
+      valorantRiotId,
+      valorantPuuid,
+      linkedByDiscordId,
+    );
 
-    const user = await this.database.getLinkedUserByDiscordId(discordId);
-    if (!user) throw new Error('El vínculo existente desapareció durante la actualización.');
-    return user;
+    const account = await this.database.getLinkedAccountByDiscordId(discordId);
+    if (!account) throw new Error('El vínculo de VALORANT no se pudo guardar en la base de datos.');
+    return account;
   }
 
   /**
-   * Quita SOLO la cuenta secundaria de VALORANT (la cuenta principal de LoL,
-   * su historial y sus rangos quedan intactos; el rol de verificado tampoco
-   * se retira). Devuelve el usuario tal como estaba antes del borrado, o null
-   * si no tiene vínculo principal.
+   * Quita SOLO la cuenta de VALORANT (la cuenta principal de LoL, su historial
+   * y sus rangos quedan intactos; el rol de verificado tampoco se retira).
+   * Devuelve la fila tal como estaba antes del borrado (`LinkedAccount`), o
+   * null si el miembro no tiene ningún vínculo.
    */
-  async unlinkValorantSecondary(discordId: string): Promise<LinkedUser | null> {
-    const existing = await this.database.getLinkedUserByDiscordId(discordId);
+  async unlinkValorantSecondary(discordId: string): Promise<LinkedAccount | null> {
+    const existing = await this.database.getLinkedAccountByDiscordId(discordId);
     if (!existing) return null;
+    if (existing.puuid === null) {
+      // Fila solo-VALORANT (sin datos de LoL): no hay nada que conservar, se
+      // elimina entera para no dejar una fila fantasma con todo a NULL.
+      await this.database.unlinkAccount(discordId);
+      return existing;
+    }
     await this.database.clearValorantSecondaryAccount(discordId);
     return existing;
   }
@@ -126,11 +157,18 @@ export class AccountService {
    *
    * `linkedByDiscordId` registra quién ejecutó la vinculación (el propio
    * miembro o un administrador) para la atribución del DM de confirmación.
+   *
+   * `options.clearValorantSecondary` (flujo `juego: ambos` de `/vincular`):
+   * al vincular la MISMA cuenta como principal para ambos juegos se limpia
+   * cualquier `valorant_riot_id`/`valorant_puuid` previo distinto. Sin la
+   * opción (flujo `juego: lol`) la cuenta de VALORANT vinculada aparte se
+   * conserva intacta.
    */
   async linkAccount(
     discordId: string,
     rawRiotId: string,
     linkedByDiscordId: string | null = null,
+    options: { clearValorantSecondary?: boolean } = {},
   ): Promise<LinkResult> {
     const { gameName, tagLine } = parseRiotId(rawRiotId);
 
@@ -162,6 +200,9 @@ export class AccountService {
         account.tagLine,
         linkedByDiscordId,
       );
+      if (options.clearValorantSecondary === true) {
+        await this.database.clearValorantSecondaryAccount(discordId);
+      }
       for (const rank of [ranks.solo, ranks.flex]) {
         if (!(await this.database.getRankState(account.puuid, rank.queueType))) {
           await this.database.saveRankState(rank);
@@ -205,6 +246,9 @@ export class AccountService {
       baselineMatchIds,
       historyReady,
       linkedByDiscordId,
+      // `juego: lol`: conserva la cuenta de VALORANT ya vinculada; `juego:
+      // ambos`: la misma cuenta rige para ambos juegos (se limpia la previa).
+      options.clearValorantSecondary !== true,
     );
 
     const user = await this.database.getLinkedUserByDiscordId(discordId);

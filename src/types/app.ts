@@ -17,11 +17,20 @@ export interface RankSet {
   flex: RankSnapshot;
 }
 
-export interface LinkedUser {
+/**
+ * Fila completa de `linked_users` (vista de BD): los campos de LoL pueden ser
+ * NULL cuando el miembro se vincula ÚNICAMENTE para VALORANT
+ * (`/vincular ... juego: valorant` — las vinculaciones de LoL y VALORANT son
+ * independientes). Para consumidores de LoL existe `LinkedUser` (campos de
+ * LoL no nulos); `getLinkedUserByDiscordId` devuelve null en filas solo de
+ * VALORANT para que los pollers/comandos de LoL las ignoren automáticamente.
+ */
+export interface LinkedAccount {
   discordId: string;
-  puuid: string;
-  gameName: string;
-  tagLine: string;
+  /** PUID universal de la cuenta principal de LoL; null = vinculado solo a VALORANT. */
+  puuid: string | null;
+  gameName: string | null;
+  tagLine: string | null;
   historyInitialized: boolean;
   linkedAt: string;
   /** Discord id de quien ejecutó la vinculación (null = histórica/desconocida). */
@@ -34,18 +43,31 @@ export interface LinkedUser {
   /** Preferencia de alertas automáticas (default `normal`); la gestiona `/alertas`. */
   alertMode: UserAlertMode;
   /**
-   * Cuenta secundaria de VALORANT (`Nombre#TAG` en `linked_users.valorant_riot_id`);
-   * null = el jugador usa su cuenta principal de LoL en ambos juegos (fallback
+   * Cuenta de VALORANT del miembro (`Nombre#TAG` en `linked_users.valorant_riot_id`);
+   * null = usa su cuenta principal de LoL en ambos juegos (fallback
    * `game_name#tag_line`), con compatibilidad total con el flujo histórico.
    */
   valorantRiotId: string | null;
   /**
-   * PUUID universal de la cuenta secundaria de VALORANT
-   * (`linked_users.valorant_puuid`); null = no resuelta o sin cuenta
-   * secundaria. Se usa para deduplicar (una misma cuenta no puede pertenecer
-   * a dos miembros).
+   * PUUID universal de la cuenta de VALORANT (`linked_users.valorant_puuid`);
+   * null = no resuelto (validación best-effort contra la API) o sin cuenta de
+   * VALORANT vinculada aparte. Se usa para deduplicar (una misma cuenta no
+   * puede pertenecer a dos miembros) y para el poller de VALORANT.
    */
   valorantPuuid: string | null;
+}
+
+/**
+ * Usuario vinculado CON datos de LoL válidos: las filas cuyo `puuid`,
+ * `game_name` y `tag_line` no son NULL. Las vinculaciones solo-VALORANT se
+ * exponen como `LinkedAccount` (o null en `getLinkedUserByDiscordId`), de modo
+ * que workers y comandos de LoL las ignoran sin comprobaciones extra.
+ */
+export interface LinkedUser
+  extends Omit<LinkedAccount, 'puuid' | 'gameName' | 'tagLine'> {
+  puuid: string;
+  gameName: string;
+  tagLine: string;
 }
 
 /**

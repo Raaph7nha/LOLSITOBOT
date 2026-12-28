@@ -34,14 +34,6 @@ export class ValorantAccountNotFoundError extends AppError {
   }
 }
 
-export class NoPrimaryLinkError extends AppError {
-  constructor() {
-    super(
-      'No tienes una cuenta principal vinculada. Usa `/vincular Nombre#TAG` (opción `juego: ambos`) primero y después guarda tu cuenta secundaria de VALORANT con `/vincular Nombre#TAG` + opción `juego: valorant`.',
-    );
-  }
-}
-
 export class AccountAlreadyLinkedError extends AppError {
   /**
    * @param owner Dueño actual del PUID en `linked_users` (opcional). Si se
