@@ -13,11 +13,18 @@ import { RiotClient } from './riot/riotClient.js';
 import { RiotService } from './riot/riotService.js';
 import { ScoutingService } from './scoutingService.js';
 
+/** Import del cliente y servicio de Valorant**. */
+import { ValorantClient } from './valorant/valorantClient.js';
+import { ValorantService } from './valorant/valorantService.js';
+
 export interface AppServices {
   config: AppConfig;
   database: BotDatabase;
   cache: CacheService;
   riot: RiotService;
+  riotClient: RiotClient;
+  valorant: ValorantService;
+  valorantClient: ValorantClient;
   ddragon: DdragonService;
   accounts: AccountService;
   profiles: ProfileService;
@@ -32,6 +39,8 @@ export interface AppServices {
 export function createAppServices(config: AppConfig): AppServices {
   const database = new BotDatabase(config.databaseUrl);
   const cache = new CacheService(database);
+
+  // Cliente y servicio de Riot (League of Legends)
   const riotClient = new RiotClient({
     apiKey: config.riotApiKey,
     platform: config.riotPlatform,
@@ -40,6 +49,16 @@ export function createAppServices(config: AppConfig): AppServices {
     maxRetries: config.riotMaxRetries,
   });
   const riot = new RiotService(riotClient, cache, config.riotPlatform, config.riotRegion);
+
+  // Cliente y servicio de Valorant
+  const valorantClient = new ValorantClient({
+    apiKey: config.riotApiKey,
+    region: config.riotRegion,
+    minRequestIntervalMs: config.riotMinRequestIntervalMs,
+    maxRetries: config.riotMaxRetries,
+  });
+  const valorant = new ValorantService(valorantClient, cache, config.riotRegion);
+
   const ddragon = new DdragonService(cache, config.lolLocale);
   const opgg = new OpggMcpClient({ endpoint: config.opggMcpUrl });
 
@@ -48,6 +67,9 @@ export function createAppServices(config: AppConfig): AppServices {
     database,
     cache,
     riot,
+    riotClient,
+    valorant,
+    valorantClient,
     ddragon,
     accounts: new AccountService(database, riot, config.matchHistoryCount),
     profiles: new ProfileService(riot),

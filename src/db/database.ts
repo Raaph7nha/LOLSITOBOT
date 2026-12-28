@@ -26,6 +26,7 @@ import type {
   ServerInfoState,
   StackRoom,
   TempVoiceChannel,
+  ValorantMatchReportStatus,
 } from '../types/app.js';
 import type { PendingDigestEvent, UserAlertMode } from '../types/app.js';
 import type { RankSnapshot } from '../types/riot.js';
@@ -277,6 +278,49 @@ CREATE TABLE IF NOT EXISTS game_voice_rooms (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Reportes de partidas de VALORANT: historial de partidas con stats detallados.
+-- Deduplicación por (match_id, puuid) para evitar reportes duplicados.
+CREATE TABLE IF NOT EXISTS valorant_match_reports (
+  match_id TEXT NOT NULL,
+  puuid TEXT NOT NULL,
+  discord_id TEXT NOT NULL,
+  game_name TEXT NOT NULL,
+  tag_line TEXT NOT NULL,
+  map_name TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  team_id INTEGER NOT NULL,
+  win INTEGER NOT NULL,
+  kills INTEGER NOT NULL DEFAULT 0,
+  deaths INTEGER NOT NULL DEFAULT 0,
+  assists INTEGER NOT NULL DEFAULT 0,
+  acs INTEGER NOT NULL DEFAULT 0,
+  score INTEGER NOT NULL DEFAULT 0,
+  rounds_won INTEGER NOT NULL DEFAULT 0,
+  rounds_perdidos INTEGER NOT NULL DEFAULT 0,
+  agent TEXT NOT NULL,
+  played_at BIGINT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'sent', 'ignored', 'baseline')),
+  payload_json TEXT,
+  created_at TEXT NOT NULL,
+  sent_at TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  PRIMARY KEY (match_id, puuid)
+);
+
+CREATE INDEX IF NOT EXISTS idx_valorant_match_reports_pending
+  ON valorant_match_reports (puuid, status, played_at);
+
+-- Estado de rango de VALORANT (solo para usuarios vinculados).
+CREATE TABLE IF NOT EXISTS valorant_rank_state (
+  puuid TEXT NOT NULL REFERENCES linked_users(puuid) ON DELETE CASCADE ON UPDATE CASCADE,
+  tier TEXT NOT NULL,
+  division TEXT NOT NULL,
+  rank_tier INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (puuid)
+);
+
 -- Estado del mensaje vivo de la guía del servidor (canal de información):
 -- dedupe de la mención @everyone de la primera publicación y hash SHA-256
 -- del contenido publicado para auto-editar solo cuando cambia.
@@ -384,6 +428,18 @@ ALTER TABLE game_voice_rooms ADD COLUMN IF NOT EXISTS category_id TEXT;
 ALTER TABLE game_voice_rooms ADD COLUMN IF NOT EXISTS announce_channel_id TEXT;
 ALTER TABLE game_voice_rooms ADD COLUMN IF NOT EXISTS announce_message_id TEXT;
 ALTER TABLE game_voice_rooms ADD COLUMN IF NOT EXISTS empty_since TIMESTAMPTZ;
+
+-- Columna opcional para Riot ID específico de Valorant (override del linked_users).
+-- Cuando un usuario quiere usar un Riot ID diferente solo para Valorant.
+ALTER TABLE linked_users ADD COLUMN IF NOT EXISTS valorant_riot_id TEXT;
+
+-- Índice para búsquedas eficientes de Valorant por puuid y status pendiente.
+CREATE INDEX IF NOT EXISTS idx_valorant_match_reports_puuid_status
+  ON valorant_match_reports (puuid, status);
+CREATE INDEX IF NOT EXISTS idx_valorant_match_reports_match
+  ON valorant_match_reports (match_id);
+CREATE INDEX IF NOT EXISTS idx_valorant_rank_state_updated
+  ON valorant_rank_state (updated_at);
 `;
 
 const LINKED_USER_INSERT_SQL = `
@@ -2708,5 +2764,291 @@ export class BotDatabase {
       bannerUrl: row.banner_url ?? null,
       bannerPublicId: row.banner_public_id ?? null,
     };
+  }
+
+  // ── Reportes de VALORANT ───────────────────────────────────────────────────
+
+  /** Usuario vinculado con su Riot ID de Valorant (si existe override)**. */
+  async getValorantAccountByDiscordId(discordId: string): Promise<{ puuid: string; riotId: string } | null> {
+    const rows = await this.selectRows<{
+      puuid: string;
+      riot_id: string | null;
+      game_name: string;
+      tag_line: string;
+    }>(
+      `SELECT puuid,
+              COALESCE(riot_id_override, game_name || '#' || tag_line) AS riot_id,
+              puuid
+       FROM linked_users
+       WHERE discord_id = $1`,
+      [discordId],
+    );
+    if (!rows[0]) return null;
+    return { puuid: rows[0].puuid, riotId: rows[0].riot_id ?? `${rows[0].game_name}#${rows[0].tag_line}` };
+  }
+
+  /** Lista de usuarios vinculados con su Riot ID de Valorant**. */
+  async listValorantAccounts(): Promise<{ discordId: string; puuid: string; riotId: string; gameName: string; tagLine: string }[]>;
+  async listValorantAccounts(): Promise<{ discordId: string; puuid: string; riotId: string; gameName: string; tagLine: string }[]>;
+  async listValorantAccounts(): Promise<{ discordId: string; puuid: string; riotId: string; gameName: string; tagLine: string }[]> {
+    const rows = await this.selectRows<{
+      discord_id: string;
+      puuid: string;
+      riot_id_override: string | null;
+      game_name: string;
+      tag_line: string;
+    }>(`SELECT discord_id, puuid, riot_id_override, game_name, tag_line FROM linked_users`);
+    return rows.map((row) => ({
+      discordId: row.discord_id,
+      puuid: row.puuid,
+      riotId: row.riot_id_override ?? `${row.game_name}#${row.tag_line}`,
+      gameName: row.game_name,
+      tagLine: row.tag_line,
+    }));
+  }
+
+  /** Reporte de partida de Valorant por match_id y puuid**. */
+  async getValorantMatchReport(matchId: string, puuid: string): Promise<{
+    matchId: string;
+    puuid: string;
+    discordId: string;
+    gameName: string;
+    tagLine: string;
+    map: string;
+    mode: string;
+    teamId: number;
+    win: boolean;
+    kills: number;
+    deaths: number;
+    assists: number;
+    acs: number;
+    score: number;
+    agent: string;
+    playedAt: number;
+    status: ValorantMatchReportStatus;
+    payloadJson: string | null;
+    createdAt: string;
+    sentAt: string | null;
+    attempts: number;
+    lastError: string | null;
+  } | null> {
+    const rows = await this.selectRows<{
+      match_id: string;
+      puuid: string;
+      discord_id: string;
+      game_name: string;
+      tag_line: string;
+      map_name: string;
+      mode: string;
+      team_id: number;
+      win: number;
+      kills: number;
+      deaths: number;
+      assists: number;
+      acs: number;
+      score: number;
+      agent: string;
+      played_at: number;
+      status: ValorantMatchReportStatus;
+      payload_json: string | null;
+      created_at: string;
+      sent_at: string | null;
+      attempts: number;
+      last_error: string | null;
+    }>(
+      'SELECT * FROM valorant_match_reports WHERE match_id = $1 AND puuid = $2',
+      [matchId, puuid],
+    );
+    return rows[0] ? {
+      matchId: rows[0].match_id,
+      puuid: rows[0].puuid,
+      discordId: rows[0].discord_id,
+      gameName: rows[0].game_name,
+      tagLine: rows[0].tag_line,
+      map: rows[0].map_name,
+      mode: rows[0].mode,
+      teamId: rows[0].team_id,
+      win: rows[0].win === 1,
+      kills: rows[0].kills,
+      deaths: rows[0].deaths,
+      assists: rows[0].assists,
+      acs: rows[0].acs,
+      score: rows[0].score,
+      agent: rows[0].agent,
+      playedAt: rows[0].played_at,
+      status: rows[0].status,
+      payloadJson: rows[0].payload_json,
+      createdAt: rows[0].created_at,
+      sentAt: rows[0].sent_at,
+      attempts: rows[0].attempts,
+      lastError: rows[0].last_error,
+    } : null;
+  }
+
+  /** True si ya existe un reporte para este match_id (dedup). */
+  async existsValorantMatchReport(matchId: string): Promise<boolean> {
+    const rows = await this.selectRows<{ any_report: boolean }>(
+      'SELECT COUNT(*) > 0 AS any_report FROM valorant_match_reports WHERE match_id = $1',
+      [matchId],
+    );
+    return rows[0]?.any_report === true;
+  }
+
+  /** Inserta un reporte de Valorant**. */
+  async insertValorantMatchReport(report: {
+    matchId: string;
+    puuid: string;
+    discordId: string;
+    gameName: string;
+    tagLine: string;
+    map: string;
+    mode: string;
+    teamId: number;
+    won: boolean;
+    kills: number;
+    deaths: number;
+    assists: number;
+    acs: number;
+    score: number;
+    agent: string;
+    playedAt: number;
+    status: ValorantMatchReportStatus;
+    payloadJson: string | null;
+  }): Promise<boolean> {
+    const now = new Date().toISOString();
+    const resultado = await this.pool.query(
+      `INSERT INTO valorant_match_reports
+         (match_id, puuid, discord_id, game_name, tag_line, map_name, mode,
+          team_id, win, kills, deaths, assists, acs, score, agent, played_at,
+          status, payload_json, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+       ON CONFLICT (match_id, puuid) DO NOTHING`,
+      [
+        report.matchId, report.puuid, report.discordId, report.gameName, report.tagLine,
+        report.map, report.mode, report.teamId, report.won ? 1 : 0, report.kills,
+        report.deaths, report.assists, report.acs, report.score, report.agent,
+        report.playedAt, report.status, report.payloadJson, now, now,
+      ],
+    );
+    return (resultado.rowCount ?? 0) > 0;
+  }
+
+  /** Marca un reporte como enviado**. */
+  async markValorantMatchReportSent(matchId: string, puuid: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE valorant_match_reports
+       SET status = 'sent', sent_at = $1, last_error = NULL
+       WHERE match_id = $2 AND puuid = $3 AND status = 'pending'`,
+      [new Date().toISOString(), matchId, puuid],
+    );
+  }
+
+  /** Marca un reporte como ignorado**. */
+  async markValorantMatchReportIgnored(matchId: string, puuid: string, discordId: string): Promise<void> {
+    const now = new Date().toISOString();
+    await this.pool.query(
+      `INSERT INTO valorant_match_reports
+         (match_id, puuid, discord_id, game_name, tag_line, map_name, mode,
+          team_id, win, kills, deaths, assists, acs, score, agent, played_at,
+          status, payload_json, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+       ON CONFLICT (match_id, puuid) DO NOTHING`,
+      [matchId, puuid, discordId, '', '', '', '', 0, 0, 0, 0, 0, 0, 0, '', 0, 'ignored', '', now, now],
+    );
+  }
+
+  /** Marca un reporte como fallido**. */
+  async markValorantMatchReportFailed(matchId: string, puuid: string, error: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE valorant_match_reports
+       SET attempts = attempts + 1, last_error = $1
+       WHERE match_id = $2 AND puuid = $3 AND status = 'pending'`,
+      [error.slice(0, 500), matchId, puuid],
+    );
+  }
+
+  /** Historial de partidas de Valorant de un usuario**. */
+  async listValorantMatchHistory(puuid: string, limit = 20): Promise<{
+    matchId: string;
+    map: string;
+    mode: string;
+    won: boolean;
+    kills: number;
+    deaths: number;
+    assists: number;
+    acs: number;
+    agent: string;
+    playedAt: number;
+    status: ValorantMatchReportStatus;
+  }[]> {
+    const rows = await this.selectRows<{
+      match_id: string;
+      map_name: string;
+      mode: string;
+      win: number;
+      kills: number;
+      deaths: number;
+      assists: number;
+      acs: number;
+      agent: string;
+      played_at: number;
+      status: ValorantMatchReportStatus;
+    }>(
+      `SELECT match_id, map_name, mode, win, kills, deaths, assists, acs, agent, played_at, status
+       FROM valorant_match_reports
+       WHERE puuid = $1 AND win IS NOT NULL AND played_at IS NOT NULL
+       ORDER BY played_at DESC
+       LIMIT $2`,
+      [puuid, limit],
+    );
+    return rows.map((row) => ({
+      matchId: row.match_id,
+      map: row.map_name,
+      mode: row.mode,
+      won: row.win === 1,
+      kills: row.kills,
+      deaths: row.deaths,
+      assists: row.assists,
+      acs: row.acs,
+      agent: row.agent,
+      playedAt: row.played_at,
+      status: row.status,
+    }));
+  }
+
+  // ── Estado de rango de VALORANT ─────────────────────────────────────────────
+
+  /** Rango de Valorant de un usuario**. */
+  async getValorantRankState(puuid: string): Promise<{
+    tier: string;
+    rankTier: number;
+    updatedAt: string;
+  } | null> {
+    const rows = await this.selectRows<{
+      tier: string;
+      rank_tier: number;
+      updated_at: string;
+    }>(
+      'SELECT tier, rank_tier, updated_at FROM valorant_rank_state WHERE puuid = $1',
+      [puuid],
+    );
+    return rows[0] ? {
+      tier: rows[0].tier,
+      rankTier: rows[0].rank_tier,
+      updatedAt: rows[0].updated_at,
+    } : null;
+  }
+
+  /** Guarda el rango de Valorant**. */
+  async saveValorantRankState(state: { puuid: string; tier: string; rankTier: number }): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO valorant_rank_state (puuid, tier, rank_tier, updated_at)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (puuid) DO UPDATE SET
+         tier = EXCLUDED.tier,
+         rank_tier = EXCLUDED.rank_tier,
+         updated_at = EXCLUDED.updated_at`,
+      [state.puuid, state.tier, state.rankTier, new Date().toISOString()],
+    );
   }
 }

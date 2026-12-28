@@ -111,3 +111,88 @@ export interface MatchDetails {
   };
   info: MatchInfo;
 }
+
+// ── Tipos de VALORANT ─────────────────────────────────────────────────────────
+
+/** Agentes de Valorant (valores canónicos)**. */
+export type ValorantAgent =
+  | 'Jett' | 'Reyna' | 'Raze' | 'Phoenix' | 'Sage' | 'Sova' | 'Killjoy' | 'Cypher'
+  | 'Omen' | 'Brimstone' | 'Viper' | 'Astra' | 'Neon' | 'Chamber' | 'Fade'
+  | 'Harbor' | 'Gekko' | 'Deadlock' | 'iso' | 'KAY/O' | 'Pearl' | 'Radianth'
+  | 'Yoru' | 'Skye' | 'Wings' | 'Lurker' | 'Moonwalker' | 'Tether' | 'Grapple'
+  | 'Breach' | 'Freak' | 'Hexed' | 'Memento' | 'Parasite' | 'Reverie' | 'Sunder'
+  | 'Viper' | 'Ymir' | 'Zephyr' | 'Arachnid' | 'Bones' | 'Crow' | 'Fang'
+  | 'Glitch' | 'Hush' | 'Ink' | 'Jolt' | 'Knockout' | 'Lift' | 'Melt'
+  | 'Nox' | 'Orca' | 'Pulse' | 'Quake' | 'Rift' | 'Spark' | 'Tide'
+  | 'Umbral' | 'Vortex' | 'Wisp' | 'Xenon' | 'Yield' | 'Zing';
+
+/** Mapas de Valorant**. */
+export type ValorantMap =
+  | 'Ascent' | 'Bind' | 'Haven' | 'Icebox' | 'Split' | 'Shoreline' | 'Breeze'
+  | 'Fracture' | 'Pearl' | 'Portals' | 'Abyss' | 'Lotus' | 'Voyager' | 'Lempicka';
+
+/** Modos de partida**. */
+export type ValorantMode = 'Competitive' | 'Unrated' | 'Rapid' | 'Spike Rush' | 'Deathmatch' | 'Escalation' | 'Team Deathmatch' | 'TGA';
+
+/** Estado de rango de Valorant**. */
+export type ValorantRank = 'Radiant' | 'Immortal' | 'Diamond' | 'Platinum' | 'Gold' | 'Silver' | 'Bronze' | 'Iron' | 'Unrated';
+
+/** Estado de rango de Valorant con división numérica**. */
+export interface ValorantRankState {
+  puuid: string;
+  tier: ValorantRank;
+  rankTier: number; // 0-8 para Iron I a Radiant
+  updated_at: string;
+}
+
+/** Estadísticas de un jugador en una partida**. */
+export interface ValorantPlayerStats {
+  puuid: string;
+  name: string; // Riot ID o name#tag
+  agent: ValorantAgent | null;
+  kills: number;
+  deaths: number;
+  assists: number;
+  acs: number; // Average Combat Score
+  score: number;
+  headshots?: number;
+  bodyshots?: number;
+  legshots?: number;
+  spikes_planted?: number;
+  spikes_defused?: number;
+  assists_plants?: number;
+  assists_defuses?: number;
+  damage_without_shield?: number;
+  damage_shield?: number;
+  kills_walking?: number;
+  kills_snap_shots?: number;
+  kills_adjacent?: number;
+  kills_lethal?: number;
+}
+
+/** Equipo completo de una partida**. */
+export interface ValorantTeam {
+  team_id: number; // 1 o 2
+  won: boolean;
+  score: number; // rounds ganados
+  players: ValorantPlayerStats[];
+}
+
+/** Partida de Valorant completa**. */
+export interface ValorantMatchDetails {
+  match_id: string;
+  game_mode: ValorantMode;
+  map: ValorantMap;
+  game_version: string;
+  teams: [ValorantTeam, ValorantTeam];
+  game_creation: number; // epoch ms
+  game_duration: number; // segundos
+  winning_team: number; // 1 o 2
+}
+
+/** Participante de Valorant con datos básicos**. */
+export interface ValorantPlayerBasic {
+  puuid: string;
+  riot_id: string; // name#tag
+  is_teammate: boolean;
+}

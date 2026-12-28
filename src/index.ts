@@ -529,6 +529,7 @@ async function main(): Promise<void> {
 
   await client.login(config.discordToken);
 
+  // Worker de partidas de League of Legends
   const worker = new MatchWorker({
     client,
     context,
@@ -546,6 +547,28 @@ async function main(): Promise<void> {
   // El snapshot de partidas activas del worker lo consume /stacks (sin Riot extra).
   context.teamWorker = teamWorker;
   teamWorker.start();
+
+  // Worker de Valorant: polling de partidas de Valorant usando cuentas vinculadas.
+  // Se habilita si hay API Key de Riot disponible (usa la misma key para HenrikDev API).
+  // Si no hay Riot API Key, se omite el arranque del worker de Valorant en silencio.
+  let valorantWorker: any = null;
+  if (config.riotApiKey) {
+    try {
+      const { ValorantWorker } = await import('./workers/valorantWorker.js');
+      valorantWorker = new ValorantWorker({
+        client,
+        context,
+        intervalMs: config.pollIntervalMs * 2, // Más lento que LoL para no saturar HenrikDev
+        historyCount: 10,
+      });
+      valorantWorker.start();
+      logger.info('Worker de Valorant iniciado');
+    } catch (error) {
+      logger.warn('No se pudo iniciar el worker de Valorant', { error });
+    }
+  } else {
+    logger.info('[valorant] Worker omitido: falta RIOT_API_KEY (se necesita para HenrikDev API)');
+  }
 
   // Scheduler persistente (scheduled_jobs en Neon): reportes semanales y
   // recordatorios de Clash, con deduplicación tras reinicios.
@@ -567,6 +590,7 @@ async function main(): Promise<void> {
     logger.info(`Recibida señal ${signal}; cerrando el bot`);
     worker.stop();
     teamWorker.stop();
+    if (valorantWorker) valorantWorker.stop();
     schedulerWorker.stop();
     teamLobbies.stopSweeper();
     stackRooms.stopSweeper();

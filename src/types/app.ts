@@ -423,3 +423,42 @@ export interface PartyLobby {
   posterUrl: string | null;
   createdAt: string;
 }
+
+// ── Reportes de VALORANT ──────────────────────────────────────────────────────
+
+/** Estado de reporte de partida de Valorant**. */
+export type ValorantMatchReportStatus = 'pending' | 'sent' | 'ignored' | 'baseline';
+
+/** Estadísticas de un jugador en una partida de Valorant**. */
+export interface ValorantMatchStats {
+  puuid: string;
+  discordId: string;
+  gameName: string;
+  tagLine: string;
+  matchId: string;
+  map: string;
+  mode: string;
+  teamId: number; // 1 o 2
+  won: boolean;
+  kills: number;
+  deaths: number;
+  assists: number;
+  acs: number; // Average Combat Score
+  score: number;
+  agent: string;
+  playedAt: number;
+  status: ValorantMatchReportStatus;
+  payloadJson: string | null;
+  createdAt: string;
+  sentAt: string | null;
+  attempts: number;
+  lastError: string | null;
+}
+
+/** Estado de rango de Valorant**. */
+export interface ValorantRankStateRecord {
+  puuid: string;
+  tier: string;
+  rankTier: number; // 0-8 para Iron I a Radiant
+  updatedAt: string;
+}
