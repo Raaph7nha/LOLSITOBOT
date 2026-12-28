@@ -186,10 +186,13 @@ export const VALORANT_ROAST_COOLDOWN_MS = 60 * 60 * 1000;
 /**
  * Colores para embeds de Valorant. `brand` es el azul neón en 24 bits
  * (0x309EFF); los colores de embed de Discord deben caber en 0xFFFFFF.
+ * `win`/`loss`/`draw` son el color lateral dinámico del embed de reporte
+ * (verde victoria, rojo derrota y ámbar empate).
  */
 export const VALORANT_COLORS = {
   brand: 0x309eff, // Color principal de Valorant (azul neón)
-  win: 0x00ff00,
-  loss: 0xff0000,
+  win: 0x2ecc71, // Verde esmeralda (victoria)
+  loss: 0xe74c3c, // Rojo (derrota)
+  draw: 0xf39c12, // Ámbar (empate)
   rank: 0x4a9fff,
 } as const;

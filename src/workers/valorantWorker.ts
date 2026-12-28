@@ -3,7 +3,14 @@ import {
 } from 'discord.js';
 import { DEFAULT_VALORANT_REPORTS_CHANNEL_ID, VALORANT_COLORS } from '../config/constants.js';
 import type { ValorantMatch } from '../services/valorant/valorantService.js';
+import { getValorantAgentDisplayIcon } from '../services/valorant/valorantAgentCatalog.js';
 import { renderValorantChronicleImage } from '../services/valorant/valorantChronicleImageService.js';
+import {
+  camposExtrasValorant,
+  colorEmbedResultado,
+  formatearKdaValorant,
+  lineaCronicaValorant,
+} from '../services/valorant/valorantReporteVisual.js';
 import type { ValorantMatchStats, ValorantMatchReportStatus } from '../types/app.js';
 import type { BotContext } from '../types/bot.js';
 import { publishCardToForumGallery } from '../services/forumGalleryService.js';
@@ -426,7 +433,7 @@ export class ValorantWorker {
       }
 
       // Crear el embed del reporte
-      const embed = this.crearEmbedReporte(reporte, partida);
+      const embed = await this.crearEmbedReporte(reporte, partida);
 
       // Publicar SIN menciones @everyone/@here (anti-spam de la subcomunidad).
       await channel.send({
@@ -465,13 +472,30 @@ export class ValorantWorker {
     }
   }
 
-  /** Crea el embed visual para el reporte de Valorant**. */
-  private crearEmbedReporte(reporte: ValorantMatchStats, partida: any): EmbedBuilder {
+  /**
+   * Crea el embed visual enriquecido del reporte de Valorant (igualando la
+   * calidad visual de LoL):
+   *
+   * - Color lateral DINÁMICO según el resultado: verde victoria, rojo derrota
+   *   y ámbar empate (`colorEmbedResultado`).
+   * - `setThumbnail` con el retrato oficial del agente (`displayIcon` de
+   *   valorant-api.com, cacheado 24 h en memoria; sin retrato si no viene).
+   * - Línea breve de crónica/comentario contextual determinista (resultado +
+   *   marcador + ACS por ronda + KDA, con destaque de MVP).
+   * - K/D/A con ratio, ACS real POR RONDA (corregido: `stats.score / rondas`),
+   *   rondas `13 - 9` y stats extra SOLO cuando HenrikDev las envía
+   *   (`Primeras sangres`, `Plantadas / Desactivadas`).
+   * - Footer `HenrikDev · valorant-api.com`.
+   */
+  private async crearEmbedReporte(
+    reporte: ValorantMatchStats,
+    partida: any,
+  ): Promise<EmbedBuilder> {
     // Resultado en TRES estados mostrado UNA sola vez (sin duplicar el
-    // estado): el empate tiene prioridad; el marcador viaja en `Rondas:`.
+    // estado): el empate tiene prioridad; el marcador viaja en `Rondas`.
     const empate = reporte.draw === true;
     const resultado = empate ? '⚪ Empate' : reporte.won ? '🟢 Victoria' : '🔴 Derrota';
-    const kda = reporte.deaths === 0 ? reporte.kills : (reporte.kills / reporte.deaths).toFixed(2);
+    const kda = formatearKdaValorant(reporte.kills, reporte.deaths);
     const mapa = partida.map || 'Desconocido';
     const modo = partida.gameMode || 'Desconocido';
     // Rondas por equipo desde `teams.red/blue` de HenrikDev (rounds_won/lost
@@ -479,10 +503,29 @@ export class ValorantWorker {
     const rondasGanadas = partida.roundsWon ?? 0;
     const rondasPerdidas = partida.roundsLost ?? 0;
 
+    // Retrato oficial del agente (valorant-api.com, caché 24 h en memoria);
+    // null si el catálogo falla o el agente no lo trae → embed sin thumbnail.
+    const iconoAgente = await getValorantAgentDisplayIcon(reporte.agent);
+
+    // Línea de crónica contextual (determinista, con los datos reales).
+    const lineaCronica = lineaCronicaValorant({
+      won: reporte.won,
+      draw: empate,
+      agent: reporte.agent,
+      map: mapa,
+      roundsWon: rondasGanadas,
+      roundsLost: rondasPerdidas,
+      acs: reporte.acs,
+      kills: reporte.kills,
+      deaths: reporte.deaths,
+      assists: reporte.assists,
+      esMvp: partida.esMvp === true,
+    });
+
     const embed = new EmbedBuilder()
-      .setColor(VALORANT_COLORS.brand)
+      .setColor(colorEmbedResultado({ won: reporte.won, draw: empate }))
       .setTitle(`🎯 Reporte de Valorant - ${mapa}`)
-      .setDescription(`**${resultado}** · ${mapa} (${modo})`)
+      .setDescription(`**${resultado}** · ${mapa} (${modo})\n\n${lineaCronica}`)
       .addFields(
         { name: '🕵️ Agente', value: reporte.agent, inline: true },
         {
@@ -490,11 +533,20 @@ export class ValorantWorker {
           value: `${reporte.kills}/${reporte.deaths}/${reporte.assists} (${kda})`,
           inline: true,
         },
-        { name: '🎯 ACS', value: String(reporte.acs), inline: true },
-        { name: '🗺️ Rondas:', value: `**${rondasGanadas} - ${rondasPerdidas}**`, inline: true },
+        { name: '🎯 ACS / ronda', value: `**${reporte.acs}**`, inline: true },
+        { name: '🗺️ Rondas', value: `**${rondasGanadas} - ${rondasPerdidas}**`, inline: true },
+        // Stats extra: solo cuando HenrikDev las envía (primeras sangres y
+        // plantadas/desactivadas); sin datos no se añade ningún campo.
+        ...camposExtrasValorant({
+          primerasSangres: partida.player?.primerasSangres ?? null,
+          plantadas: partida.player?.plantadas ?? null,
+          desactivadas: partida.player?.desactivadas ?? null,
+        }),
       )
+      .setFooter({ text: 'HenrikDev · valorant-api.com' })
       .setTimestamp();
 
+    if (iconoAgente) embed.setThumbnail(iconoAgente);
     return embed;
   }
 
@@ -600,7 +652,7 @@ export class ValorantWorker {
         fields: [
           { name: '🕵️ Agente', value: reporte.agent, inline: true },
           { name: '📊 K/D/A', value: `${reporte.kills}/${reporte.deaths}/${reporte.assists} (${kda})`, inline: true },
-          { name: '🎯 ACS', value: String(reporte.acs), inline: true },
+          { name: '🎯 ACS / ronda', value: `**${reporte.acs}**`, inline: true },
           {
             name: '🗺️ Rondas · Daño',
             value: `${rondasGanadas} - ${rondasPerdidas}${dano !== null ? ` · ${dano} daño` : ''}`,

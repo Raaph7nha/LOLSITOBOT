@@ -2,17 +2,20 @@ import { logger } from '../../utils/logger.js';
 
 /**
  * Catálogo OFICIAL de agentes de VALORANT (valorant-api.com) para la
- * dirección de arte de las crónicas: el nombre del agente + su descripción
- * oficial (lore) se pasan a Gemini (`GEMINI_TEXT_MODEL`) para que genere el
- * `imagePrompt` con la apariencia física EXACTA del personaje (rostro,
- * peinado, atuendo, paleta de colores, habilidades/energía) que luego renderiza
- * exclusivamente Cloudflare Workers AI.
+ * dirección de arte de las crónicas y los reportes de VALORANT:
+ *
+ * - Descripción oficial (lore): se pasa a Gemini (`GEMINI_TEXT_MODEL`) para
+ *   generar el `imagePrompt` con la apariencia física EXACTA del personaje
+ *   (rostro, peinado, atuendo, paleta de colores, habilidades/energía) que
+ *   luego renderiza exclusivamente Cloudflare Workers AI.
+ * - `displayIcon` (retrato oficial): `setThumbnail` del embed de reporte en
+ *   `#reportes-valorant` (retrato de Neon, Clove, Hush, etc.).
  *
  * RESILIENCIA: la lista completa de agentes jugables se cachea EN MEMORIA 24 h
  * (los agentes cambian pocas veces); las peticiones concurrentes comparten una
  * única promesa en vuelo. Cualquier fallo (red, 4xx/5xx, forma inesperada) se
  * loguea en DEBUG y devuelve null: la dirección de arte continúa solo con el
- * nombre del agente. Nunca lanza.
+ * nombre del agente y el embed se publica sin retrato. Nunca lanza.
  */
 
 /** Endpoint oficial de agentes jugables de valorant-api.com (en inglés). */
@@ -35,17 +38,27 @@ const MAX_DESCRIPTION_LENGTH = 600;
 interface ValorantApiAgent {
   displayName?: string;
   description?: string;
+  /** Retrato oficial del agente (thumbnail del embed de reporte). */
+  displayIcon?: string | null;
 }
 
 interface ValorantApiAgentsResponse {
   data?: ValorantApiAgent[];
 }
 
-/** Caché en memoria: nombre normalizado → descripción oficial. */
-let cache: { agentes: Map<string, string>; expiraEn: number } | null = null;
+/** Información visual oficial de un agente (descripción + retrato). */
+export interface ValorantAgentInfo {
+  /** Descripción oficial (lore, valorant-api.com); null si no viene. */
+  descripcion: string | null;
+  /** Retrato oficial `displayIcon` (URL https); null si no viene. */
+  displayIcon: string | null;
+}
+
+/** Caché en memoria: nombre normalizado → información oficial del agente. */
+let cache: { agentes: Map<string, ValorantAgentInfo>; expiraEn: number } | null = null;
 
 /** Petición en vuelo (comparte la respuesta entre llamadas concurrentes). */
-let inFlight: Promise<Map<string, string>> | null = null;
+let inFlight: Promise<Map<string, ValorantAgentInfo>> | null = null;
 
 /** Normaliza un nombre de agente: minúsculas y sin caracteres no alfabéticos. */
 function normalizarNombreAgente(nombre: string): string {
@@ -53,7 +66,7 @@ function normalizarNombreAgente(nombre: string): string {
 }
 
 /** Descarga y mapea el catálogo oficial de agentes jugables. */
-async function cargarAgentes(): Promise<Map<string, string>> {
+async function cargarAgentes(): Promise<Map<string, ValorantAgentInfo>> {
   const response = await fetch(VALORANT_API_AGENTS_URL, {
     headers: { Accept: 'application/json' },
     signal: AbortSignal.timeout(AGENTS_TIMEOUT_MS),
@@ -62,12 +75,20 @@ async function cargarAgentes(): Promise<Map<string, string>> {
     throw new Error(`valorant-api.com respondió HTTP ${response.status}`);
   }
   const body = (await response.json()) as ValorantApiAgentsResponse;
-  const agentes = new Map<string, string>();
+  const agentes = new Map<string, ValorantAgentInfo>();
   for (const agente of body.data ?? []) {
     const nombre = agente.displayName?.trim();
-    const descripcion = agente.description?.trim();
-    if (!nombre || !descripcion) continue;
-    agentes.set(normalizarNombreAgente(nombre), descripcion.slice(0, MAX_DESCRIPTION_LENGTH));
+    if (!nombre) continue;
+    const descripcion = agente.description?.trim() ?? null;
+    const displayIcon =
+      typeof agente.displayIcon === 'string' && agente.displayIcon.startsWith('https://')
+        ? agente.displayIcon
+        : null;
+    if (!descripcion && !displayIcon) continue;
+    agentes.set(normalizarNombreAgente(nombre), {
+      descripcion: descripcion ? descripcion.slice(0, MAX_DESCRIPTION_LENGTH) : null,
+      displayIcon,
+    });
   }
   if (agentes.size === 0) {
     throw new Error('valorant-api.com devolvió un catálogo de agentes vacío');
@@ -76,7 +97,7 @@ async function cargarAgentes(): Promise<Map<string, string>> {
 }
 
 /** Devuelve el catálogo cacheado (o lo carga una única vez). */
-async function obtenerAgentes(): Promise<Map<string, string>> {
+async function obtenerAgentes(): Promise<Map<string, ValorantAgentInfo>> {
   const ahora = Date.now();
   if (cache && cache.expiraEn > ahora) return cache.agentes;
   if (!inFlight) {
@@ -93,16 +114,16 @@ async function obtenerAgentes(): Promise<Map<string, string>> {
 }
 
 /**
- * Descripción oficial de un agente de VALORANT (valorant-api.com), buscada por
- * nombre sin distinguir mayúsculas/espacios/acentos (los nombres de HenrikDev
- * como `Clove` o `Killjoy` coinciden con el `displayName` oficial). Devuelve
- * null si el catálogo no está disponible, el agente es desconocido o no tiene
- * descripción: la dirección de arte continúa solo con el nombre del agente.
- * Nunca lanza.
+ * Información oficial completa de un agente (valorant-api.com): descripción
+ * (lore) + retrato `displayIcon`, buscada por nombre sin distinguir
+ * mayúsculas/espacios/acentos (los nombres de HenrikDev como `Clove` o
+ * `Killjoy` coinciden con el `displayName` oficial). Devuelve null si el
+ * catálogo no está disponible o el agente es desconocido; cada campo puede
+ * venir null individualmente. Nunca lanza.
  */
-export async function getValorantAgentOfficialDescription(
+export async function getValorantAgentInfo(
   agentName: string,
-): Promise<string | null> {
+): Promise<ValorantAgentInfo | null> {
   const clave = normalizarNombreAgente(agentName);
   if (!clave) return null;
   try {
@@ -110,9 +131,34 @@ export async function getValorantAgentOfficialDescription(
     return agentes.get(clave) ?? null;
   } catch (error) {
     logger.debug(
-      '[valorant-cronica] no se pudo cargar el catálogo oficial de agentes (valorant-api.com); se continúa sin descripción oficial',
+      '[valorant-cronica] no se pudo cargar el catálogo oficial de agentes (valorant-api.com); se continúa sin información oficial',
       { error },
     );
     return null;
   }
+}
+
+/**
+ * Descripción oficial de un agente de VALORANT (valorant-api.com); null si el
+ * catálogo no está disponible, el agente es desconocido o no tiene descripción:
+ * la dirección de arte continúa solo con el nombre del agente. Nunca lanza.
+ */
+export async function getValorantAgentOfficialDescription(
+  agentName: string,
+): Promise<string | null> {
+  const info = await getValorantAgentInfo(agentName);
+  return info?.descripcion ?? null;
+}
+
+/**
+ * Retrato oficial del agente (`displayIcon` de valorant-api.com) para el
+ * `setThumbnail` del embed de `#reportes-valorant`; null si el catálogo no
+ * está disponible, el agente es desconocido o no trae retrato (el embed se
+ * publica sin thumbnail). Nunca lanza.
+ */
+export async function getValorantAgentDisplayIcon(
+  agentName: string,
+): Promise<string | null> {
+  const info = await getValorantAgentInfo(agentName);
+  return info?.displayIcon ?? null;
 }

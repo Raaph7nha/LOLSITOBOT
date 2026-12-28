@@ -32,6 +32,23 @@ import { logger } from '../../utils/logger.js';
 const DEFAULT_AFFINITY = 'latam';
 
 /**
+ * ACS real POR RONDA: en HenrikDev `v3/matches`, `stats.score` es el puntaje
+ * total de combate de la partida ENTERA (p. ej. 6226 en un 13-9), así que se
+ * divide entre las rondas jugadas (`roundsWon + roundsLost`, mínimo 1) para
+ * obtener el ACS verdadero (6226/22 → 283, no 6226). Guarda las anomalías de
+ * la API (valores no finitos/negativos → 0): nunca devuelve NaN.
+ */
+export function calcularAcsPorRonda(
+  score: number,
+  roundsWon: number | null | undefined,
+  roundsLost: number | null | undefined,
+): number {
+  const totalRounds = Math.max(1, (roundsWon ?? 0) + (roundsLost ?? 0));
+  const scoreSeguro = Number.isFinite(score) && score > 0 ? score : 0;
+  return Math.round(scoreSeguro / totalRounds);
+}
+
+/**
  * Modos de partida conocidos (names legacy de HenrikDev). Incluye los modos
  * de rotación (Swiftplay, Storm, Maximum): se reconocen para etiquetar la
  * partida correctamente — el poller NO filtra por modo, así que Swiftplay y
@@ -91,14 +108,24 @@ export interface ValorantMatch {
     deaths: number;
     assists: number;
     /**
-     * ACS = `stats.score` de HenrikDev (métrica de combate por partida).
-     * Misma fuente que `score` y que los K/D/A (mismo objeto `stats`), para
-     * que reporte, tarjeta y BD no queden con valores desalineados.
+     * ACS real POR RONDA = `Math.round(stats.score / totalRounds)` (el
+     * `stats.score` de HenrikDev es el puntaje total de la partida: 6226 en un
+     * 13-9 → 283). `score` conserva el total bruto para el cálculo de MVP y
+     * diagnósticos, de modo que reporte, tarjeta y BD quedan alineados.
      */
     acs: number;
     score: number;
     /** Daño total infligido (HenrikDev `damage_made`); null si no viene. */
     damage?: number | null;
+    /**
+     * Primeras sangres del jugador: stats extra OPCIONALES que solo se
+     * muestran cuando HenrikDev las envía (`first_bloods`/`firstBloods`).
+     */
+    primerasSangres?: number | null;
+    /** Spike plantadas (opcional: `plants`/`spikes_planted`). */
+    plantadas?: number | null;
+    /** Spike desactivadas (opcional: `defuses`/`spikes_defused`). */
+    desactivadas?: number | null;
     teamId: number;
     won: boolean;
     /**
@@ -179,6 +206,17 @@ interface HenrikMatchesV3Player {
     kills?: number;
     deaths?: number;
     assists?: number;
+    /**
+     * Stats extra OPCIONALES: HenrikDev no los documenta por jugador, así que
+     * se parsean de forma defensiva (varios nombres candidatos) y el embed los
+     * muestra SOLO cuando la API realmente los envía.
+     */
+    first_bloods?: number | null;
+    firstBloods?: number | null;
+    plants?: number | null;
+    spikes_planted?: number | null;
+    defuses?: number | null;
+    spikes_defused?: number | null;
   } | null;
   /** Daño total infligido por el jugador (esquema HenrikDev `damage_made`). */
   damage_made?: number | null;
@@ -439,6 +477,21 @@ export class ValorantService {
     );
     const esMvp = scoreJugador > 0 && scoreJugador >= maxScore;
 
+    // ACS real POR RONDA: `stats.score` es el total de la partida (6226 en un
+    // 13-9 → 283). `score` conserva el bruto para el MVP.
+    const acsPorRonda = calcularAcsPorRonda(scoreJugador, roundsWon, roundsLost);
+
+    // Stats extra OPCIONALES (primeras sangres / plantadas / desactivadas):
+    // solo se conservan cuando HenrikDev envía un número finito ≥ 0; el embed
+    // las muestra únicamente cuando existen ("cuando existan").
+    const numOpcional = (valor: number | null | undefined): number | null =>
+      typeof valor === 'number' && Number.isFinite(valor) && valor >= 0 ? valor : null;
+    const primerasSangres =
+      numOpcional(stats?.first_bloods) ?? numOpcional(stats?.firstBloods);
+    const plantadas = numOpcional(stats?.plants) ?? numOpcional(stats?.spikes_planted);
+    const desactivadas =
+      numOpcional(stats?.defuses) ?? numOpcional(stats?.spikes_defused);
+
     // Arte oficial del agente (URL https válida) para la tarjeta del foro.
     const arteAgente = jugador.assets?.agent?.full;
     const playerImageUrl =
@@ -464,9 +517,12 @@ export class ValorantService {
       player: {
         puuid: jugador.puuid ?? targetPuuid ?? '',
         name: `${jugador.name ?? gameName}#${jugador.tag ?? tagLine}`,
-        // ACS = `stats.score` (misma fuente que score y K/D/A: sin desalineación).
-        acs: scoreJugador,
+        // ACS real por ronda (stats.score / rondas jugadas, mínimo 1).
+        acs: acsPorRonda,
         damage: numOrNull(jugador.damage_made),
+        primerasSangres,
+        plantadas,
+        desactivadas,
         agent: jugador.character ?? 'Desconocido',
         kills: num(stats?.kills),
         deaths: num(stats?.deaths),
