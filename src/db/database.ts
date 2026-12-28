@@ -2979,24 +2979,29 @@ export class BotDatabase {
   }
 
   /**
-   * Lista de cuentas de VALORANT que puede sondear el poller. Incluye DOS
-   * tipos de filas (vinculación independiente LoL/VALORANT):
+   * Lista de cuentas de VALORANT que puede sondear el poller — RUTEO ESTRICTO
+   * por identidad de VALORANT:
    *
-   * - filas con `valorant_riot_id` (cuenta de VALORANT propia, incluso si el
-   *   miembro no tiene cuenta de LoL vinculada — columnas LoL a NULL), y
-   * - filas con cuenta principal válida (`game_name#tag_line`): el jugador usa
-   *   la misma cuenta en ambos juegos (fallback histórico).
+   * - Solo se devuelven filas con `valorant_enabled = TRUE` Y
+   *   `valorant_riot_id IS NOT NULL`: el poller consulta
+   *   `/valorant/v3/matches/latam/...` y `/valorant/v1/mmr/latam/...` SIEMPRE
+   *   con `valorant_riot_id` (parseado en `name` y `tag`), SIN fallback a
+   *   `game_name#tag_line` de LoL — una Riot ID de LoL consultada en HenrikDev
+   *   (p. ej. `KtadorDKalista/x ZOE`) era la petición inválida que se quiere
+   *   evitar.
+   * - Se EXCLUYEN las cuentas que solo tengan LoL (sin `valorant_riot_id`,
+   *   incluidas las de `/vincular juego: ambos` que comparten cuenta) y las
+   *   no habilitadas (`valorant_enabled = FALSE`): no generan peticiones ni
+   *   404 en el worker de VALORANT. Un miembro que quiera reportes de
+   *   VALORANT con su cuenta principal debe vincularla explícitamente con
+   *   `/vincular Nombre#TAG` + opción `juego: valorant`.
    *
-   * OPT-IN ESTRICTO: solo se devuelven filas con `valorant_enabled = TRUE`
-   * (marcado por `/vincular` con `juego: valorant` o `juego: ambos`), de modo
-   * que los jugadores exclusivos de LoL no se escanean ni generan 404 en
-   * HenrikDev.
-   *
-   * El PUID efectivo es `COALESCE(valorant_puuid, puuid)` (la cuenta de
-   * VALORANT si existe una aparte; el PUID de LoL si comparten cuenta). Las
-   * filas con `valorant_riot_id` SIN ningún PUID (vinculación best-effort
-   * guardada con la API caída) se incluyen CON PUID vacío `''`: el poller las
-   * resuelve por name+TAG en su primer ciclo y hace backfill de
+   * `gameName`/`tagLine` se parsean SIEMPRE de `valorant_riot_id` (nunca de
+   * `game_name`/`tag_line`, que son la identidad de LoL y pueden pertenecer a
+   * una cuenta distinta). El PUID efectivo es
+   * `COALESCE(valorant_puuid, puuid)`; las filas sin ningún PUID (vinculación
+   * best-effort guardada con la API caída) se incluyen CON PUID vacío `''`: el
+   * poller las resuelve por name+TAG en su primer ciclo y hace backfill de
    * `valorant_puuid` (setValorantPuuid) para que dedup y reportes queden
    * consistentes con el jugador vinculado.
    */
@@ -3004,29 +3009,21 @@ export class BotDatabase {
     const rows = await this.selectRows<{
       discord_id: string;
       puuid: string | null;
-      valorant_riot_id: string | null;
+      valorant_riot_id: string;
       valorant_puuid: string | null;
-      game_name: string | null;
-      tag_line: string | null;
     }>(
-      `SELECT discord_id, puuid, valorant_riot_id, valorant_puuid, game_name, tag_line
+      `SELECT discord_id, puuid, valorant_riot_id, valorant_puuid
        FROM linked_users
-      WHERE valorant_enabled = TRUE
-        AND (valorant_riot_id IS NOT NULL
-             OR (puuid IS NOT NULL AND game_name IS NOT NULL AND tag_line IS NOT NULL))`,
+       WHERE valorant_enabled = TRUE
+         AND valorant_riot_id IS NOT NULL`,
     );
     return rows.map((row) => {
-      const riotId =
-        row.valorant_riot_id ??
-        (row.game_name && row.tag_line ? `${row.game_name}#${row.tag_line}` : '');
-      // Nombre para los reportes: cuenta de LoL o parseado del Riot ID de VALORANT.
-      let gameName = row.game_name;
-      let tagLine = row.tag_line;
-      if (gameName === null || tagLine === null) {
-        const separator = riotId.lastIndexOf('#');
-        gameName = separator > 0 ? riotId.slice(0, separator) : riotId;
-        tagLine = separator > 0 ? riotId.slice(separator + 1) : '';
-      }
+      // Identidad de VALORANT: SIEMPRE `valorant_riot_id` parseado (el Riot ID
+      // de LoL no se usa ni como fallback: puede ser otra cuenta).
+      const riotId = row.valorant_riot_id;
+      const separator = riotId.lastIndexOf('#');
+      const gameName = separator > 0 ? riotId.slice(0, separator) : riotId;
+      const tagLine = separator > 0 ? riotId.slice(separator + 1) : '';
       return {
         discordId: row.discord_id,
         puuid: row.valorant_puuid ?? row.puuid ?? '',
