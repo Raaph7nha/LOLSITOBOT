@@ -2772,19 +2772,21 @@ export class BotDatabase {
   async getValorantAccountByDiscordId(discordId: string): Promise<{ puuid: string; riotId: string } | null> {
     const rows = await this.selectRows<{
       puuid: string;
-      riot_id: string | null;
       game_name: string;
       tag_line: string;
+      valorant_riot_id: string | null;
     }>(
       `SELECT puuid,
-              COALESCE(riot_id_override, game_name || '#' || tag_line) AS riot_id,
-              puuid
+              game_name,
+              tag_line,
+              valorant_riot_id
        FROM linked_users
        WHERE discord_id = $1`,
       [discordId],
     );
     if (!rows[0]) return null;
-    return { puuid: rows[0].puuid, riotId: rows[0].riot_id ?? `${rows[0].game_name}#${rows[0].tag_line}` };
+    const riotId = rows[0].valorant_riot_id ?? `${rows[0].game_name}#${rows[0].tag_line}`;
+    return { puuid: rows[0].puuid, riotId };
   }
 
   /** Lista de usuarios vinculados con su Riot ID de Valorant**. */
@@ -2794,14 +2796,14 @@ export class BotDatabase {
     const rows = await this.selectRows<{
       discord_id: string;
       puuid: string;
-      riot_id_override: string | null;
+      valorant_riot_id: string | null;
       game_name: string;
       tag_line: string;
-    }>(`SELECT discord_id, puuid, riot_id_override, game_name, tag_line FROM linked_users`);
+    }>(`SELECT discord_id, puuid, valorant_riot_id, game_name, tag_line FROM linked_users`);
     return rows.map((row) => ({
       discordId: row.discord_id,
       puuid: row.puuid,
-      riotId: row.riot_id_override ?? `${row.game_name}#${row.tag_line}`,
+      riotId: row.valorant_riot_id ?? `${row.game_name}#${row.tag_line}`,
       gameName: row.game_name,
       tagLine: row.tag_line,
     }));
