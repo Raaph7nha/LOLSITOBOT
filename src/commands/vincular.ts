@@ -157,10 +157,15 @@ async function linkSecondaryForSelf(
   context: BotContext,
   riotId: string,
 ): Promise<void> {
-  // linkValorantSecondary valida formato (InvalidRiotIdError), comprueba
-  // existencia vía API (404 → ValorantAccountNotFoundError) y deduplica por
-  // PUUID; el manejador global de errores responde efímeramente con
-  // toUserMessage. No exige vínculo LoL previo.
+  // Flujo 100% VALORANT: NO se consulta ningún endpoint de LoL (ni
+  // `lol/summoner/v4`): una cuenta exclusiva de VALORANT no tiene invocador y
+  // devolvería 404. linkValorantSecondary valida formato
+  // (InvalidRiotIdError), comprueba existencia vía Account-V1
+  // (`riot/account/v1/accounts/by-riot-id/...`, sirve para cualquier juego de
+  // Riot; 404 → ValorantAccountNotFoundError con log interno de estado +
+  // endpoint) y deduplica por PUUID; el manejador global de errores responde
+  // efímeramente con toUserMessage (mensaje amable en español). No exige
+  // vínculo LoL previo.
   const account = await context.accounts.linkValorantSecondary(
     interaction.user.id,
     riotId,
@@ -244,7 +249,9 @@ async function linkForAnotherMember(
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   // Admin + `juego: valorant`: cuenta de VALORANT del objetivo, independiente
-  // (no exige ni toca su cuenta de LoL; puede no tener LoL vinculado).
+  // (no exige ni toca su cuenta de LoL; puede no tener LoL vinculado). Al
+  // igual que el flujo propio, NO consulta ningún endpoint de LoL
+  // (`lol/summoner/v4`): la validación es solo Account-V1 + deduplicación.
   if (juego === 'valorant') {
     const account = await context.accounts.linkValorantSecondary(
       targetUser.id,

@@ -34,6 +34,20 @@ export class ValorantAccountNotFoundError extends AppError {
   }
 }
 
+/**
+ * La cuenta existe en Riot (Account-V1 la resolvió) pero NO tiene invocador de
+ * League of Legends: caso típico de cuentas que solo juegan VALORANT. El
+ * endpoint `lol/summoner/v4/summoners/by-puuid` responde 404 y el mensaje
+ * genérico ("Riot no encontró esos datos") confundía al usuario.
+ */
+export class NoLoLSummonerError extends AppError {
+  constructor(gameName: string, tagLine: string) {
+    super(
+      `La cuenta **${gameName}#${tagLine}** existe en Riot pero no tiene invocador de League of Legends (¿solo juega VALORANT?). Vincúlala solo a VALORANT con \`/vincular ${gameName}#${tagLine}\` y la opción \`juego: valorant\`.`,
+    );
+  }
+}
+
 export class AccountAlreadyLinkedError extends AppError {
   /**
    * @param owner Dueño actual del PUID en `linked_users` (opcional). Si se

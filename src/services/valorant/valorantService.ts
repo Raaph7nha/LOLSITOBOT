@@ -103,19 +103,35 @@ export class ValorantService {
   /**
    * Resuelve un Riot ID (`Nombre#TAG`) a su PUUID universal vía Account-V1
    * (endpoint regional; sirve para cualquier juego de Riot, incluido
-   * VALORANT). Devuelve null si Riot confirma 404 (la cuenta no existe);
-   * los errores de red/API se propagan para que el llamador decida el
-   * best-effort. Lo usa la vinculación de la cuenta secundaria de VALORANT.
+   * VALORANT). Cuenta EXCLUSIVA de VALORANT: no se consulta ningún endpoint
+   * de invocador de LoL (`lol/summoner/v4`), que respondería 404.
+   *
+   * Devuelve null si Riot confirma 404 (la cuenta no existe); los errores de
+   * red/API se propagan para que el llamador decida el best-effort. Lo usa la
+   * vinculación de VALORANT en `/vincular`.
+   *
+   * `gameName` y `tagLine` se codifican con `encodeURIComponent` (soporta
+   * símbolos Unicode como `ツ` y TAG con espacios), y cada fallo se loguea con
+   * el estado HTTP exacto (404/429/401…) y el endpoint consultado.
    */
   async getAccountByRiotId(gameName: string, tagLine: string): Promise<RiotAccount | null> {
+    const endpoint = `/riot/account/v1/accounts/by-riot-id/${encodeURIComponent(gameName)}/${encodeURIComponent(tagLine)}`;
     const key = `valorant:account:${this.region}:${gameName.toLowerCase()}:${tagLine.toLowerCase()}`;
     return this.cache.getOrSet(key, CACHE_TTL.accountSeconds, async () => {
       try {
-        return await this.client.request<RiotAccount>(
-          `/riot/account/v1/accounts/by-riot-id/${encodeURIComponent(gameName)}/${encodeURIComponent(tagLine)}`,
-        );
+        return await this.client.request<RiotAccount>(endpoint);
       } catch (error) {
-        if (error instanceof RiotApiError && error.status === 404) return null;
+        if (error instanceof RiotApiError) {
+          // Diagnóstico interno: estado HTTP exacto + endpoint consultado
+          // (404 = cuenta inexistente → null; 429/401/red → se propaga).
+          logger.warn('Riot rechazó la validación de cuenta de VALORANT', {
+            endpoint: error.endpoint,
+            status: error.status,
+            kind: error.kind,
+            detail: error.detail,
+          });
+          if (error.status === 404) return null;
+        }
         throw error;
       }
     });

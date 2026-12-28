@@ -4,6 +4,7 @@ import type { BotDatabase } from '../db/database.js';
 import {
   AppError,
   AccountAlreadyLinkedError,
+  NoLoLSummonerError,
   NotLinkedError,
   RiotAccountNotFoundError,
   ValorantAccountNotFoundError,
@@ -64,10 +65,14 @@ export class AccountService {
    * COMPLETAMENTE INDEPENDIENTE de LoL:
    *
    * 1. Valida el formato `Nombre#TAG` (`parseRiotId` → `InvalidRiotIdError`).
-   * 2. Best-effort contra la API de Valorant (Account-V1 regional, la misma
-   *    fuente que usa el poller — "HenrikDev" en los comentarios del worker):
-   *    404 → `ValorantAccountNotFoundError`; API caída → WARN y se guarda sin
-   *    PUUID (la validación de existencia se reintenta en el próximo ciclo).
+   * 2. Best-effort contra Account-V1 regional
+   *    (`riot/account/v1/accounts/by-riot-id/{gameName}/{tagLine}`, con
+   *    `encodeURIComponent` en ambos segmentos — soporta Unicode como `ツ` y
+   *    TAG con espacios; la misma fuente que usa el poller): 404 →
+   *    `ValorantAccountNotFoundError` con log interno del estado HTTP exacto
+   *    y el endpoint; API caída (429/401/red) → WARN con ese diagnóstico y se
+   *    guarda sin PUUID. NUNCA se consulta `lol/summoner/v4` (una cuenta
+   *    exclusiva de VALORANT no tiene invocador de LoL y devolvería 404).
    * 3. Deduplicación por PUUID: si la cuenta ya pertenece a otro miembro
    *    (como cuenta de VALORANT o como cuenta principal de LoL) →
    *    `AccountAlreadyLinkedError`.
@@ -93,7 +98,19 @@ export class AccountService {
     if (this.valorant) {
       try {
         const account = await this.valorant.getAccountByRiotId(gameName, tagLine);
-        if (!account) throw new ValorantAccountNotFoundError();
+        if (!account) {
+          // Diagnóstico interno: Riot confirmó 404 (la cuenta no existe en
+          // Account-V1). El servicio ya logueó el estado y el endpoint exactos;
+          // el usuario recibe el mensaje efímero amable de
+          // `ValorantAccountNotFoundError`.
+          logger.warn('Validación de cuenta VALORANT fallida: Riot respondió 404 (cuenta no encontrada)', {
+            discordId,
+            riotId: rawRiotId,
+            endpoint: `riot/account/v1/accounts/by-riot-id/${encodeURIComponent(gameName)}/${encodeURIComponent(tagLine)}`,
+            status: 404,
+          });
+          throw new ValorantAccountNotFoundError();
+        }
         valorantPuuid = account.puuid;
         resolvedGameName = account.gameName;
         resolvedTagLine = account.tagLine;
@@ -110,11 +127,14 @@ export class AccountService {
         }
       } catch (error) {
         if (error instanceof AppError) throw error;
-        // Best-effort: la API de Valorant no está disponible; se guarda la
-        // cuenta de VALORANT sin PUUID (deduplicación se resolverá luego).
+        // Best-effort: la API de Valorant no está disponible (429/401/red); se
+        // guarda la cuenta de VALORANT sin PUUID (deduplicación se resolverá
+        // luego). El diagnóstico interno incluye estado HTTP exacto y endpoint.
         logger.warn(
           'No se pudo validar la cuenta de VALORANT contra la API; se guarda sin PUUID',
-          { discordId, error },
+          error instanceof RiotApiError
+            ? { discordId, endpoint: error.endpoint, status: error.status, kind: error.kind }
+            : { discordId, error },
         );
       }
     }
@@ -188,10 +208,16 @@ export class AccountService {
     const existingByDiscord = await this.database.getLinkedUserByDiscordId(discordId);
     const sameAccount = existingByDiscord?.puuid === account.puuid;
 
-    const [summoner, ranks] = await Promise.all([
-      this.riot.getSummonerByPuuid(account.puuid),
-      this.riot.getRankSet(account.puuid, { fresh: true }),
-    ]);
+    // Invocador + rangos iniciales. Una cuenta que solo juega VALORANT no
+    // tiene invocador de LoL: `lol/summoner/v4/summoners/by-puuid` responde
+    // 404 y el mensaje genérico de Riot confundía al usuario ("Riot no
+    // encontró esos datos"). Se degrada a un error claro que sugiere vincular
+    // la cuenta solo a VALORANT (`juego: valorant`).
+    const [summoner, ranks] = await this.fetchSummonerAndRanks(
+      account.puuid,
+      account.gameName,
+      account.tagLine,
+    );
 
     if (sameAccount) {
       await this.database.updateLinkedUserIdentity(
@@ -261,5 +287,36 @@ export class AccountService {
       updatedExisting: existingByDiscord !== null,
       historyReady,
     };
+  }
+
+  /**
+   * Invocador + rangos de una cuenta de LoL con un error amable cuando la
+   * cuenta no tiene invocador de League of Legends (404 en Summoner-V4: caso
+   * típico de cuentas exclusivas de VALORANT). El endpoint consultado y el
+   * estado HTTP quedan en los logs internos vía `RiotApiError`.
+   */
+  private async fetchSummonerAndRanks(
+    puuid: string,
+    gameName: string,
+    tagLine: string,
+  ): Promise<[SummonerInfo, RankSet]> {
+    try {
+      return await Promise.all([
+        this.riot.getSummonerByPuuid(puuid),
+        this.riot.getRankSet(puuid, { fresh: true }),
+      ]);
+    } catch (error) {
+      if (error instanceof RiotApiError && error.status === 404) {
+        logger.warn('Vinculación LoL: la cuenta no tiene invocador de League of Legends (404)', {
+          endpoint: error.endpoint,
+          status: error.status,
+          kind: error.kind,
+          gameName,
+          tagLine,
+        });
+        throw new NoLoLSummonerError(gameName, tagLine);
+      }
+      throw error;
+    }
   }
 }
