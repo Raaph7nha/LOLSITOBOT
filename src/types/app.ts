@@ -33,6 +33,19 @@ export interface LinkedUser {
   linkDmNotifiedAt: string | null;
   /** Preferencia de alertas automáticas (default `normal`); la gestiona `/alertas`. */
   alertMode: UserAlertMode;
+  /**
+   * Cuenta secundaria de VALORANT (`Nombre#TAG` en `linked_users.valorant_riot_id`);
+   * null = el jugador usa su cuenta principal de LoL en ambos juegos (fallback
+   * `game_name#tag_line`), con compatibilidad total con el flujo histórico.
+   */
+  valorantRiotId: string | null;
+  /**
+   * PUUID universal de la cuenta secundaria de VALORANT
+   * (`linked_users.valorant_puuid`); null = no resuelta o sin cuenta
+   * secundaria. Se usa para deduplicar (una misma cuenta no puede pertenecer
+   * a dos miembros).
+   */
+  valorantPuuid: string | null;
 }
 
 /**

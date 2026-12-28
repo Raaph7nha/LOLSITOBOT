@@ -26,6 +26,22 @@ export class RiotAccountNotFoundError extends AppError {
   }
 }
 
+export class ValorantAccountNotFoundError extends AppError {
+  constructor() {
+    super(
+      'Riot no encontró esa cuenta de VALORANT. Revisa mayúsculas, espacios y el TAG (formato `Nombre#TAG`). Si tu cuenta de Valorant es muy nueva, inténtalo de nuevo en unos minutos.',
+    );
+  }
+}
+
+export class NoPrimaryLinkError extends AppError {
+  constructor() {
+    super(
+      'No tienes una cuenta principal vinculada. Usa `/vincular Nombre#TAG` (opción `juego: ambos`) primero y después guarda tu cuenta secundaria de VALORANT con `/vincular Nombre#TAG` + opción `juego: valorant`.',
+    );
+  }
+}
+
 export class AccountAlreadyLinkedError extends AppError {
   /**
    * @param owner Dueño actual del PUID en `linked_users` (opcional). Si se

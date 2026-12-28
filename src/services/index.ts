@@ -71,7 +71,7 @@ export function createAppServices(config: AppConfig): AppServices {
     valorant,
     valorantClient,
     ddragon,
-    accounts: new AccountService(database, riot, config.matchHistoryCount),
+    accounts: new AccountService(database, riot, config.matchHistoryCount, valorant),
     profiles: new ProfileService(riot),
     duos: new DuoService(riot),
     leaderboards: new LeaderboardService(database, riot),

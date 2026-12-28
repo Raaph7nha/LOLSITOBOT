@@ -1,6 +1,7 @@
 import { CACHE_TTL } from '../../config/constants.js';
-import type { ValorantMap, ValorantMode } from '../../types/riot.js';
+import type { RiotAccount, ValorantMap, ValorantMode } from '../../types/riot.js';
 import type { CacheService } from '../cacheService.js';
+import { RiotApiError } from '../riot/riotApiError.js';
 import { ValorantClient } from './valorantClient.js';
 import { logger } from '../../utils/logger.js';
 
@@ -97,6 +98,27 @@ export class ValorantService {
         return [];
       }
     }, { force: fresh });
+  }
+
+  /**
+   * Resuelve un Riot ID (`Nombre#TAG`) a su PUUID universal vía Account-V1
+   * (endpoint regional; sirve para cualquier juego de Riot, incluido
+   * VALORANT). Devuelve null si Riot confirma 404 (la cuenta no existe);
+   * los errores de red/API se propagan para que el llamador decida el
+   * best-effort. Lo usa la vinculación de la cuenta secundaria de VALORANT.
+   */
+  async getAccountByRiotId(gameName: string, tagLine: string): Promise<RiotAccount | null> {
+    const key = `valorant:account:${this.region}:${gameName.toLowerCase()}:${tagLine.toLowerCase()}`;
+    return this.cache.getOrSet(key, CACHE_TTL.accountSeconds, async () => {
+      try {
+        return await this.client.request<RiotAccount>(
+          `/riot/account/v1/accounts/by-riot-id/${encodeURIComponent(gameName)}/${encodeURIComponent(tagLine)}`,
+        );
+      } catch (error) {
+        if (error instanceof RiotApiError && error.status === 404) return null;
+        throw error;
+      }
+    });
   }
 
   /** Obtiene los detalles de una partida específica**.

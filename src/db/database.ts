@@ -434,6 +434,10 @@ ALTER TABLE game_voice_rooms ADD COLUMN IF NOT EXISTS empty_since TIMESTAMPTZ;
 -- Migración segura e idempotente: IF NOT EXISTS + DEFAULT NULL (las filas
 -- existentes quedan con NULL y conservan su game_name#tag_line de LoL).
 ALTER TABLE linked_users ADD COLUMN IF NOT EXISTS valorant_riot_id TEXT DEFAULT NULL;
+-- PUUID universal de la cuenta secundaria de Valorant (deduplicación: una
+-- misma cuenta no puede ser secundaria de dos miembros). NULL = cuenta
+-- principal de LoL compartida con Valorant o PUUID aún no resuelto.
+ALTER TABLE linked_users ADD COLUMN IF NOT EXISTS valorant_puuid TEXT DEFAULT NULL;
 
 -- Índice para búsquedas eficientes de Valorant por puuid y status pendiente.
 CREATE INDEX IF NOT EXISTS idx_valorant_match_reports_puuid_status
@@ -480,6 +484,8 @@ interface LinkedUserRecord {
   linked_by_discord_id: string | null;
   link_dm_notified_at: Date | string | null;
   alert_mode: string;
+  valorant_riot_id: string | null;
+  valorant_puuid: string | null;
 }
 
 interface PendingDigestEventRecord {
@@ -895,7 +901,13 @@ export class BotDatabase {
   async replaceLinkedAccount(
     usuario: Omit<
       LinkedUser,
-      'historyInitialized' | 'linkedAt' | 'linkedByDiscordId' | 'linkDmNotifiedAt' | 'alertMode'
+      | 'historyInitialized'
+      | 'linkedAt'
+      | 'linkedByDiscordId'
+      | 'linkDmNotifiedAt'
+      | 'alertMode'
+      | 'valorantRiotId'
+      | 'valorantPuuid'
     >,
     ranks: RankSnapshot[],
     baselineMatchIds: string[],
@@ -925,6 +937,15 @@ export class BotDatabase {
           existing.alertMode,
           usuario.discordId,
         ]);
+        // La cuenta secundaria de Valorant sobrevive a re-vincular la cuenta
+        // principal (igual que la preferencia de alertas): no se pierde el
+        // `valorant_riot_id`/`valorant_puuid` ya guardado.
+        if (existing.valorantRiotId) {
+          await client.query(
+            'UPDATE linked_users SET valorant_riot_id = $1, valorant_puuid = $2 WHERE discord_id = $3',
+            [existing.valorantRiotId, existing.valorantPuuid, usuario.discordId],
+          );
+        }
       }
 
       for (const rank of ranks) {
@@ -1008,6 +1029,43 @@ export class BotDatabase {
     await this.pool.query('DELETE FROM match_reports WHERE discord_id = $1', [discordId]);
     await this.pool.query('DELETE FROM linked_users WHERE discord_id = $1', [discordId]);
     return existing;
+  }
+
+  /**
+   * Guarda la cuenta secundaria de Valorant de un miembro (`valorant_riot_id` +
+   * `valorant_puuid`) SIN tocar su cuenta principal de LoL. `valorantPuuid`
+   * puede ser null si la API de Valorant no estuvo disponible al validar.
+   */
+  async setValorantSecondaryAccount(
+    discordId: string,
+    valorantRiotId: string,
+    valorantPuuid: string | null,
+  ): Promise<void> {
+    await this.pool.query(
+      'UPDATE linked_users SET valorant_riot_id = $1, valorant_puuid = $2 WHERE discord_id = $3',
+      [valorantRiotId, valorantPuuid, discordId],
+    );
+  }
+
+  /**
+   * Quita SOLO la cuenta secundaria de Valorant (`valorant_riot_id`/
+   * `valorant_puuid` a NULL). La cuenta principal de LoL, su historial y sus
+   * rangos quedan intactos.
+   */
+  async clearValorantSecondaryAccount(discordId: string): Promise<void> {
+    await this.pool.query(
+      'UPDATE linked_users SET valorant_riot_id = NULL, valorant_puuid = NULL WHERE discord_id = $1',
+      [discordId],
+    );
+  }
+
+  /** Dueño actual de un PUUID de Valorant como cuenta secundaria (deduplicación). */
+  async getLinkedUserByValorantPuuid(puuid: string): Promise<LinkedUser | null> {
+    const rows = await this.selectRows<LinkedUserRecord>(
+      'SELECT * FROM linked_users WHERE valorant_puuid = $1',
+      [puuid],
+    );
+    return rows[0] ? this.mapLinkedUser(rows[0]) : null;
   }
 
   // ── Rangos (estado confirmado por el worker) ─────────────────────────────
@@ -2626,6 +2684,8 @@ export class BotDatabase {
           : row.link_dm_notified_at ?? null,
       alertMode:
         row.alert_mode === 'quiet' || row.alert_mode === 'off' ? row.alert_mode : 'normal',
+      valorantRiotId: row.valorant_riot_id ?? null,
+      valorantPuuid: row.valorant_puuid ?? null,
     };
   }
 
