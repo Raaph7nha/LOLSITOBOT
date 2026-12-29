@@ -32,6 +32,25 @@ import { logger } from '../../utils/logger.js';
 const DEFAULT_AFFINITY = 'latam';
 
 /**
+ * Segmento de URL seguro para name/TAG: normaliza a **NFC** antes de codificar.
+ * Los nicks con caracteres compuestos (p. ej. `R4phツ#0523` o nombres con
+ * acentos) pueden llegar en forma NFD (descompuesta) desde clientes o BD; sin
+ * normalizar, la misma cuenta producía dos endpoints distintos (y 404 por
+ * descomposición). `encodeURIComponent` cubre espacios y símbolos (`ツ`, `x
+ * ZOE`, etc.).
+ */
+function segmentoNfc(valor: string): string {
+  return encodeURIComponent(valor.normalize('NFC'));
+}
+
+/** Clave de caché normalizada (NFC + minúsculas) para consultas por name+TAG. */
+function claveNameTag(gameName: string, tagLine: string): string {
+  const nfc = gameName.normalize('NFC').toLowerCase();
+  const tag = tagLine.normalize('NFC').toLowerCase();
+  return `${nfc}:${tag}`;
+}
+
+/**
  * ACS real POR RONDA: en HenrikDev `v3/matches`, `stats.score` es el puntaje
  * total de combate de la partida ENTERA (p. ej. 6226 en un 13-9), así que se
  * divide entre las rondas jugadas (`roundsWon + roundsLost`, mínimo 1) para
@@ -279,8 +298,8 @@ export class ValorantService {
    * endpoint consultado.
    */
   async getAccountByRiotId(gameName: string, tagLine: string): Promise<RiotAccount | null> {
-    const endpoint = `/valorant/v1/account/${encodeURIComponent(gameName)}/${encodeURIComponent(tagLine)}`;
-    const key = `henrik:account:${gameName.toLowerCase()}:${tagLine.toLowerCase()}`;
+    const endpoint = `/valorant/v1/account/${segmentoNfc(gameName)}/${segmentoNfc(tagLine)}`;
+    const key = `henrik:account:${claveNameTag(gameName, tagLine)}`;
     return this.cache.getOrSet(key, CACHE_TTL.accountSeconds, async () => {
       try {
         const response = await this.client.request<HenrikAccountV1Response>(endpoint);
@@ -351,20 +370,29 @@ export class ValorantService {
 
   /**
    * Historial de partidas recientes vía HenrikDev
-   * (`GET /valorant/v3/matches/{affinity}/{name}/{tag}?size=`). A diferencia
-   * de la integración Riot anterior NO consume el rate limit de `/lol/match/
-   * v5`: cada partida llega COMPLETA (`metadata`, `players.all_players`,
-   * `teams`), así que el poller no necesita una segunda llamada de detalles.
+   * .
+   * ENDPOINT PRIORITARIO POR PUID: cuando hay `targetPuuid` se consulta
+   * `GET /valorant/v3/by-puuid/matches/{affinity}/{puuid}?size=` — el PUID es
+   * estable y la consulta sobrevive a cambios de nick en Riot (nicks
+   * especiales como `R4phツ#0523` dejaban de resolver por name+TAG). El
+   * nombre+TAG queda como fallback para cuentas sin PUID resuelto y se
+   * normaliza a NFC + `encodeURIComponent` (`segmentoNfc`).
+   *
+   * A diferencia de la integración Riot anterior NO consume el rate limit de
+   * `/lol/match/v5`: cada partida llega COMPLETA (`metadata`,
+   * `players.all_players`, `teams`), así que el poller no necesita una
+   * segunda llamada de detalles.
    *
    * NO se filtra por modo de juego: `swiftplay` (case-insensitive), storm,
    * maximum, competitive, etc. se incluyen todos — solo se omiten las
    * partidas que HenrikDev marca `is_available: false` o sin metadata/
    * jugadores (cada omisión se loguea en DEBUG con su motivo).
    *
-   * `targetPuuid` extrae las estadísticas del jugador objetivo (fallback:
-   * Riot ID name+TAG, sin distinguir mayúsculas). Se omiten las partidas no
-   * disponibles (`is_available: false`) o sin metadata/jugadores. Nunca
-   * lanza: un fallo de API devuelve `[]` (el poller reintenta en el tick).
+   * `targetPuuid` además extrae las estadísticas del jugador objetivo dentro
+   * de cada partida (fallback: Riot ID name+TAG, sin distinguir mayúsculas).
+   * Se omiten las partidas no disponibles (`is_available: false`) o sin
+   * metadata/jugadores. Nunca lanza: un fallo de API devuelve `[]` (el poller
+   * reintenta en el tick; un 429 de una cuenta no detiene el ciclo).
    */
   async getMatchHistory(
     gameName: string,
@@ -375,8 +403,15 @@ export class ValorantService {
   ): Promise<ValorantMatch[]> {
     // HenrikDev limita `size` a 10 por petición.
     const safeSize = Math.min(10, Math.max(1, Math.trunc(size)));
-    const endpoint = `/valorant/v3/matches/${this.affinity}/${encodeURIComponent(gameName)}/${encodeURIComponent(tagLine)}?size=${safeSize}`;
-    const key = `henrik:matches:${this.affinity}:${gameName.toLowerCase()}:${tagLine.toLowerCase()}:${safeSize}:${targetPuuid ?? ''}`;
+
+    // Endpoint por PUID (prioritario) o por name+TAG (fallback, NFC+URL-safe).
+    const porPuuid = targetPuuid !== null && targetPuuid !== '';
+    const endpoint = porPuuid
+      ? `/valorant/v3/by-puuid/matches/${this.affinity}/${encodeURIComponent(targetPuuid as string)}?size=${safeSize}`
+      : `/valorant/v3/matches/${this.affinity}/${segmentoNfc(gameName)}/${segmentoNfc(tagLine)}?size=${safeSize}`;
+    const key = porPuuid
+      ? `henrik:matches:puuid:${this.affinity}:${targetPuuid}:${safeSize}`
+      : `henrik:matches:name:${this.affinity}:${claveNameTag(gameName, tagLine)}:${safeSize}`;
 
     return this.cache.getOrSet(
       key,
@@ -425,8 +460,8 @@ export class ValorantService {
     gameName: string,
     tagLine: string,
   ): Promise<ValorantRankInfo | null> {
-    const endpoint = `/valorant/v1/mmr/${this.affinity}/${encodeURIComponent(gameName)}/${encodeURIComponent(tagLine)}`;
-    const key = `henrik:mmr:${this.affinity}:${gameName.toLowerCase()}:${tagLine.toLowerCase()}`;
+    const endpoint = `/valorant/v1/mmr/${this.affinity}/${segmentoNfc(gameName)}/${segmentoNfc(tagLine)}`;
+    const key = `henrik:mmr:${this.affinity}:${claveNameTag(gameName, tagLine)}`;
     return this.cache.getOrSet(key, CACHE_TTL.leagueSeconds, async () => {
       try {
         const response = await this.client.request<HenrikMmrV1Response>(endpoint);

@@ -3128,7 +3128,12 @@ export class BotDatabase {
     );
   }
 
-  /** Reporte de partida de Valorant por match_id y puuid**. */
+  /**
+   * Reporte de partida de Valorant por `(match_id, puuid)` — la clave única es
+   * POR JUGADOR: varios miembros vinculados en la MISMA partida (premade)
+   * tienen cada uno su propia fila (con su agente, K/D/A y ACS), de modo que
+   * el poller publica un embed por cada uno y no solo por el primero.
+   */
   async getValorantMatchReport(matchId: string, puuid: string): Promise<{
     matchId: string;
     puuid: string;
@@ -3206,7 +3211,12 @@ export class BotDatabase {
     } : null;
   }
 
-  /** True si ya existe un reporte para este match_id (dedup). */
+  /**
+   * True si existe ALGÚN reporte para este match_id (cualquier jugador). Es
+   * una vista global por partida (p. ej. detección de stacks), NO la
+   * deduplicación por jugador: esa es `(match_id, puuid)` vía
+   * `getValorantMatchReport`/`insertValorantMatchReport`.
+   */
   async existsValorantMatchReport(matchId: string): Promise<boolean> {
     const rows = await this.selectRows<{ any_report: boolean }>(
       'SELECT COUNT(*) > 0 AS any_report FROM valorant_match_reports WHERE match_id = $1',
@@ -3252,7 +3262,12 @@ export class BotDatabase {
     return racha;
   }
 
-  /** Inserta un reporte de Valorant**. */
+  /**
+   * Inserta un reporte de Valorant. La restricción `ON CONFLICT (match_id,
+   * puuid) DO NOTHING` garantiza la deduplicación POR JUGADOR Y PARTIDA: el
+   * mismo reporte nunca se duplica, pero la MISMA partida registrada por
+   * distintos miembros (premade) sí convive (cada uno con su puuid).
+   */
   async insertValorantMatchReport(report: {
     matchId: string;
     puuid: string;

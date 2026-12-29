@@ -38,6 +38,18 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/**
+ * Clave de deduplicación POR JUGADOR dentro del tick: `(match_id,
+ * discord_user_id)`. Dos miembros vinculados que juegan la misma partida
+ * (premade) tienen claves DISTINTAS y reciben cada uno su propio reporte;
+ * la deduplicación persistente en BD es `(match_id, puuid)`
+ * (`valorant_match_reports`), también por jugador. Función pura: la prueban
+ * las pruebas unitarias.
+ */
+export function claveDedupPorJugador(matchId: string, discordId: string): string {
+  return `${matchId}|${discordId}`;
+}
+
 /** Cuenta de VALORANT tal como la ve el poller (`listValorantAccounts`). */
 interface ValorantCuentaPoller {
   discordId: string;
@@ -83,6 +95,16 @@ interface ValorantWorkerContext {
  * - PUID EFECTIVO: si la vinculación best-effort guardó la cuenta sin
  *   `valorant_puuid`, el poller lo resuelve por name+TAG y hace backfill
  *   (consistencia entre `valorant_enabled`, `valorant_riot_id` y el PUID).
+ * - DEDUPLICACIÓN POR JUGADOR (premades): la clave del tick es
+ *   `(match_id, discord_id)` (`claveDedupPorJugador`) y la clave persistente
+ *   es `(match_id, puuid)` (`valorant_match_reports`). Varios miembros
+ *   vinculados en la MISMA partida reciben cada uno su propio embed (agente,
+ *   K/D/A y ACS propios); antes la clave era solo `match_id` y únicamente el
+ *   primer miembro del premade recibía reporte.
+ * - NUNCA se marca una partida como procesada antes de enviar el embed: un
+ *   error o 429 en la publicación deja el registro `pending` y se reintenta
+ *   en el próximo ciclo (sin duplicar el registro). Un fallo en una cuenta
+ *   no detiene el ciclo de las demás.
  * - CONTROL DE RÁFAGAS: máx. 2 reportes nuevos por jugador/ciclo, ≥2 s entre
  *   publicaciones y ≥3 s entre jugadores.
  * - Integra con el sistema de roast y digest existente.
@@ -155,10 +177,12 @@ export class ValorantWorker {
           puuid: usuario.puuid || '(pendiente de resolución)',
         });
 
-        // Historial de partidas vía HenrikDev (name+TAG del Riot ID efectivo
-        // de VALORANT; el PUID objetivo extrae las stats del jugador dentro
-        // de cada partida). size ≤ 10 (límite de HenrikDev por petición).
-        // SIN filtro por modo: swiftplay, storm, maximum, competitive, etc.
+        // Historial de partidas vía HenrikDev. Endpoint PRIORITARIO por PUID
+        // (`v3/by-puuid/matches/latam/{puuid}`, estable ante cambios de nick);
+        // el name+TAG del Riot ID efectivo queda como fallback (NFC +
+        // encodeURIComponent) para cuentas sin PUID resuelto. size ≤ 10
+        // (límite de HenrikDev por petición). SIN filtro por modo: swiftplay,
+        // storm, maximum, competitive, etc.
         //
         // Ruteo de cuenta (listValorantAccounts): `usuario.gameName`/`tagLine`
         // son la identidad de VALORANT con prioridad `valorant_riot_id` y
@@ -239,28 +263,43 @@ export class ValorantWorker {
         }
 
         // ── Ciclo normal: solo partidas realmente nuevas ──
+        // Deduplicación POR JUGADOR: clave del tick (match_id, discord_id) y
+        // clave persistente (match_id, puuid). Varios miembros en la MISMA
+        // partida (premade) reciben cada uno su propio embed.
         let publicados = 0;
         let diferidos = 0;
         for (const partida of historial) {
           const matchId = partida.matchId;
+          const clave = claveDedupPorJugador(matchId, usuario.discordId);
 
-          // Saltar si ya se procesó en este tick
-          if (processedMatches.has(matchId)) continue;
+          // Saltar si ESTE jugador ya procesó esta partida en este tick.
+          if (processedMatches.has(clave)) continue;
 
-          // Verificar si ya existe en la base de datos
-          const existing = await context.database.getValorantMatchReport(
-            matchId,
-            puuid,
-          );
+          // Verificar si ya existe en la base de datos (clave match_id + puuid:
+          // cada miembro del premade tiene su propia fila).
+          const existing = await context.database.getValorantMatchReport(matchId, puuid);
 
-          if (existing) {
-            processedMatches.add(matchId);
-            // Diagnóstico: partida ya registrada (dedup match_id + puuid).
+          if (existing && existing.status !== 'pending') {
+            processedMatches.add(clave);
+            // Diagnóstico: partida ya reportada/ignorada/línea base para ESTE
+            // jugador (dedup match_id + puuid); los demás miembros del premade
+            // se procesan con su propia clave.
             logger.debug('[valorant] Partida omitida (ya registrada: match_id + puuid)', {
               matchId,
               puuid,
               discordId: usuario.discordId,
             });
+            continue;
+          }
+
+          const esNueva = existing === null;
+
+          // ── Control de ráfagas: máx. N reportes NUEVOS por jugador/ciclo ──
+          if (esNueva && publicados >= MAX_REPORTES_POR_CICLO_JUGADOR) {
+            // El excedente NO se registra: queda pendiente y se publicará en
+            // el próximo ciclo (dispersión temporal). Las partidas que salgan
+            // de la ventana de historial dejarán de publicarse de forma natural.
+            diferidos += 1;
             continue;
           }
 
@@ -276,23 +315,27 @@ export class ValorantWorker {
             lastError: null,
           };
 
-          // ── Control de ráfagas: máx. N reportes nuevos por jugador/ciclo ──
-          if (publicados >= MAX_REPORTES_POR_CICLO_JUGADOR) {
-            // El excedente NO se registra: queda pendiente y se publicará en
-            // el próximo ciclo (dispersión temporal). Las partidas que salgan
-            // de la ventana de historial dejarán de publicarse de forma natural.
-            diferidos += 1;
-            continue;
+          if (esNueva) {
+            const inserted = await context.database.insertValorantMatchReport(reporte);
+            if (!inserted) {
+              // Otra pasada ya la registró (carrera): omitir este ciclo sin
+              // publicar un embed duplicado.
+              processedMatches.add(clave);
+              continue;
+            }
           }
+          // Si `existing.status === 'pending'`: el embed de un ciclo anterior
+          // falló (error/429/canal caído) → se REINTENTA la publicación sin
+          // volver a insertar (el registro ya existe; attempts/last_error se
+          // actualizan en cada intento).
 
-          // Insertar el reporte
-          const inserted = await context.database.insertValorantMatchReport({
-            ...reporte,
-            status: 'pending',
-          });
-
-          if (inserted) {
-            processedMatches.add(matchId);
+          // Publicar el reporte (texto en reportes-valorant + foro curado).
+          // La partida NO se marca procesada hasta un envío exitoso: un fallo
+          // deja el registro `pending` y se reintenta en el próximo ciclo.
+          const publicado = await this.publicarReporte(reporte, partida, context);
+          if (publicado) {
+            processedMatches.add(clave);
+            publicados += 1;
             logger.info('[valorant] Partida procesada', {
               matchId,
               discordId: usuario.discordId,
@@ -300,12 +343,13 @@ export class ValorantWorker {
               agent: partida.player.agent,
               result: partida.player.won ? 'victoria' : 'derrota',
             });
-
-            // Publicar el reporte (texto en reportes-valorant + foro curado)
-            await this.publicarReporte(reporte, partida, context);
             // Control de ráfagas en Discord: espaciar publicaciones consecutivas.
             await sleep(PUBLICATION_PAUSE_MS);
-            publicados += 1;
+          } else {
+            logger.debug(
+              '[valorant] Embed no publicado; la partida queda pendiente (se reintentará en el próximo ciclo)',
+              { matchId, puuid, discordId: usuario.discordId },
+            );
           }
         }
 
@@ -345,7 +389,13 @@ export class ValorantWorker {
       const cuenta = await context.valorant.getAccountByPuuid(usuario.puuid);
       if (!cuenta || !cuenta.gameName || !cuenta.tagLine) return [];
       const nuevoRiotId = `${cuenta.gameName}#${cuenta.tagLine}`;
-      if (nuevoRiotId.trim().toLowerCase() === usuario.riotId.trim().toLowerCase()) {
+      // Comparación NFC: un nick con caracteres compuestos (`R4phツ`) puede
+      // llegar en NFD desde la API y desde la BD; sin normalizar, un mismo
+      // Riot ID parecía «distinto» y refrescaba en vano.
+      const mismoRiotId =
+        nuevoRiotId.trim().normalize('NFC').toLowerCase() ===
+        usuario.riotId.trim().normalize('NFC').toLowerCase();
+      if (mismoRiotId) {
         // Misma identidad: el historial vacío es legítimo (sin partidas
         // recientes); no se refresca nada.
         return [];
@@ -481,17 +531,24 @@ export class ValorantWorker {
     return false;
   }
 
-  /** Publica un reporte de Valorant en el canal configurado**. */
+  /**
+   * Publica un reporte de Valorant en el canal configurado (texto + foro de
+   * crónicas si es destacada). Devuelve true SOLO si el embed se envió y el
+   * reporte quedó marcado como `sent`: el worker usa ese booleano para no
+   * marcar la partida como procesada antes de tiempo (un fallo deja el
+   * registro `pending` y se reintenta en el próximo ciclo). Nunca lanza: los
+   * errores de envío se marcan como fallidos (attempts + last_error).
+   */
   private async publicarReporte(
     reporte: ValorantMatchStats,
     partida: any,
     context: BotContext,
-  ): Promise<void> {
+  ): Promise<boolean> {
     // Obtener el canal de reportes
     const channelId = await this.obtenerCanalReportes(context);
     if (!channelId) {
       logger.warn('[valorant] No se encontró canal de reportes configurado');
-      return;
+      return false;
     }
 
     try {
@@ -500,7 +557,7 @@ export class ValorantWorker {
         logger.warn('[valorant] El canal de reportes no existe o no admite mensajes', {
           channelId,
         });
-        return;
+        return false;
       }
 
       // Crear el embed del reporte
@@ -530,6 +587,7 @@ export class ValorantWorker {
         matchId: reporte.matchId,
         channelId,
       });
+      return true;
     } catch (error) {
       logger.error('[valorant] Error al publicar reporte', {
         matchId: reporte.matchId,
@@ -540,6 +598,7 @@ export class ValorantWorker {
         reporte.puuid,
         error instanceof Error ? error.message : String(error),
       );
+      return false;
     }
   }
 
