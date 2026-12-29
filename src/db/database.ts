@@ -931,6 +931,27 @@ export class BotDatabase {
   }
 
   /**
+   * Discord IDs de TODOS los miembros vinculados a algún juego (visión
+   * MULTI-JUEGO): cuenta de LoL (`puuid`/`game_name`) O cuenta de VALORANT
+   * (`valorant_riot_id` / `valorant_enabled = TRUE`). A diferencia de
+   * `listLinkedUsers` (vista exclusiva de LoL que excluye las filas
+   * solo-VALORANT), aquí cuentan como vinculados tanto los miembros con
+   * cuenta de VALORANT propia como los habilitados en el poller. Lo usa
+   * `/sin-vincular` para excluir del listado y de los envíos masivos de DM
+   * a quien ya tenga algún vínculo.
+   */
+  async listLinkedDiscordIds(): Promise<string[]> {
+    const rows = await this.selectRows<{ discord_id: string }>(
+      `SELECT discord_id FROM linked_users
+        WHERE puuid IS NOT NULL
+           OR game_name IS NOT NULL
+           OR valorant_riot_id IS NOT NULL
+           OR valorant_enabled = TRUE`,
+    );
+    return rows.map((row) => row.discord_id);
+  }
+
+  /**
    * Fila completa de `linked_users` de un miembro (vista de BD): incluye las
    * filas solo-VALORANT con los campos de LoL a NULL. La usan los comandos
    * `/vincular` y `/desvincular` y la deduplicación de cuentas de VALORANT.

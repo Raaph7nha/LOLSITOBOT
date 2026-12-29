@@ -13,6 +13,7 @@ import {
 import {
   DM_FORMAT_HINT,
   DM_LINK_REMINDER,
+  buildLinkReminderText,
   buildPersonalInviteText,
 } from '../src/utils/dmReminder.js';
 import { logger } from '../src/utils/logger.js';
@@ -107,6 +108,28 @@ describe('textos DM multi-juego (LoL / VALORANT / Ambos)', () => {
     expect(texto).toContain('Faker');
     expect(texto).toContain('VALORANT');
     expect(texto).toContain('Ambos');
+  });
+
+  it('la plantilla unificada explica las tres opciones de juego y las cuentas separadas', () => {
+    const texto = buildLinkReminderText('Faker');
+    expect(texto).toContain('Solo LoL');
+    expect(texto).toContain('Solo VALORANT');
+    expect(texto).toContain('Ambos (LoL y VALORANT)');
+    expect(texto).toContain('/vincular Nombre#TAG');
+    expect(texto).toContain('cuentas distintas');
+    expect(texto).toContain('separado');
+    expect(texto).toContain('ninguna sobrescribe');
+    expect(texto).toContain('juego: Solo LoL` y `juego: Solo VALORANT');
+    expect(texto).toContain('Faker');
+  });
+
+  it('bienvenida (guildMemberAdd) e invitación (/sin-vincular) comparten la MISMA plantilla', () => {
+    expect(DM_LINK_REMINDER).toBe(buildLinkReminderText(null));
+    expect(buildPersonalInviteText('Faker')).toBe(buildLinkReminderText('Faker'));
+    // La variante genérica saluda sin nombre (la personalizada, con él).
+    expect(DM_LINK_REMINDER).toContain('👋 ¡Hola!');
+    expect(DM_LINK_REMINDER).not.toContain('¡Hola Faker');
+    expect(buildLinkReminderText('Faker')).toContain('¡Hola Faker!');
   });
 });
 

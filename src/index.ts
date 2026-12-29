@@ -468,8 +468,17 @@ async function main(): Promise<void> {
     //    `sendLinkReminderDM` captura silenciosamente los DMs cerrados
     //    (error 50007) y cualquier otro fallo sin lanzar.
     try {
-      const existing = await context.database.getLinkedUserByDiscordId(miembro.id);
-      if (!existing) {
+      // Filtro MULTI-JUEGO: solo se invita a vincular a quien NO tiene ningún
+      // vínculo — ni cuenta de LoL (`puuid`/`game_name`) ni cuenta de VALORANT
+      // (`valorant_riot_id` / `valorant_enabled = TRUE`). Las filas
+      // solo-VALORANT cuentan como vinculadas (vista de BD completa).
+      const existing = await context.database.getLinkedAccountByDiscordId(miembro.id);
+      const yaVinculado =
+        existing !== null &&
+        ((existing.puuid !== null && existing.gameName !== null) ||
+          existing.valorantRiotId !== null ||
+          existing.valorantEnabled === true);
+      if (!yaVinculado) {
         const sent = await sendLinkReminderDM(miembro);
         logger.info(sent ? 'DM de vinculación enviado' : 'DM de vinculación no enviado (DMs cerrados)', {
           userId: miembro.id,

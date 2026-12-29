@@ -3,25 +3,55 @@ import { buildVincularJuegoButtons } from '../services/vincularDmService.js';
 import { logger } from './logger.js';
 
 /**
- * Recordatorio que se envía por DM para invitar a vincular la cuenta de Riot:
- * refleja la vinculación MULTI-JUEGO (LoL, VALORANT o Ambos, con cuentas
- * distintas por juego) y lleva los botones de juego (`buildVincularJuegoButtons`)
- * que abren el modal de Riot ID conectado a `AccountService`.
+ * PLANTILLA UNIFICADA de DM de vinculación: la usan AMBOS flujos — el
+ * recordatorio de bienvenida (`guildMemberAdd` → `sendLinkReminderDM`) y la
+ * invitación personalizada de `/sin-vincular` (`sendPersonalInviteDM`) — para
+ * que ambos expliquen exactamente lo mismo:
+ *
+ * - Las tres formas de vincular con `/vincular Nombre#TAG`: **Solo LoL**,
+ *   **Solo VALORANT** o **Ambos (LoL y VALORANT)**.
+ * - Quien tenga **cuentas distintas** para cada juego puede vincular cada una
+ *   por separado (`juego: Solo LoL` y `juego: Solo VALORANT`): ninguna
+ *   sobrescribe a la otra.
+ * - Los botones interactivos **LoL / VALORANT / Ambos** (modal de Riot ID vía
+ *   `vincularDmService`, conectado a `AccountService`) y responder al DM con
+ *   el Riot ID en formato `Nombre#TAG`.
+ *
+ * `displayName` personaliza el saludo (null = saludo genérico de bienvenida).
+ * El texto NO contiene menciones crudas; los envíos se hacen además con
+ * `allowedMentions: { parse: [] }` por seguridad.
  */
-export const DM_LINK_REMINDER = [
-  '👋 ¡Hola! Bienvenido/ida al servidor.',
-  '',
-  'Para desbloquear todo el acceso necesitas vincular tu cuenta de Riot.',
-  'Puedes vincular **League of Legends**, **VALORANT** o **Ambos** — e incluso usar cuentas distintas para cada juego.',
-  '',
-  '🔘 Pulsa el botón de tu juego (LoL / VALORANT / Ambos) y completa el formulario con tu Riot ID.',
-  '',
-  '📩 ¿Más rápido? Responde a este mensaje con tu Riot ID en el formato `Nombre#TAG`',
-  '(por ejemplo: `Faker#KR1`) y lo vincularé a **League of Legends**.',
-  '',
-  '⌨️ También puedes usar el comando `/vincular Nombre#TAG` en el servidor',
-  '(opción `juego`: ambos, lol o valorant).',
-].join('\n');
+export function buildLinkReminderText(displayName: string | null = null): string {
+  const saludo = displayName
+    ? `¡Hola ${displayName}! 👋 Bienvenido/ida al servidor.`
+    : '👋 ¡Hola! Bienvenido/ida al servidor.';
+  return [
+    saludo,
+    '',
+    'Para desbloquear todo el acceso necesitas vincular tu cuenta de Riot.',
+    'Usa `/vincular Nombre#TAG` con la opción `juego`:',
+    '',
+    '🎮 **Solo LoL** — vincula únicamente tu cuenta de League of Legends.',
+    '🎯 **Solo VALORANT** — vincula únicamente tu cuenta de VALORANT.',
+    '🎮🎯 **Ambos (LoL y VALORANT)** — la misma cuenta rige para los dos juegos.',
+    '',
+    '🔀 ¿Tienes cuentas distintas para cada juego? Vincula cada una por',
+    'separado (`juego: Solo LoL` y `juego: Solo VALORANT`): ninguna sobrescribe',
+    'a la otra y ambas siguen funcionando con sus propios reportes.',
+    '',
+    '🔘 Pulsa el botón de tu juego (LoL / VALORANT / Ambos) y completa el',
+    'formulario con tu Riot ID.',
+    '📩 ¿Más rápido? Responde a este mensaje con tu Riot ID (`Nombre#TAG`,',
+    'por ejemplo `Faker#KR1`) y lo vincularé a League of Legends; para',
+    'VALORANT o ambos juegos usa los botones o `/vincular`.',
+  ].join('\n');
+}
+
+/**
+ * Recordatorio genérico de bienvenida (flujo `guildMemberAdd`): misma
+ * plantilla unificada que la invitación de `/sin-vincular`, sin nombre.
+ */
+export const DM_LINK_REMINDER = buildLinkReminderText(null);
 
 /** Aviso breve cuando un DM no tiene el formato de Riot ID (recuerda los botones y /vincular). */
 export const DM_FORMAT_HINT = [
@@ -33,18 +63,27 @@ export const DM_FORMAT_HINT = [
 ].join('\n');
 
 /**
- * Envía por DM el recordatorio de vinculación a un miembro.
- * Lleva los botones LoL/VALORANT/Ambos (modal de Riot ID vía
- * `vincularDmService`).
+ * Envía por DM el recordatorio de vinculación a un miembro (plantilla
+ * unificada `DM_LINK_REMINDER`). Lleva los botones LoL/VALORANT/Ambos (modal
+ * de Riot ID vía `vincularDmService`).
  * Devuelve true si el DM se envió; false si el usuario lo tiene cerrado
- * (Discord error 50007) o falla por cualquier otro motivo. Nunca lanza.
+ * (Discord error 50007, «Cannot send messages to this user») o falla por
+ * cualquier otro motivo. Nunca lanza.
  */
 export async function sendLinkReminderDM(miembro: GuildMember): Promise<boolean> {
   try {
     const dm = await miembro.createDM();
-    await dm.send({ content: DM_LINK_REMINDER, components: buildVincularJuegoButtons() });
+    await dm.send({
+      content: DM_LINK_REMINDER,
+      components: buildVincularJuegoButtons(),
+      // Sin @everyone/@here ni pings: el DM es informativo (la interacción
+      // viven los botones; el texto no contiene menciones crudas).
+      allowedMentions: { parse: [] },
+    });
     return true;
   } catch (error) {
+    // DMs cerrados (50007 «Cannot send messages to this user») y cualquier
+    // otro fallo: WARN + false, nunca se lanza.
     const code = (error as { code?: number } | null)?.code;
     logger.warn('No se pudo enviar el DM de vinculación', {
       userId: miembro.id,
@@ -56,24 +95,12 @@ export async function sendLinkReminderDM(miembro: GuildMember): Promise<boolean>
 }
 
 /**
- * Invitación personalizada (la usa /sin-vincular); menciona al usuario por su
- * nombre y refleja la vinculación multi-juego (LoL / VALORANT / Ambos).
+ * Invitación personalizada de `/sin-vincular`: la MISMA plantilla unificada
+ * que el recordatorio de bienvenida (`buildLinkReminderText`), personalizada
+ * con el nombre del miembro.
  */
 export function buildPersonalInviteText(displayName: string): string {
-  return [
-    `¡Hola ${displayName}! 👋`,
-    '',
-    'Necesitas vincular tu cuenta de Riot (League of Legends, VALORANT o Ambos;',
-    'admite cuentas distintas para cada juego) para participar en los rankings,',
-    'recibir crónicas automáticas de tus partidas y desbloquear el resto del servidor.',
-    '',
-    '📩 Solo tienes que **responder a este chat privado** con tu Riot ID:',
-    '• `Nombre#TAG` (por ejemplo: `Faker#KR1`)',
-    '• o con espacios, como `KtadorDKalista#x ZOE`.',
-    '• o pulsa el botón de tu juego (LoL / VALORANT / Ambos) y completa el formulario.',
-    '',
-    'En cuanto lo envíes, tu cuenta quedará vinculada automáticamente. 🎮',
-  ].join('\n');
+  return buildLinkReminderText(displayName);
 }
 
 /**
@@ -109,9 +136,13 @@ export async function sendPersonalInviteDM(miembro: GuildMember): Promise<boolea
     await dm.send({
       content: buildPersonalInviteText(miembro.displayName),
       components: buildVincularJuegoButtons(),
+      // Sin @everyone/@here ni pings (mismo criterio que sendLinkReminderDM).
+      allowedMentions: { parse: [] },
     });
     return true;
   } catch (error) {
+    // Los rate limits de Discord se propagan (el llamador pausa y reintenta);
+    // DMs cerrados (50007 «Cannot send messages to this user») → false.
     if (extractRateLimitWaitSeconds(error) !== null) throw error;
     const code = (error as { code?: number } | null)?.code;
     logger.warn('No se pudo enviar la invitación por DM', {

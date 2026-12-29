@@ -342,7 +342,7 @@ async function inviteSingleUser(
   const ok = await sendPersonalInviteDM(member);
   if (ok) {
     await interaction.editReply({
-      content: `✅ Invitación enviada por DM a **${escapeMarkdown(member.displayName)}**. Solo tiene que responder al DM con su Riot ID (\`Nombre#TAG\`).`,
+      content: `✅ Invitación enviada por DM a **${escapeMarkdown(member.displayName)}**. Puede responder al DM con su Riot ID (\`Nombre#TAG\`) o usar los botones **LoL / VALORANT / Ambos** del DM (misma plantilla que la bienvenida).`,
     });
   } else {
     await interaction.editReply({
@@ -365,10 +365,17 @@ interface UnlinkedSnapshot {
   linkedCount: number;
 }
 
-/** IDs de Discord vinculados, normalizados (`String(id).trim()`) para el cruce. */
+/**
+ * IDs de Discord VINCULADOS (visión multi-juego), normalizados
+ * (`String(id).trim()`) para el cruce. Cuentan como vinculados tanto los
+ * miembros con cuenta de LoL (`puuid`/`game_name`) como los que tienen
+ * cuenta de VALORANT (`valorant_riot_id` / `valorant_enabled = TRUE`): las
+ * filas solo-VALORANT NO se listan como «sin vincular» ni reciben DMs de
+ * recordatorio (ver `BotDatabase.listLinkedDiscordIds`).
+ */
 async function fetchLinkedIdSet(context: BotContext): Promise<Set<string>> {
-  const linkedUsers = await context.database.listLinkedUsers();
-  return new Set(linkedUsers.map((user) => String(user.discordId).trim()));
+  const linkedIds = await context.database.listLinkedDiscordIds();
+  return new Set(linkedIds.map((id) => String(id).trim()));
 }
 
 /**
@@ -408,10 +415,10 @@ async function fetchUnlinked(
   const cacheComplete = members.size >= memberCount;
 
   const humans = members.filter((member) => !member.user.bot);
-  const linkedUsers = await context.database.listLinkedUsers();
-  const linkedDiscordIds = new Set(
-    linkedUsers.map((user) => String(user.discordId).trim()),
-  );
+  // Vista MULTI-JUEGO: vinculados de LoL y/o VALORANT (las filas solo-VALORANT
+  // cuentan como vinculadas y se excluyen del listado de pendientes).
+  const linkedIds = await context.database.listLinkedDiscordIds();
+  const linkedDiscordIds = new Set(linkedIds.map((id) => String(id).trim()));
   const unlinked = humans.filter((member) => !linkedDiscordIds.has(member.id.trim()));
 
   // Si la lista analizada no cubre al guild entero, el conteo de pendientes es
@@ -422,7 +429,7 @@ async function fetchUnlinked(
       memberCount,
       cacheSize: guildCacheSize,
       analyzedSize: members.size,
-      linkedCount: linkedUsers.length,
+      linkedCount: linkedIds.length,
       pendingCount: unlinked.size,
     });
   }
@@ -434,7 +441,7 @@ async function fetchUnlinked(
     cacheSize: members.size,
     guildCacheSize,
     cacheComplete,
-    linkedCount: linkedUsers.length,
+    linkedCount: linkedIds.length,
   };
 }
 

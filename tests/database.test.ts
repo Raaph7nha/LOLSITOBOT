@@ -190,4 +190,35 @@ describeDb('BotDatabase (integración PostgreSQL)', () => {
       discordId,
     );
   });
+
+  it('listLinkedDiscordIds cubre a los vinculados de LoL y/o VALORANT (filtro multi-juego)', async () => {
+    const lolId = `dc-lol-${sufijo}`;
+    const valId = `dc-val-${sufijo}`;
+    const ambosId = `dc-ambos-${sufijo}`;
+
+    // Solo LoL (fila con puuid/game_name).
+    await db.replaceLinkedAccount(
+      { discordId: lolId, puuid: `pu-lol-${sufijo}`, gameName: 'Lol', tagLine: 'LA1' },
+      [],
+      [],
+      false,
+    );
+    // Solo VALORANT (fila con los campos de LoL a NULL + valorant_enabled = TRUE).
+    await db.upsertValorantOnlyAccount(valId, 'Val#LA1', `pu-val-${sufijo}`);
+    // Ambos: cuenta principal de LoL + cuenta de VALORANT propia.
+    await db.replaceLinkedAccount(
+      { discordId: ambosId, puuid: `pu-ambos-${sufijo}`, gameName: 'Ambos', tagLine: 'LA1' },
+      [],
+      [],
+      false,
+    );
+    await db.upsertValorantOnlyAccount(ambosId, 'AmbosVal#LA1', `pu-ambos-val-${sufijo}`);
+
+    const vinculados = new Set(await db.listLinkedDiscordIds());
+    expect(vinculados).toContain(lolId);
+    expect(vinculados).toContain(valId);
+    expect(vinculados).toContain(ambosId);
+    // Un miembro sin fila no aparece.
+    expect(vinculados.has(`dc-nadie-${sufijo}`)).toBe(false);
+  });
 });
