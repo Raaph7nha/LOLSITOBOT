@@ -204,28 +204,65 @@ export class ProfileService {
    * (`getValorantAgentDisplayIcon`, caché 24 h en memoria).
    */
   private async buildValorantBlock(account: LinkedAccount): Promise<BloqueValorantPerfil> {
-    // Identidad vigente de VALORANT: `valorant_riot_id` (cuenta propia) con
-    // fallback a la cuenta principal (`juego: ambos`, Riot ID universal).
+    const identidad = this.resolveValorantIdentity(account);
+    if (!identidad) {
+      return { riotId: '', rank: null, topAgentes: [], agentesNoDisponibles: true };
+    }
+
+    const [rank, topAgentes] = await Promise.all([
+      this.getValorantRank(account),
+      this.getValorantTopAgentes(account, 3),
+    ]);
+
+    return {
+      riotId: identidad.riotId,
+      rank,
+      topAgentes,
+      agentesNoDisponibles: topAgentes.length === 0,
+    };
+  }
+
+  /**
+   * Identidad vigente de VALORANT de una cuenta: `valorant_riot_id` (cuenta
+   * propia) con fallback a la cuenta principal (`juego: ambos`, Riot ID
+   * universal) + PUID efectivo (el de VALORANT cuando existe, si no el de la
+   * cuenta principal). null si no hay ninguna identidad utilizable.
+   */
+  private resolveValorantIdentity(account: LinkedAccount): {
+    riotId: string;
+    gameName: string;
+    tagLine: string;
+    puuid: string | null;
+  } | null {
     const riotId =
       account.valorantRiotId ??
       (account.gameName && account.tagLine ? `${account.gameName}#${account.tagLine}` : null);
-    if (!riotId) {
-      return { riotId: '', rank: null, topAgentes: [], agentesNoDisponibles: true };
-    }
+    if (!riotId) return null;
     const separator = riotId.lastIndexOf('#');
-    const gameName = separator > 0 ? riotId.slice(0, separator) : riotId;
-    const tagLine = separator > 0 ? riotId.slice(separator + 1) : '';
-    // PUID efectivo: el de VALORANT cuando existe, si no el de la cuenta
-    // principal (misma cuenta en `juego: ambos`).
-    const puuid = account.valorantPuuid ?? account.puuid;
+    return {
+      riotId,
+      gameName: separator > 0 ? riotId.slice(0, separator) : riotId,
+      tagLine: separator > 0 ? riotId.slice(separator + 1) : '',
+      puuid: account.valorantPuuid ?? account.puuid,
+    };
+  }
 
-    // MMR actual: por PUID cuando se tiene (resistente a cambios de nick);
-    // los métodos de rango nunca lanzan (devuelven null sin rango/fallo).
+  /**
+   * MMR actual de VALORANT de una cuenta (misma lógica que el bloque
+   * VALORANT de `/perfil`): se prefiere el endpoint por PUID (sobrevive a
+   * cambios de nick), con fallback a name+TAG. Persiste el rango en
+   * `valorant_rank_state` (best effort). NUNCA lanza: devuelve null sin
+   * rango o ante cualquier fallo de la API (el worker de roles lo reintenta
+   * en el siguiente ciclo).
+   */
+  async getValorantRank(account: LinkedAccount): Promise<ValorantRankInfo | null> {
+    const identidad = this.resolveValorantIdentity(account);
+    if (!identidad) return null;
+    const { gameName, tagLine, puuid } = identidad;
     const rank = puuid
       ? await this.valorant.getPlayerRankByPuuid(puuid)
       : await this.valorant.getPlayerRank(gameName, tagLine);
     if (puuid && rank) {
-      // Persistencia best-effort del rango (tabla `valorant_rank_state`).
       await this.database
         .saveValorantRankState({ puuid, tier: rank.tier, rankTier: rank.rankTier })
         .catch((error: unknown) =>
@@ -235,9 +272,27 @@ export class ProfileService {
           }),
         );
     }
+    return rank;
+  }
 
-    // Top 3 agentes: caché local primero (consulta gratis a Neon); si trae
-    // menos de 3 partidas, se completa con el historial reciente de HenrikDev.
+  /**
+   * Top N agentes más jugados de una cuenta (misma lógica que el bloque
+   * VALORANT de `/perfil`): caché local `valorant_match_reports` primero
+   * (consulta gratis a Neon) y, si trae menos de 3 partidas, el historial
+   * reciente de HenrikDev `v3/matches`; deduplicación por `matchId` al
+   * mezclar fuentes. Con retratos de valorant-api.com (`getValorantTopAgentes`
+   * los usa `/perfil`; el worker de roles solo necesita el nombre). NUNCA
+   * lanza: ante fallos devuelve lo disponible (posiblemente `[]`).
+   */
+  async getValorantTopAgentes(
+    account: LinkedAccount,
+    limite = 3,
+    conIconos = true,
+  ): Promise<AgentePerfil[]> {
+    const identidad = this.resolveValorantIdentity(account);
+    if (!identidad) return [];
+    const { gameName, tagLine, puuid } = identidad;
+
     const partidasLocales = puuid
       ? await this.database
           .listValorantMatchHistory(puuid, 50)
@@ -271,20 +326,13 @@ export class ProfileService {
       }
     }
 
-    const top = topAgentesPorPartidas(partidas, 3);
-    const topAgentes: AgentePerfil[] = await Promise.all(
+    const top = topAgentesPorPartidas(partidas, limite);
+    return Promise.all(
       top.map(async ({ agent, partidas: cantidad }) => ({
         nombre: agent,
         partidas: cantidad,
-        iconoUrl: await getValorantAgentDisplayIcon(agent),
+        iconoUrl: conIconos ? await getValorantAgentDisplayIcon(agent) : null,
       })),
     );
-
-    return {
-      riotId,
-      rank,
-      topAgentes,
-      agentesNoDisponibles: topAgentes.length === 0,
-    };
   }
 }

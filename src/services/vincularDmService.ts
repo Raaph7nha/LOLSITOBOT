@@ -15,6 +15,7 @@ import { ensureVerifiedRole } from '../utils/roles.js';
 import { escapeMarkdown, parseRiotId } from '../utils/text.js';
 import { sendLinkConfirmationDm } from './linkNotificationService.js';
 import { syncUserRolesAsync } from './roleSyncService.js';
+import { syncValorantRolesAsync } from './valorant/valorantRoleService.js';
 
 /**
  * Vinculación INTERACTIVA por DM (botón → modal → `AccountService`): el DM de
@@ -246,6 +247,10 @@ async function vincularValorantPorDm(
       '🎮 Si también juegas League of Legends, pulsa el botón **LoL** o usa `/vincular` con la opción `juego: lol`.',
     ].join('\n'),
   });
+  // Roles automáticos de VALORANT (rango + agente más jugado): fire-and-forget
+  // con force; la vinculación por DM nunca falla por HenrikDev (lento/429) y
+  // el worker periódico reintenta la sincronización de roles.
+  syncValorantRolesAsync(context, interaction.user.id, 'vinculación VALORANT vía DM');
   logger.info('Cuenta de VALORANT vinculada vía DM (botón/modal)', {
     discordId: interaction.user.id,
     valorantId,
@@ -288,6 +293,13 @@ async function vincularLolPorDm(
   }
 
   await interaction.editReply({ content: lineas.join('\n') });
+
+  // Roles automáticos de VALORANT cuando la Riot ID rige para ambos juegos
+  // (fire-and-forget; la vinculación nunca depende de HenrikDev).
+  if (juego === 'ambos') {
+    syncValorantRolesAsync(context, interaction.user.id, 'vinculación LoL+VALORANT vía DM');
+  }
+
   logger.info('Cuenta de Riot vinculada vía DM (botón/modal)', {
     discordId: interaction.user.id,
     juego,

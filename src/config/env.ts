@@ -87,6 +87,16 @@ const envSchema = z.object({
    * crónicas siguen usando la capa gratuita sin key).
    */
   HENRIK_API_KEY: z.string().trim().min(1).optional(),
+  /**
+   * Worker de roles automáticos de VALORANT (rango + agente más jugado):
+   * - `VALORANT_ROLE_SYNC_INTERVAL_MS`: intervalo entre ciclos de lote
+   *   (default 25 min; ventana pedida 20–30 min).
+   * - `VALORANT_ROLE_SYNC_EXPIRY_HOURS`: vigencia de la sincronización por
+   *   cuenta antes de volver a consultarla (default 6 h; el worker solo toma
+   *   cuentas sin sincronizar o vencidas — anti-saturación).
+   */
+  VALORANT_ROLE_SYNC_INTERVAL_MS: z.coerce.number().int().min(300_000).max(86_400_000).default(1_500_000),
+  VALORANT_ROLE_SYNC_EXPIRY_HOURS: z.coerce.number().int().min(1).max(168).default(6),
   DATABASE_URL: z.string().trim().min(1, 'falta DATABASE_URL (cadena de conexión de PostgreSQL)'),
   POLL_INTERVAL_MS: z.coerce.number().int().min(30_000).max(86_400_000).default(180_000),
   MATCH_HISTORY_COUNT: z.coerce.number().int().min(1).max(100).default(10),
@@ -157,6 +167,10 @@ export interface AppConfig {
   riotRegion: RiotRegion;
   /** API key de HenrikDev (VALORANT); null = poller de VALORANT desactivado. */
   henrikApiKey: string | null;
+  /** Intervalo entre ciclos del worker de roles de VALORANT (ms). */
+  valorantRoleSyncIntervalMs: number;
+  /** Vigencia de la sincronización de roles de VALORANT por cuenta (horas). */
+  valorantRoleSyncExpiryHours: number;
   databaseUrl: string;
   pollIntervalMs: number;
   matchHistoryCount: number;
@@ -266,6 +280,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     riotPlatform: valor.RIOT_PLATFORM,
     riotRegion: valor.RIOT_REGION,
     henrikApiKey: valor.HENRIK_API_KEY ?? null,
+    valorantRoleSyncIntervalMs: valor.VALORANT_ROLE_SYNC_INTERVAL_MS,
+    valorantRoleSyncExpiryHours: valor.VALORANT_ROLE_SYNC_EXPIRY_HOURS,
     databaseUrl: valor.DATABASE_URL,
     pollIntervalMs: valor.POLL_INTERVAL_MS,
     matchHistoryCount: valor.MATCH_HISTORY_COUNT,

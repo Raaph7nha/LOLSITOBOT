@@ -45,6 +45,10 @@ describeDb('BotDatabase (integración PostgreSQL)', () => {
       `DELETE FROM linked_users WHERE discord_id LIKE $1 OR puuid LIKE $1`,
       [`%${sufijo}%`],
     );
+    // valorant_role_sync no tiene FK en cascada: se limpia explícitamente.
+    await poolLimpieza.query(`DELETE FROM valorant_role_sync WHERE discord_id LIKE $1`, [
+      `%${sufijo}%`,
+    ]);
     await poolLimpieza.end();
     await db.close();
   });
@@ -143,5 +147,47 @@ describeDb('BotDatabase (integración PostgreSQL)', () => {
     await db.setCacheEntry(`${key}-old`, '"x"', Date.now() - 1000);
     expect(await db.deleteExpiredCache()).toBeGreaterThanOrEqual(1);
     expect(await db.getCacheEntry(`${key}-old`)).toBeNull();
+  });
+
+  it('estado de sincronización de roles de VALORANT: upsert parcial + candidatos', async () => {
+    const discordId = `dc-roles-${sufijo}`;
+    const puuid = `pu-roles-${sufijo}`;
+    await db.replaceLinkedAccount(
+      { discordId, puuid, gameName: 'Roles', tagLine: 'LA1' },
+      [],
+      [],
+      false,
+    );
+    // El worker solo toma cuentas con opt-in de VALORANT.
+    await db.setValorantEnabled(discordId, true);
+
+    // Sin sincronización previa: null y candidata (nunca sincronizada).
+    expect(await db.getValorantRoleSync(discordId)).toBeNull();
+    const hace6h = new Date(Date.now() - 6 * 3_600_000).toISOString();
+    expect(await db.listValorantRoleSyncCandidates(10, hace6h)).toContain(discordId);
+
+    // Upsert parcial: solo el rango se escribe; el agente conserva su valor.
+    const ahora = new Date().toISOString();
+    await db.saveValorantRoleSync(discordId, {
+      rankSyncedAt: ahora,
+      lastRankTier: 'Platinum 2',
+    });
+    await db.saveValorantRoleSync(discordId, {
+      agentSyncedAt: ahora,
+      lastAgent: 'Jett',
+    });
+    const sync = await db.getValorantRoleSync(discordId);
+    expect(sync?.rankSyncedAt).toBe(ahora);
+    expect(sync?.agentSyncedAt).toBe(ahora);
+    expect(sync?.lastRankTier).toBe('Platinum 2');
+    expect(sync?.lastAgent).toBe('Jett');
+
+    // Sincronización vigente (reciente): ya NO es candidata.
+    expect(await db.listValorantRoleSyncCandidates(10, ahora)).not.toContain(discordId);
+
+    // Sincronización vencida (anterior a la ventana): vuelve a ser candidata.
+    expect(await db.listValorantRoleSyncCandidates(10, new Date(Date.now() + 1_000).toISOString())).toContain(
+      discordId,
+    );
   });
 });

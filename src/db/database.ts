@@ -461,6 +461,19 @@ CREATE INDEX IF NOT EXISTS idx_valorant_match_reports_match
   ON valorant_match_reports (match_id);
 CREATE INDEX IF NOT EXISTS idx_valorant_rank_state_updated
   ON valorant_rank_state (updated_at);
+
+-- Estado de sincronización de los roles automáticos de VALORANT (rango +
+-- agente más jugado): marcas de tiempo que espacian el worker periódico
+-- (el worker de roles: no re-consulta a todos en cada vuelta) y último
+-- valor resuelto para observabilidad. Idempotente (CREATE IF NOT EXISTS).
+CREATE TABLE IF NOT EXISTS valorant_role_sync (
+  discord_id TEXT PRIMARY KEY,
+  rank_synced_at TEXT,
+  agent_synced_at TEXT,
+  last_rank_tier TEXT,
+  last_agent TEXT,
+  updated_at TEXT NOT NULL
+);
 `;
 
 const LINKED_USER_INSERT_SQL = `
@@ -3388,5 +3401,103 @@ export class BotDatabase {
          updated_at = EXCLUDED.updated_at`,
       [state.puuid, state.tier, state.rankTier, new Date().toISOString()],
     );
+  }
+
+  // ── Estado de sincronización de roles de VALORANT (valorant_role_sync) ────
+
+  /**
+   * Estado de sincronización de roles de VALORANT de un miembro: cuándo se
+   * sincronizó por última vez el rango y el agente, y último valor resuelto.
+   * null si nunca se ha sincronizado. Lo consume el worker de roles
+   * (`valorantRoleWorker`) para no re-consultar a todos en cada vuelta.
+   */
+  async getValorantRoleSync(discordId: string): Promise<{
+    rankSyncedAt: string | null;
+    agentSyncedAt: string | null;
+    lastRankTier: string | null;
+    lastAgent: string | null;
+  } | null> {
+    const rows = await this.selectRows<{
+      rank_synced_at: string | null;
+      agent_synced_at: string | null;
+      last_rank_tier: string | null;
+      last_agent: string | null;
+    }>(
+      'SELECT rank_synced_at, agent_synced_at, last_rank_tier, last_agent FROM valorant_role_sync WHERE discord_id = $1',
+      [discordId],
+    );
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      rankSyncedAt: row.rank_synced_at,
+      agentSyncedAt: row.agent_synced_at,
+      lastRankTier: row.last_rank_tier,
+      lastAgent: row.last_agent,
+    };
+  }
+
+  /**
+   * Guarda (upsert) el estado de sincronización de roles de VALORANT. Los
+   * campos ausentes (null/no pasados) conservan su valor anterior
+   * (`COALESCE`): se puede actualizar solo el rango o solo el agente.
+   */
+  async saveValorantRoleSync(
+    discordId: string,
+    updates: {
+      rankSyncedAt?: string | null;
+      agentSyncedAt?: string | null;
+      lastRankTier?: string | null;
+      lastAgent?: string | null;
+    },
+  ): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO valorant_role_sync
+         (discord_id, rank_synced_at, agent_synced_at, last_rank_tier, last_agent, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (discord_id) DO UPDATE SET
+         rank_synced_at = COALESCE(EXCLUDED.rank_synced_at, valorant_role_sync.rank_synced_at),
+         agent_synced_at = COALESCE(EXCLUDED.agent_synced_at, valorant_role_sync.agent_synced_at),
+         last_rank_tier = COALESCE(EXCLUDED.last_rank_tier, valorant_role_sync.last_rank_tier),
+         last_agent = COALESCE(EXCLUDED.last_agent, valorant_role_sync.last_agent),
+         updated_at = EXCLUDED.updated_at`,
+      [
+        discordId,
+        updates.rankSyncedAt ?? null,
+        updates.agentSyncedAt ?? null,
+        updates.lastRankTier ?? null,
+        updates.lastAgent ?? null,
+        new Date().toISOString(),
+      ],
+    );
+  }
+
+  /**
+   * Candidatos del worker de roles de VALORANT: miembros con
+   * `valorant_enabled = TRUE` cuya sincronización de rango o de agente aún no
+   * existe o está VENCIDA (anterior a `sinceIso`). Se ordenan primero los que
+   * nunca se han sincronizado y luego los más antiguos, con límite de lote
+   * (anti-saturación de HenrikDev: 3–5 cuentas por ciclo).
+   */
+  async listValorantRoleSyncCandidates(limit: number, sinceIso: string): Promise<string[]> {
+    const safeLimit = Math.min(20, Math.max(1, Math.trunc(limit)));
+    const rows = await this.selectRows<{ discord_id: string }>(
+      `SELECT lu.discord_id
+         FROM linked_users lu
+         LEFT JOIN valorant_role_sync rs ON rs.discord_id = lu.discord_id
+        WHERE lu.valorant_enabled = TRUE
+          AND (
+                rs.discord_id IS NULL
+             OR rs.rank_synced_at IS NULL
+             OR rs.rank_synced_at < $1
+             OR rs.agent_synced_at IS NULL
+             OR rs.agent_synced_at < $1
+          )
+        ORDER BY COALESCE(rs.rank_synced_at, '') ASC,
+                 COALESCE(rs.agent_synced_at, '') ASC,
+                 lu.discord_id ASC
+        LIMIT $2`,
+      [sinceIso, safeLimit],
+    );
+    return rows.map((row) => row.discord_id);
   }
 }

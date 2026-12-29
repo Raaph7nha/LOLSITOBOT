@@ -9,6 +9,7 @@ import {
 import { buildLinkEmbed } from '../embeds/linkEmbed.js';
 import { sendLinkConfirmationDm } from '../services/linkNotificationService.js';
 import { syncUserRolesAsync } from '../services/roleSyncService.js';
+import { syncValorantRolesAsync } from '../services/valorant/valorantRoleService.js';
 import type { BotContext, SlashCommand } from '../types/bot.js';
 import { logger } from '../utils/logger.js';
 import { ensureVerifiedRole } from '../utils/roles.js';
@@ -94,6 +95,13 @@ export async function execute(
 
   // Roles automáticos de rango/main tras vincular (fire-and-forget, no bloquea).
   syncUserRolesAsync(context, interaction.user.id, 'vinculación vía /vincular');
+
+  // Roles automáticos de VALORANT (rango + agente más jugado) cuando la Riot
+  // ID rige también para VALORANT (`juego: ambos`). Fire-and-forget con
+  // force: la vinculación JAMÁS falla porque HenrikDev responda lento o 429.
+  if (juego === 'ambos') {
+    syncValorantRolesAsync(context, interaction.user.id, '/vincular juego: ambos');
+  }
 
   let roleNote = '';
   const member = interaction.member;
@@ -213,6 +221,11 @@ async function linkSecondaryForSelf(
   );
   await interaction.editReply({ content: lines.join('\n') });
 
+  // Roles automáticos de VALORANT (rango + agente más jugado): fire-and-forget
+  // con force; si HenrikDev va lento o responde 429, la vinculación ya quedó
+  // guardada y el worker periódico reintenta la sincronización de roles.
+  syncValorantRolesAsync(context, interaction.user.id, '/vincular juego: valorant');
+
   logger.info('Cuenta de VALORANT vinculada vía /vincular', {
     discordId: interaction.user.id,
     valorantId,
@@ -287,6 +300,8 @@ async function linkForAnotherMember(
         .filter(Boolean)
         .join('\n'),
     });
+    // Roles automáticos de VALORANT del miembro objetivo (fire-and-forget).
+    syncValorantRolesAsync(context, targetUser.id, '/vincular administrativo juego: valorant');
     logger.info('Cuenta de VALORANT vinculada por un administrador', {
       adminId: interaction.user.id,
       targetUserId: targetUser.id,
@@ -355,6 +370,12 @@ async function linkForAnotherMember(
   // DM de confirmación con carta de perfil y atribución al administrador
   // (se envía una sola vez; best effort: los fallos quedan en WARN).
   void sendLinkConfirmationDm(context, targetUser.id, interaction.user.id);
+
+  // Roles automáticos de VALORANT cuando la Riot ID rige también para este
+  // juego (fire-and-forget; la vinculación nunca depende de HenrikDev).
+  if (juego === 'ambos') {
+    syncValorantRolesAsync(context, targetUser.id, '/vincular administrativo juego: ambos');
+  }
 }
 
 export const command: SlashCommand = { data, execute };

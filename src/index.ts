@@ -65,6 +65,7 @@ import {
   DEFAULT_TEAM_POLL_INTERVAL_MS,
   TeamMatchWorker,
 } from './workers/teamMatchWorker.js';
+import { ValorantRoleWorker } from './workers/valorantRoleWorker.js';
 import { startWebServer, type WebServer } from './web/server.js';
 
 /** Detecta un Riot ID (Nombre#TAG) dentro del texto de un DM; el TAG admite espacios. */
@@ -594,6 +595,24 @@ async function main(): Promise<void> {
     logger.info('[valorant] Worker omitido: falta HENRIK_API_KEY (API de HenrikDev); LoL no se ve afectado');
   }
 
+  // Worker de roles de VALORANT (rango + agente más jugado): sincronización
+  // periódica por lotes (default cada 25 min, 3–5 cuentas por ciclo, con
+  // marca de tiempo en `valorant_role_sync` para no re-consultar a todos en
+  // cada vuelta). Gateado por HENRIK_API_KEY igual que el poller de partidas:
+  // sin key los datos de roles no tienen fuente y LoL no se ve afectado.
+  let valorantRoleWorker: ValorantRoleWorker | null = null;
+  if (config.henrikApiKey) {
+    try {
+      valorantRoleWorker = new ValorantRoleWorker({
+        context,
+        intervalMs: config.valorantRoleSyncIntervalMs,
+      });
+      valorantRoleWorker.start();
+    } catch (error) {
+      logger.warn('No se pudo iniciar el worker de roles de VALORANT', { error });
+    }
+  }
+
   // Scheduler persistente (scheduled_jobs en Neon): reportes semanales y
   // recordatorios de Clash, con deduplicación tras reinicios.
   const schedulerWorker = new SchedulerWorker({ context });
@@ -615,6 +634,7 @@ async function main(): Promise<void> {
     worker.stop();
     teamWorker.stop();
     if (valorantWorker) valorantWorker.stop();
+    if (valorantRoleWorker) valorantRoleWorker.stop();
     schedulerWorker.stop();
     teamLobbies.stopSweeper();
     stackRooms.stopSweeper();

@@ -53,8 +53,17 @@ export interface MainDetection {
   championName: string | null;
 }
 
-/** Asegura un rol gestionado (lo crea con permisos base limpios si falta). */
-async function ensureRole(guild: Guild, name: string, color: number): Promise<Role | null> {
+/**
+ * Asegura un rol gestionado (lo crea con permisos base limpios si falta). Lo
+ * reutilizan tanto la sincronización de roles de LoL como la de VALORANT
+ * (`valorantRoleService`): `reason` permite auditar el origen de la creación.
+ */
+export async function ensureRole(
+  guild: Guild,
+  name: string,
+  color: number,
+  reason = 'LOLSITO: roles automáticos de rango/main',
+): Promise<Role | null> {
   const existing = guild.roles.cache.find((role) => role.name === name);
   if (existing) return existing;
   try {
@@ -65,7 +74,7 @@ async function ensureRole(guild: Guild, name: string, color: number): Promise<Ro
       colors: { primaryColor: color },
       permissions: [],
       mentionable: false,
-      reason: 'LOLSITO: roles automáticos de rango/main',
+      reason,
     });
   } catch (error) {
     logger.warn('No se pudo crear un rol gestionado', { name, error });
@@ -108,11 +117,13 @@ function lineRoleName(lineKey: LeagueRole): string {
 }
 
 /**
- * Asigna `keep` y elimina de `managed` los roles gestionados que sobraron.
- * Respeta la jerarquía: solo toca roles editables por el bot (nunca roles por
- * encima de su rol más alto) y jamás lanza.
+ * Asigna `keep` y elimina de `managed` los roles gestionados que sobraron
+ * (limpieza de familia: al asignar un rol nuevo se quitan los anteriores de
+ * la misma familia, p. ej. rangos antiguos). Respeta la jerarquía: solo toca
+ * roles editables por el bot (nunca roles por encima de su rol más alto) y
+ * jamás lanza. Lo reutilizan los roles de LoL y los de VALORANT.
  */
-async function assignExclusive(
+export async function assignExclusive(
   member: GuildMember,
   keep: readonly Role[],
   managed: readonly Role[],
