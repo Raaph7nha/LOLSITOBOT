@@ -81,6 +81,13 @@ export class MatchWorker {
       const usuarios = await this.options.context.database.listLinkedUsers();
       const linkedByPuuid = new Map(usuarios.map((u) => [u.puuid, u]));
 
+      // Fase 0: auto-sincronización de Riot IDs de LoL por PUUID (Account-V1
+      // `by-puuid`): si el usuario cambió su `Nombre#TAG` en Riot, se actualiza
+      // `game_name`/`tag_line` en la BD (SOLO campos de LoL) antes de procesar
+      // partidas, de modo que reportes, roles y menciones reflejen la
+      // identidad vigente. Nunca rompe el ciclo.
+      await this.syncRiotIdentities(usuarios);
+
       // Fase 1: recopila matchIds candidatos (aún no reportados) y completa líneas base.
       const candidateMatchIds = new Set<string>();
       for (const usuario of usuarios) {
@@ -150,6 +157,55 @@ export class MatchWorker {
       playedAt: performance.gameCreation,
       payloadJson: null,
     });
+  }
+
+  /**
+   * Auto-sincronización de Riot IDs de LoL por PUUID: Account-V1
+   * (`riot/account/v1/accounts/by-puuid`) devuelve la identidad VIGENTE de una
+   * cuenta — el PUUID no cambia aunque el usuario cambie su `Nombre#TAG`. Si
+   * difiere de `game_name`/`tag_line` en la BD, se persiste con
+   * `syncLoLIdentity` (SOLO campos de LoL: los datos de VALORANT
+   * `valorant_riot_id`/`valorant_puuid`/`valorant_enabled`, el historial de
+   * partidas y los rangos quedan intactos).
+   *
+   * La consulta usa `fresh: true` (la caché de cuenta es de 24 h) para detectar
+   * el cambio de nick sin demora. Un fallo por usuario (API caída, 404…) se
+   * loguea en DEBUG y el ciclo continúa con el siguiente: nunca rompe el
+   * worker ni los reportes.
+   */
+  private async syncRiotIdentities(usuarios: LinkedUser[]): Promise<void> {
+    const { context } = this.options;
+    for (const usuario of usuarios) {
+      try {
+        const account = await context.riot.getAccountByPuuid(usuario.puuid, { fresh: true });
+        if (
+          account.gameName === usuario.gameName &&
+          account.tagLine === usuario.tagLine
+        ) {
+          continue;
+        }
+        const anterior = `${usuario.gameName}#${usuario.tagLine}`;
+        await context.database.syncLoLIdentity(
+          usuario.discordId,
+          account.gameName,
+          account.tagLine,
+        );
+        // Mantiene coherente el ciclo en curso (reportes/roles de esta pasada
+        // usan la fila ya actualizada).
+        usuario.gameName = account.gameName;
+        usuario.tagLine = account.tagLine;
+        logger.info('Riot ID de LoL sincronizado tras cambio de nick (Account-V1 por PUUID)', {
+          discordId: usuario.discordId,
+          anterior,
+          nuevo: `${account.gameName}#${account.tagLine}`,
+        });
+      } catch (error) {
+        logger.debug('No se pudo sincronizar el Riot ID de LoL por PUUID; se continúa el ciclo', {
+          discordId: usuario.discordId,
+          error,
+        });
+      }
+    }
   }
 
   private async processCandidateMatch(

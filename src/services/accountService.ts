@@ -304,13 +304,25 @@ export class AccountService {
    *   para ambos juegos; `valorant_riot_id` queda NULL (se limpia la previa
    *   distinta) y `listValorantAccounts` incluye la cuenta en el siguiente
    *   ciclo vía el fallback `game_name#tag_line` (solo habilitadas).
-   * - `juego: lol`: FALSE salvo que el miembro conserve un `valorant_riot_id`
-   *   previo (cuenta de VALORANT aparte vinculada con `juego: valorant`).
+   * - `juego: lol`: NUNCA se desactiva una cuenta de VALORANT existente. Se
+   *   conserva el opt-in si el miembro tiene un `valorant_riot_id` propio
+   *   (cuenta de VALORANT aparte vinculada con `juego: valorant`) O ya estaba
+   *   habilitado (poller usando su cuenta principal por fallback, caso
+   *   `juego: ambos` re-vinculado solo a LoL). Un miembro puramente de LoL
+   *   (sin ninguna cuenta de VALORANT) queda con FALSE: no se escanea y no
+   *   genera 404 en HenrikDev.
    */
   private async syncValorantOptIn(discordId: string, clearValorantSecondary: boolean): Promise<void> {
     const account = await this.database.getLinkedAccountByDiscordId(discordId);
+    if (clearValorantSecondary === true) {
+      // `juego: ambos`: la misma cuenta rige para ambos juegos → siempre activo.
+      await this.database.setValorantEnabled(discordId, true);
+      return;
+    }
+    // `juego: lol`: solo se conserva el opt-in existente; jamás se apaga una
+    // cuenta de VALORANT que ya estaba sondeándose (ni propia ni por fallback).
     const habilitado =
-      clearValorantSecondary === true || (account?.valorantRiotId ?? null) !== null;
+      (account?.valorantRiotId ?? null) !== null || account?.valorantEnabled === true;
     await this.database.setValorantEnabled(discordId, habilitado);
   }
 

@@ -6,6 +6,7 @@ import { command as crearEvento } from './crear-evento.js';
 import { command as desvincular } from './desvincular.js';
 import { command as eventos } from './eventos.js';
 import { command as leaderboard } from './leaderboard.js';
+import { command as perfil } from './perfil.js';
 import { command as sinVincular } from './sin-vincular.js';
 import { command as vincular } from './vincular.js';
 
@@ -21,6 +22,9 @@ import { command as vincular } from './vincular.js';
  * `todo`, `roles-lol`, `sync-roles`). Los workers de reportes/crónicas NO
  * dependían de estos comandos (consumen servicios: `roastService`,
  * `valorantWorker`, `gameHubSetupService` para botones de panel, etc.).
+ *
+ * Añadido (28/12/2026): `/perfil` — carta de perfil multi-juego (LoL y/o
+ * VALORANT según los juegos vinculados del miembro).
  */
 export const commands: readonly SlashCommand[] = [
   buscarEquipo,
@@ -29,6 +33,7 @@ export const commands: readonly SlashCommand[] = [
   desvincular,
   eventos,
   leaderboard,
+  perfil,
   sinVincular,
   vincular,
 ];

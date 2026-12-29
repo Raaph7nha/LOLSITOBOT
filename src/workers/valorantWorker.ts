@@ -42,6 +42,8 @@ function sleep(ms: number): Promise<void> {
 interface ValorantCuentaPoller {
   discordId: string;
   puuid: string;
+  /** Riot ID efectivo de VALORANT (`valorant_riot_id` o fallback LoL). */
+  riotId: string;
   gameName: string;
   tagLine: string;
 }
@@ -172,6 +174,21 @@ export class ValorantWorker {
           usuario.puuid || null,
           true,
         );
+
+        // ── Resiliencia ante cambio de nick en Riot (auto-refresco por PUID) ──
+        // Si el historial por name+TAG sale vacío y la cuenta TIENE PUID, es
+        // posible que el Riot ID haya cambiado (HenrikDev responde 404 al
+        // name+TAG antiguo). Se resuelve la identidad vigente por
+        // `by-puuid/account` (el PUID es estable), se refresca
+        // `valorant_riot_id` en la BD (los campos de LoL NO se tocan) y se
+        // reintenta la consulta SIN perder reportes: la deduplicación de
+        // `valorant_match_reports` es `match_id + puuid` y el PUID se
+        // conserva intacto.
+        if (historial.length === 0 && usuario.puuid) {
+          const historialRefrescado = await this.refrescarIdentidadValorant(usuario, context);
+          historial.push(...historialRefrescado);
+        }
+
         // Más recientes primero: si entra el límite por ciclo, se publican
         // los partidos más recientes (el excedente se difiere al próximo ciclo).
         historial.sort((a, b) => b.gameCreation - a.gameCreation);
@@ -304,6 +321,60 @@ export class ValorantWorker {
           error,
         });
       }
+    }
+  }
+
+  /**
+   * Auto-refresco del Riot ID de VALORANT tras un cambio de nick: si el
+   * historial por name+TAG salió vacío y la cuenta tiene PUID, resuelve la
+   * identidad vigente vía HenrikDev `by-puuid/account` (el PUID es estable),
+   * persiste `valorant_riot_id` (NUNCA toca los campos de LoL) y reintenta el
+   * historial con el nuevo name+TAG (`fresh`, para saltarse la caché de la
+   * consulta fallida). Los reportes no se pierden: la deduplicación es
+   * `match_id + puuid` y el PUID se conserva.
+   *
+   * Devuelve el historial reintentado (vacío si la identidad no cambió, la
+   * cuenta ya no existe o la API falló: el llamador continúa el ciclo con el
+   * historial original sin ERROR ruidoso).
+   */
+  private async refrescarIdentidadValorant(
+    usuario: ValorantCuentaPoller,
+    context: BotContext,
+  ): Promise<ValorantMatch[]> {
+    try {
+      const cuenta = await context.valorant.getAccountByPuuid(usuario.puuid);
+      if (!cuenta || !cuenta.gameName || !cuenta.tagLine) return [];
+      const nuevoRiotId = `${cuenta.gameName}#${cuenta.tagLine}`;
+      if (nuevoRiotId.trim().toLowerCase() === usuario.riotId.trim().toLowerCase()) {
+        // Misma identidad: el historial vacío es legítimo (sin partidas
+        // recientes); no se refresca nada.
+        return [];
+      }
+      await context.database.updateValorantRiotId(usuario.discordId, nuevoRiotId);
+      logger.info('[valorant] Riot ID refrescado tras cambio de nick (resuelto por PUID)', {
+        discordId: usuario.discordId,
+        anterior: usuario.riotId,
+        nuevo: nuevoRiotId,
+        puuid: usuario.puuid,
+      });
+      // La identidad vigente queda en memoria para que los reportes del ciclo
+      // usen el name+TAG nuevo (statsDePartida los copia al reporte).
+      usuario.gameName = cuenta.gameName;
+      usuario.tagLine = cuenta.tagLine;
+      usuario.riotId = nuevoRiotId;
+      return await context.valorant.getMatchHistory(
+        cuenta.gameName,
+        cuenta.tagLine,
+        this.options.historyCount,
+        usuario.puuid,
+        true,
+      );
+    } catch (error) {
+      logger.warn('[valorant] Falló el refresco del Riot ID de VALORANT por PUID; se continúa el ciclo', {
+        discordId: usuario.discordId,
+        error,
+      });
+      return [];
     }
   }
 

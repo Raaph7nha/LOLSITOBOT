@@ -68,13 +68,23 @@ export class RiotService {
     );
   }
 
-  /** Account-V1 por PUUID (lo usa el scouting para el Riot ID de un invocador). */
-  async getAccountByPuuid(puuid: string): Promise<RiotAccount> {
+  /**
+   * Account-V1 por PUUID (lo usa el scouting para el Riot ID de un invocador y
+   * el worker de LoL para sincronizar `game_name#tag_line` tras un cambio de
+   * nick: el PUUID es estable, la identidad visible puede cambiar).
+   * `fresh: true` fuerza la consulta saltándose la caché (lo usa el worker en
+   * cada ciclo para detectar cambios de Riot ID sin demora).
+   */
+  async getAccountByPuuid(puuid: string, options: FreshOptions = {}): Promise<RiotAccount> {
     const key = `riot:account-puuid:${this.region}:${puuid}`;
-    return this.cache.getOrSet(key, CACHE_TTL.accountSeconds, () =>
+    return this.cache.getOrSet(
+      key,
+      CACHE_TTL.accountSeconds,
+      () =>
       this.client.requestRegional<RiotAccount>(
         `/riot/account/v1/accounts/by-puuid/${encodeURIComponent(puuid)}`,
       ),
+      { force: options.fresh === true },
     );
   }
 

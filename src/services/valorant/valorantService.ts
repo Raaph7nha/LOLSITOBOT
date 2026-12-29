@@ -241,6 +241,23 @@ interface HenrikMmrV1Response {
   } | null;
 }
 
+/**
+ * Rango competitivo de VALORANT ya normalizado (HenrikDev `v1/mmr`):
+ * `etiqueta` es el texto completo de Riot (`currenttierpatched`, p. ej.
+ * `Gold 2`); `tier`/`rankTier` son el tier legible y los puntos de rango
+ * (RR); `elo` es el MMR numérico (null si la API no lo trae).
+ */
+export interface ValorantRankInfo {
+  /** Etiqueta completa de Riot (`currenttierpatched`); null si no viene. */
+  etiqueta: string | null;
+  /** Tier legible (Iron…Radiant/Unranked). */
+  tier: string;
+  /** Puntos de rango dentro del tier (`ranking_in_tier`). */
+  rankTier: number;
+  /** MMR numérico (`elo`); null si la API no lo trae. */
+  elo: number | null;
+}
+
 /** Servicio para consultar cuentas, partidas y rango de VALORANT vía HenrikDev. */
 export class ValorantService {
   constructor(
@@ -279,6 +296,47 @@ export class ValorantService {
           // Diagnóstico interno: estado HTTP exacto + endpoint consultado
           // (404 = cuenta inexistente → null; 429/401/red → se propaga).
           logger.warn('HenrikDev rechazó la validación de cuenta de VALORANT', {
+            endpoint: error.endpoint,
+            status: error.status,
+            kind: error.kind,
+            detail: error.detail,
+          });
+          if (error.status === 404) return null;
+        }
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * Resuelve la identidad ACTUAL de una cuenta de VALORANT a partir de su
+   * PUUID universal (`GET /valorant/v1/by-puuid/account/{puuid}`): sobrevive
+   * a los cambios de nick en Riot (el PUUID no cambia, el `Nombre#TAG` sí).
+   *
+   * La usa el poller (`valorantWorker`) cuando el historial por name+TAG
+   * devuelve 404/vacío: refresca `linked_users.valorant_riot_id` con la
+   * identidad vigente y reintenta la consulta SIN perder reportes (la dedup
+   * de partidas es `match_id + puuid`, y el PUUID permanece estable).
+   *
+   * Devuelve null si HenrikDev confirma 404 (PUID inexistente); los errores
+   * de red/API se propagan para que el llamador decida el best-effort.
+   */
+  async getAccountByPuuid(puuid: string): Promise<RiotAccount | null> {
+    const endpoint = `/valorant/v1/by-puuid/account/${encodeURIComponent(puuid)}`;
+    const key = `henrik:account-puuid:${puuid}`;
+    return this.cache.getOrSet(key, CACHE_TTL.accountSeconds, async () => {
+      try {
+        const response = await this.client.request<HenrikAccountV1Response>(endpoint);
+        const data = response?.data;
+        if (!data?.puuid) return null;
+        return {
+          puuid: data.puuid,
+          gameName: data.name ?? '',
+          tagLine: data.tag ?? '',
+        };
+      } catch (error) {
+        if (error instanceof RiotApiError) {
+          logger.warn('HenrikDev rechazó la consulta de cuenta de VALORANT por PUUID', {
             endpoint: error.endpoint,
             status: error.status,
             kind: error.kind,
@@ -366,7 +424,7 @@ export class ValorantService {
   async getPlayerRank(
     gameName: string,
     tagLine: string,
-  ): Promise<{ tier: string; rankTier: number } | null> {
+  ): Promise<ValorantRankInfo | null> {
     const endpoint = `/valorant/v1/mmr/${this.affinity}/${encodeURIComponent(gameName)}/${encodeURIComponent(tagLine)}`;
     const key = `henrik:mmr:${this.affinity}:${gameName.toLowerCase()}:${tagLine.toLowerCase()}`;
     return this.cache.getOrSet(key, CACHE_TTL.leagueSeconds, async () => {
@@ -375,12 +433,43 @@ export class ValorantService {
         const data = response?.data;
         if (!data || typeof data.currenttier !== 'number') return null;
         return {
+          etiqueta: data.currenttierpatched?.trim() || null,
           tier: this.rankTierToString(data.currenttier),
           rankTier: data.ranking_in_tier ?? 0,
+          elo: typeof data.elo === 'number' && Number.isFinite(data.elo) ? data.elo : null,
         };
       } catch (error) {
         if (error instanceof RiotApiError && error.status === 404) return null;
         logger.error('Error al obtener rango de Valorant (HenrikDev)', { gameName, tagLine, error });
+        return null;
+      }
+    });
+  }
+
+  /**
+   * MMR competitivo por PUUID universal (`GET
+   * /valorant/v1/by-puuid/mmr/{affinity}/{puuid}`): sobrevive a cambios de
+   * nick en Riot (el PUUID es estable). Lo prefiere `/perfil` cuando la
+   * cuenta tiene PUID; devuelve null si no tiene rango / la API falla (nunca
+   * lanza).
+   */
+  async getPlayerRankByPuuid(puuid: string): Promise<ValorantRankInfo | null> {
+    const endpoint = `/valorant/v1/by-puuid/mmr/${this.affinity}/${encodeURIComponent(puuid)}`;
+    const key = `henrik:mmr-puuid:${this.affinity}:${puuid}`;
+    return this.cache.getOrSet(key, CACHE_TTL.leagueSeconds, async () => {
+      try {
+        const response = await this.client.request<HenrikMmrV1Response>(endpoint);
+        const data = response?.data;
+        if (!data || typeof data.currenttier !== 'number') return null;
+        return {
+          etiqueta: data.currenttierpatched?.trim() || null,
+          tier: this.rankTierToString(data.currenttier),
+          rankTier: data.ranking_in_tier ?? 0,
+          elo: typeof data.elo === 'number' && Number.isFinite(data.elo) ? data.elo : null,
+        };
+      } catch (error) {
+        if (error instanceof RiotApiError && error.status === 404) return null;
+        logger.error('Error al obtener rango de Valorant por PUUID (HenrikDev)', { puuid, error });
         return null;
       }
     });

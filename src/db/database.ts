@@ -1043,6 +1043,43 @@ export class BotDatabase {
   }
 
   /**
+   * Sincroniza SOLO la identidad de LoL (`game_name`/`tag_line`) de un vínculo
+   * existente desde Account-V1 por PUUID (`riot/account/v1/accounts/by-puuid`):
+   * cuando el usuario cambia su Riot ID en Riot, el worker de LoL detecta la
+   * diferencia y la persiste SIN tocar los campos de VALORANT
+   * (`valorant_riot_id`/`valorant_puuid`/`valorant_enabled`), el historial de
+   * partidas ni los rangos. No reinicia `link_dm_notified_at` ni cambia la
+   * atribución de vinculación (a diferencia de `updateLinkedUserIdentity`).
+   */
+  async syncLoLIdentity(discordId: string, gameName: string, tagLine: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE linked_users
+        SET game_name = $1, tag_line = $2
+        WHERE discord_id = $3
+          AND (game_name IS DISTINCT FROM $1 OR tag_line IS DISTINCT FROM $2)`,
+      [gameName, tagLine, discordId],
+    );
+  }
+
+  /**
+   * Refresca SOLO el Riot ID de VALORANT (`valorant_riot_id`) tras un cambio de
+   * nick detectado por el poller vía HenrikDev (`by-puuid/account`): nunca toca
+   * los datos de LoL (`game_name`/`tag_line`/`puuid`), ni `valorant_puuid`
+   * (estable), ni `valorant_enabled`. Los reportes existentes NO se pierden:
+   * la deduplicación de `valorant_match_reports` es `match_id + puuid` y el
+   * PUUID permanece intacto.
+   */
+  async updateValorantRiotId(discordId: string, valorantRiotId: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE linked_users
+        SET valorant_riot_id = $1
+        WHERE discord_id = $2
+          AND valorant_riot_id IS DISTINCT FROM $1`,
+      [valorantRiotId, discordId],
+    );
+  }
+
+  /**
    * Usuarios vinculados a los que aún no se les ha intentado notificar por DM
    * la confirmación (`link_dm_notified_at IS NULL`). Lo consume el backfill
    * de arranque de linkNotificationService.

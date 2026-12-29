@@ -75,7 +75,9 @@ export function createAppServices(config: AppConfig): AppServices {
     valorantClient,
     ddragon,
     accounts: new AccountService(database, riot, config.matchHistoryCount, valorant),
-    profiles: new ProfileService(riot),
+    // Perfil multi-juego de `/perfil`: LoL (Riot/Data Dragon) + VALORANT
+    // (HenrikDev/valorant-api.com + caché local de Neon).
+    profiles: new ProfileService(riot, database, valorant),
     duos: new DuoService(riot),
     leaderboards: new LeaderboardService(database, riot),
     builds: new BuildService(cache, ddragon, opgg, config.lolLocale),
