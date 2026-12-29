@@ -16,10 +16,13 @@ const MEDALLAS = ['🥇', '🥈', '🥉'] as const;
  * independiente):
  *
  * - Encabezado con el usuario de Discord (autor + avatar) y las Riot IDs
- *   vinculadas (`LoL` y/o `VALORANT`).
+ *   vinculadas (`LoL Principal`, `LoL Secundaria` si existe, y `VALORANT` si
+ *   existe).
  * - Bloque **League of Legends** (solo si tiene LoL vinculado): rango
  *   Solo/Dúo y Flex con winrate, y top 3 campeones más jugados
  *   (`champion-mastery-v4` + Data Dragon para nombres e iconos).
+ * - Rango de la cuenta **LoL Secundaria** (solo si existe): Solo/Dúo de la
+ *   cuenta secundaria (el Top 3 de campeones es solo de la Principal).
  * - Bloque **VALORANT** (solo si tiene VALORANT vinculado): rango actual
  *   (MMR) y top 3 agentes más jugados (caché local/HenrikDev +
  *   valorant-api.com para nombres y `displayIcon`).
@@ -36,7 +39,7 @@ export async function buildGameProfileEmbed(
   objetivo: User,
   ddragon: DdragonService,
 ): Promise<EmbedBuilder> {
-  const { account, lol, valorant } = profile;
+  const { account, lol, lolSecundaria, valorant } = profile;
 
   // ── Data Dragon (best-effort: versión + catálogo de campeones) ──
   let version: string | null = null;
@@ -56,7 +59,10 @@ export async function buildGameProfileEmbed(
   // ── Encabezado: usuario de Discord + Riot IDs vinculadas ──
   const nombreDiscord = objetivo.globalName ?? objetivo.username;
   const lineasIdentidad: string[] = [];
-  if (lol) lineasIdentidad.push(`🎮 **LoL:** **${escapeMarkdown(lol.riotId)}**`);
+  if (lol) lineasIdentidad.push(`🎮 **LoL Principal:** **${escapeMarkdown(lol.riotId)}**`);
+  if (lolSecundaria) {
+    lineasIdentidad.push(`🎮 **LoL Secundaria:** **${escapeMarkdown(lolSecundaria.riotId)}**`);
+  }
   if (valorant) lineasIdentidad.push(`🎯 **VALORANT:** **${escapeMarkdown(valorant.riotId)}**`);
 
   const titulo =
@@ -106,6 +112,21 @@ export async function buildGameProfileEmbed(
         .join('\n');
     }
     embed.addFields({ name: '🏆 Top 3 campeones más jugados', value: masteryValue, inline: false });
+  }
+
+  // ── Rango de la cuenta LoL Secundaria (solo si existe) ──
+  if (lolSecundaria) {
+    let valor: string;
+    if (!lolSecundaria.ranks) {
+      valor = 'No se pudo consultar el rango ahora mismo.';
+    } else {
+      const solo = lolSecundaria.ranks.solo;
+      valor =
+        solo.tier
+          ? `**${formatRankLabel(solo)}** · ${solo.leaguePoints} LP\n${formatSeasonRecord(solo)}`
+          : 'Sin clasificar\nSin partidas clasificatorias esta temporada.';
+    }
+    embed.addFields({ name: '♻️ LoL Secundaria (Solo/Dúo)', value: valor, inline: true });
   }
 
   // ── Bloque VALORANT (solo si tiene VALORANT vinculado) ──

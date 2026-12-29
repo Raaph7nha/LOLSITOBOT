@@ -66,6 +66,21 @@ export class AccountAlreadyLinkedError extends AppError {
   }
 }
 
+/**
+ * El mismo PUID no puede ocupar dos slots de LoL del MISMO miembro: la
+ * cuenta LoL Principal y la cuenta LoL Secundaria deben ser cuentas Riot
+ * distintas (deduplicación exigida por el soporte de 2 cuentas de LoL).
+ */
+export class LolSameAccountInBothSlotsError extends AppError {
+  constructor(slot: 'principal' | 'secundaria') {
+    super(
+      slot === 'principal'
+        ? 'Esa cuenta ya está registrada como tu **LoL Secundaria**. El slot de **LoL Principal** es para otra cuenta Riot distinta: no se puede registrar la misma cuenta en ambos slots de LoL.'
+        : 'Esa cuenta ya está registrada como tu **LoL Principal**. El slot de **LoL Secundaria** es para otra cuenta Riot distinta: no se puede registrar la misma cuenta en ambos slots de LoL.',
+    );
+  }
+}
+
 export class NotLinkedError extends AppError {
   constructor(discordId: string) {
     super(

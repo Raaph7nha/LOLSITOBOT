@@ -62,6 +62,19 @@ export interface LinkedAccount {
    * conserve `valorant_riot_id`.
    */
   valorantEnabled: boolean;
+  /**
+   * PUID universal de la cuenta SECUNDARIA de LoL del miembro
+   * (`linked_users.lol_secondary_puuid`); null = sin segunda cuenta de LoL.
+   * La cuenta principal de LoL (`puuid`/`game_name`/`tag_line`) permanece
+   * intacta: todas las vinculaciones existentes siguen siendo automáticamente
+   * el LoL Principal. Un mismo miembro no puede registrar el mismo PUID en
+   * ambos slots de LoL.
+   */
+  lolSecondaryPuuid: string | null;
+  /** Riot ID (nombre) de la cuenta secundaria de LoL; null = sin secundaria. */
+  lolSecondaryGameName: string | null;
+  /** TAG de la cuenta secundaria de LoL; null = sin secundaria. */
+  lolSecondaryTagLine: string | null;
 }
 
 /**
@@ -151,6 +164,13 @@ export interface MatchReportPayload extends MatchPerformance {
   puuid: string;
   riotId: string;
   streak: StreakInfo | null;
+  /**
+   * true = la partida corresponde a la cuenta SECUNDARIA de LoL del miembro
+   * (`lol_secondary_puuid`); el embed lo aclara para no confundirla con la
+   * cuenta Principal. Ausente/false = cuenta Principal (retrocompatible con
+   * payloads ya guardados en `match_reports.payload_json`).
+   */
+  cuentaSecundaria?: boolean;
 }
 
 export type RankChangeKind =

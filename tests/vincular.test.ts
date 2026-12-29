@@ -9,17 +9,14 @@ function choicesDeJuego(json: ReturnType<typeof vincularData.toJSON>): Array<{ n
 }
 
 describe('/vincular: opciones del comando `juego`', () => {
-  it('usa las etiquetas limpias Ambos (LoL y VALORANT) / Solo LoL / Solo VALORANT', () => {
+  it('expone los 4 slots: LoL (Principal), LoL (Secundaria), VALORANT y Ambos', () => {
     const choices = choicesDeJuego(vincularData.toJSON());
     expect(choices).toEqual([
-      { name: 'Ambos (LoL y VALORANT)', value: 'ambos' },
-      { name: 'Solo LoL', value: 'lol' },
-      { name: 'Solo VALORANT', value: 'valorant' },
+      { name: 'LoL (Principal)', value: 'lol' },
+      { name: 'LoL (Secundaria)', value: 'lol_secundaria' },
+      { name: 'VALORANT', value: 'valorant' },
+      { name: 'Ambos (LoL Principal + VALORANT)', value: 'ambos' },
     ]);
-    // Ninguna etiqueta vuelve a decir "cuenta principal" ni "cuenta secundaria".
-    for (const choice of choices) {
-      expect(choice.name).not.toMatch(/principal|secundaria/i);
-    }
   });
 
   it('mantiene la opción `riot_id` obligatoria y `usuario` opcional', () => {

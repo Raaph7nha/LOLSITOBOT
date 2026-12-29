@@ -71,6 +71,17 @@ export interface BloqueLolPerfil {
   masteries: ChampionMastery[] | null;
 }
 
+/**
+ * Bloque LoL Secundaria del perfil (null = sin cuenta secundaria vinculada):
+ * solo se muestra el rango (el Top 3 de campeones y el rol automático siguen
+ * siendo exclusivamente de la cuenta Principal).
+ */
+export interface BloqueLolSecundariaPerfil {
+  riotId: string;
+  /** Rangos Solo/Dúo + Flex; null si League-V4 falló (degrada con mensaje). */
+  ranks: RankSet | null;
+}
+
 /** Bloque VALORANT del perfil (null = sin cuenta VALORANT vinculada). */
 export interface BloqueValorantPerfil {
   riotId: string;
@@ -87,6 +98,8 @@ export interface GameProfileData {
   account: LinkedAccount;
   /** null = el miembro no tiene cuenta de LoL vinculada. */
   lol: BloqueLolPerfil | null;
+  /** null = el miembro no tiene cuenta LoL Secundaria vinculada. */
+  lolSecundaria: BloqueLolSecundariaPerfil | null;
   /** null = el miembro no tiene cuenta de VALORANT vinculada. */
   valorant: BloqueValorantPerfil | null;
 }
@@ -146,16 +159,23 @@ export class ProfileService {
   async getGameProfile(account: LinkedAccount): Promise<GameProfileData> {
     const tieneLol =
       account.puuid !== null && account.gameName !== null && account.tagLine !== null;
+    // Cuenta LoL Secundaria: slot independiente (`lol_secondary_*`); solo se
+    // muestra su rango (los roles y el Top 3 son de la cuenta Principal).
+    const tieneLolSecundaria =
+      account.lolSecondaryPuuid !== null &&
+      account.lolSecondaryGameName !== null &&
+      account.lolSecondaryTagLine !== null;
     // VALORANT "vinculado" = opt-in del poller (`valorant_enabled`, marcado por
     // `/vincular` con `juego: valorant` o `juego: ambos`) o cuenta propia.
     const tieneValorant = account.valorantEnabled === true || account.valorantRiotId !== null;
 
-    const [lol, valorant] = await Promise.all([
+    const [lol, lolSecundaria, valorant] = await Promise.all([
       tieneLol ? this.buildLolBlock(account) : Promise.resolve(null),
+      tieneLolSecundaria ? this.buildLolSecundariaBlock(account) : Promise.resolve(null),
       tieneValorant ? this.buildValorantBlock(account) : Promise.resolve(null),
     ]);
 
-    return { account, lol, valorant };
+    return { account, lol, lolSecundaria, valorant };
   }
 
   /** Bloque LoL: invocador + rangos + top 3 maestrías (todo best-effort). */
@@ -193,6 +213,26 @@ export class ProfileService {
       ranks: ranksResult.status === 'fulfilled' ? ranksResult.value : null,
       masteries: masteriesResult.status === 'fulfilled' ? masteriesResult.value : null,
     };
+  }
+
+  /**
+   * Bloque LoL Secundaria: solo el rango Solo/Dúo + Flex de la cuenta
+   * secundaria (`lol_secondary_puuid`). Best-effort: si League-V4 falla, el
+   * bloque degrada con un mensaje claro sin romper el resto del perfil.
+   */
+  private async buildLolSecundariaBlock(
+    account: LinkedAccount,
+  ): Promise<BloqueLolSecundariaPerfil> {
+    const puuid = account.lolSecondaryPuuid as string;
+    const riotId = `${account.lolSecondaryGameName}#${account.lolSecondaryTagLine}`;
+    const ranks = await this.riot.getRankSet(puuid).catch((error: unknown) => {
+      logger.warn('No se pudo consultar el rango de la cuenta LoL secundaria para el perfil', {
+        discordId: account.discordId,
+        error,
+      });
+      return null;
+    });
+    return { riotId, ranks };
   }
 
   /**

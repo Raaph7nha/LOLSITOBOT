@@ -45,6 +45,14 @@ export async function buildMatchReportEmbed(
   const resultEmoji = payload.win ? '🏆' : '💀';
   const resultText = payload.win ? 'Victoria' : 'Derrota';
 
+  // Aclaración cuando la partida corresponde a la cuenta LoL SECUNDARIA del
+  // miembro (payload.cuentaSecundaria; ausente = cuenta Principal,
+  // retrocompatible con reportes históricos).
+  const descripcion =
+    payload.cuentaSecundaria === true
+      ? `**${flame.title}**\n${flame.text}\n♻️ Reporte de tu cuenta LoL **secundaria** (${escapeMarkdown(payload.riotId)}).`
+      : `**${flame.title}**\n${flame.text}`;
+
   const embed = new EmbedBuilder()
     .setColor(payload.win ? COLORS.win : COLORS.loss)
     .setAuthor({
@@ -52,7 +60,7 @@ export async function buildMatchReportEmbed(
       iconURL: champion?.iconUrl ?? undefined,
     })
     .setTitle(`${resultEmoji} ${resultText} · ${queueLabel(payload.queueId)}`)
-    .setDescription(`**${flame.title}**\n${flame.text}`)
+    .setDescription(descripcion)
     .setThumbnail(champion?.iconUrl ?? null)
     .addFields(
       {
@@ -164,6 +172,8 @@ export async function buildGroupMatchReportEmbed(
     const markers: string[] = [];
     if (p === mvp) markers.push('🌟 MVP');
     if (p === scapegoat && p !== mvp) markers.push('🪦 Ancla');
+    // Aclaración de cuenta LoL secundaria (retrocompatible: ausente = Principal).
+    if (p.payload.cuentaSecundaria === true) markers.push('♻️ Secundaria');
     const name = `${escapeMarkdown(p.championName)} · ${escapeMarkdown(p.payload.riotId)}${
       markers.length > 0 ? ` — ${markers.join(' · ')}` : ''
     }`;

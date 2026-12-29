@@ -110,16 +110,17 @@ describe('textos DM multi-juego (LoL / VALORANT / Ambos)', () => {
     expect(texto).toContain('Ambos');
   });
 
-  it('la plantilla unificada explica las tres opciones de juego y las cuentas separadas', () => {
+  it('la plantilla unificada explica los slots de juego y las cuentas separadas', () => {
     const texto = buildLinkReminderText('Faker');
-    expect(texto).toContain('Solo LoL');
-    expect(texto).toContain('Solo VALORANT');
-    expect(texto).toContain('Ambos (LoL y VALORANT)');
+    expect(texto).toContain('LoL (Principal)');
+    expect(texto).toContain('LoL (Secundaria)');
+    expect(texto).toContain('VALORANT');
+    expect(texto).toContain('Ambos (LoL Principal + VALORANT)');
     expect(texto).toContain('/vincular Nombre#TAG');
     expect(texto).toContain('cuentas distintas');
     expect(texto).toContain('separado');
     expect(texto).toContain('ninguna sobrescribe');
-    expect(texto).toContain('juego: Solo LoL` y `juego: Solo VALORANT');
+    expect(texto).toContain('juego: LoL (Principal)` y `juego: VALORANT');
     expect(texto).toContain('Faker');
   });
 

@@ -5,6 +5,10 @@ import type { RiotService } from '../src/services/riot/riotService.js';
 import type { ValorantService } from '../src/services/valorant/valorantService.js';
 import type { LinkedAccount, LinkedUser, RankSet } from '../src/types/app.js';
 import type { RankSnapshot } from '../src/types/riot.js';
+import {
+  AccountAlreadyLinkedError,
+  LolSameAccountInBothSlotsError,
+} from '../src/utils/errors.js';
 
 /**
  * Pruebas de AISLAMIENTO de `AccountService` (LoL ↔ VALORANT) con una base de
@@ -21,6 +25,15 @@ import type { RankSnapshot } from '../src/types/riot.js';
  */
 
 interface FilaFake extends LinkedAccount {}
+
+/** Campos neutros del slot secundario de LoL para filas nuevas. */
+function secundariasNeutras() {
+  return {
+    lolSecondaryPuuid: null,
+    lolSecondaryGameName: null,
+    lolSecondaryTagLine: null,
+  };
+}
 
 /** BD falsa en memoria con la semántica relevante de `linked_users`. */
 class FalsoBaseDatos {
@@ -80,6 +93,12 @@ class FalsoBaseDatos {
     const existente = this.filas.get(usuario.discordId) ?? null;
     const conservaValorant =
       preserveValorantSecondary && (existente?.valorantRiotId ?? null) !== null;
+    // El slot secundario de LoL es independiente: sobrevive a la
+    // re-vinculación de la cuenta Principal (igual que la BD real), salvo
+    // que la nueva Principal tenga el MISMO PUID (entonces se limpia).
+    const conservaSecundaria =
+      existente?.lolSecondaryPuuid != null &&
+      existente.lolSecondaryPuuid !== usuario.puuid;
     this.filas.set(usuario.discordId, {
       discordId: usuario.discordId,
       puuid: usuario.puuid,
@@ -93,6 +112,13 @@ class FalsoBaseDatos {
       valorantRiotId: conservaValorant ? existente!.valorantRiotId : null,
       valorantPuuid: conservaValorant ? existente!.valorantPuuid : null,
       valorantEnabled: false,
+      ...(conservaSecundaria
+        ? {
+            lolSecondaryPuuid: existente!.lolSecondaryPuuid,
+            lolSecondaryGameName: existente!.lolSecondaryGameName,
+            lolSecondaryTagLine: existente!.lolSecondaryTagLine,
+          }
+        : secundariasNeutras()),
     });
   }
 
@@ -122,7 +148,54 @@ class FalsoBaseDatos {
       valorantRiotId,
       valorantPuuid,
       valorantEnabled: true,
+      ...secundariasNeutras(),
     });
+  }
+
+  // ── Slot secundario de LoL (espejo de `BotDatabase`) ──
+
+  async getLinkedDiscordIdByLolSecondaryPuuid(puuid: string): Promise<string | null> {
+    for (const fila of this.filas.values()) {
+      if (fila.lolSecondaryPuuid === puuid) return fila.discordId;
+    }
+    return null;
+  }
+
+  async upsertLolSecondaryAccount(
+    discordId: string,
+    puuid: string,
+    gameName: string,
+    tagLine: string,
+  ): Promise<void> {
+    const existente = this.filas.get(discordId);
+    if (existente) {
+      existente.lolSecondaryPuuid = puuid;
+      existente.lolSecondaryGameName = gameName;
+      existente.lolSecondaryTagLine = tagLine;
+      return;
+    }
+    this.filas.set(discordId, {
+      discordId,
+      puuid: null,
+      gameName: null,
+      tagLine: null,
+      historyInitialized: false,
+      linkedAt: new Date().toISOString(),
+      linkedByDiscordId: null,
+      linkDmNotifiedAt: null,
+      alertMode: 'normal',
+      valorantRiotId: null,
+      valorantPuuid: null,
+      valorantEnabled: false,
+      lolSecondaryPuuid: puuid,
+      lolSecondaryGameName: gameName,
+      lolSecondaryTagLine: tagLine,
+    });
+  }
+
+  async insertMatchReport(): Promise<boolean> {
+    // No-op: las líneas base no afectan estas pruebas de aislamiento.
+    return true;
   }
 
   async getRankState(): Promise<null> {
@@ -299,5 +372,56 @@ describe('AccountService: aislamiento LoL ↔ VALORANT en /vincular', () => {
     expect(cuenta?.puuid).toBe('pu-nuevo');
     expect(cuenta?.valorantRiotId).toBe('Aparte#LA1');
     expect(cuenta?.valorantEnabled).toBe(true);
+  });
+});
+
+describe('AccountService: cuenta LoL Secundaria (slot independiente)', () => {
+  it('juego: lol_secundaria guarda la secundaria SIN tocar el Principal ni VALORANT', async () => {
+    const { servicio, bd } = crearServicios();
+    await servicio.linkAccount('dc1', 'Faker#KR1', 'dc1', { clearValorantSecondary: false });
+    await servicio.linkValorantSecondary('dc1', 'OtroNick#LA1', 'dc1');
+
+    await servicio.linkLolSecondary('dc1', 'Secu#EUW1', 'dc1');
+
+    const cuenta = await bd.getLinkedAccountByDiscordId('dc1');
+    // Slot secundario poblado.
+    expect(cuenta?.lolSecondaryPuuid).toBe('pu-secu');
+    expect(cuenta?.lolSecondaryGameName).toBe('Secu');
+    expect(cuenta?.lolSecondaryTagLine).toBe('EUW1');
+    // LoL Principal intacto (retrocompatibilidad: sigue siendo el Principal).
+    expect(cuenta?.puuid).toBe('pu-faker');
+    expect(cuenta?.gameName).toBe('Faker');
+    // VALORANT intacto.
+    expect(cuenta?.valorantRiotId).toBe('OtroNick#LA1');
+    expect(cuenta?.valorantEnabled).toBe(true);
+  });
+
+  it('el mismo PUID no puede ocupar Principal y Secundaria del mismo miembro', async () => {
+    const { servicio } = crearServicios();
+    await servicio.linkAccount('dc2', 'Faker#KR1', 'dc2', { clearValorantSecondary: false });
+
+    await expect(servicio.linkLolSecondary('dc2', 'Faker#KR1', 'dc2')).rejects.toThrow(
+      LolSameAccountInBothSlotsError,
+    );
+  });
+
+  it('un PUID que ya es el Principal de otro miembro se rechaza como secundaria', async () => {
+    const { servicio } = crearServicios();
+    await servicio.linkAccount('dc3', 'Faker#KR1', 'dc3', { clearValorantSecondary: false });
+
+    await expect(servicio.linkLolSecondary('dc4', 'Faker#KR1', 'dc4')).rejects.toThrow(
+      AccountAlreadyLinkedError,
+    );
+  });
+
+  it('re-vincular la MISMA cuenta secundaria es idempotente (mismo slot)', async () => {
+    const { servicio, bd } = crearServicios();
+    await servicio.linkAccount('dc5', 'Faker#KR1', 'dc5', { clearValorantSecondary: false });
+    await servicio.linkLolSecondary('dc5', 'Secu#EUW1', 'dc5');
+    await servicio.linkLolSecondary('dc5', 'Secu#EUW1', 'dc5');
+
+    const cuenta = await bd.getLinkedAccountByDiscordId('dc5');
+    expect(cuenta?.lolSecondaryPuuid).toBe('pu-secu');
+    expect(cuenta?.puuid).toBe('pu-faker');
   });
 });

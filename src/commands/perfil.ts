@@ -34,18 +34,21 @@ export async function execute(
   const cuenta = await context.accounts.findLinkedAccount(objetivo.id);
   const tieneLol =
     cuenta !== null && cuenta.puuid !== null && cuenta.gameName !== null && cuenta.tagLine !== null;
+  // Cuenta LoL Secundaria (slot independiente): también cuenta como vínculo.
+  const tieneLolSecundaria =
+    cuenta !== null && cuenta.lolSecondaryPuuid !== null;
   // VALORANT vinculado = opt-in del poller (`valorant_enabled`, marcado por
   // `/vincular` con `juego: valorant` o `juego: ambos`) o cuenta propia.
   const tieneValorant =
     cuenta !== null && (cuenta.valorantEnabled === true || cuenta.valorantRiotId !== null);
 
-  if (!cuenta || (!tieneLol && !tieneValorant)) {
+  if (!cuenta || (!tieneLol && !tieneLolSecundaria && !tieneValorant)) {
     const nombre = objetivo.globalName ?? objetivo.username;
     await interaction.editReply({
       content: [
         `🔗 **${nombre}** no tiene ninguna cuenta de Riot vinculada.`,
         '',
-        'Usa `/vincular Nombre#TAG` para conectar tu cuenta: con la opción `juego` puedes elegir **Solo LoL**, **Solo VALORANT** o **Ambos**.',
+        'Usa `/vincular Nombre#TAG` para conectar tu cuenta: con la opción `juego` puedes elegir **LoL (Principal)**, **LoL (Secundaria)**, **VALORANT** o **Ambos (LoL Principal + VALORANT)**.',
         'También puedes responder al bot por DM con tu Riot ID (formato `Nombre#TAG`).',
       ].join('\n'),
       allowedMentions: { parse: [] },

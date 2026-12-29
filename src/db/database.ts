@@ -454,6 +454,16 @@ ALTER TABLE linked_users ALTER COLUMN tag_line DROP NOT NULL;
 ALTER TABLE linked_users ADD COLUMN IF NOT EXISTS valorant_enabled BOOLEAN NOT NULL DEFAULT FALSE;
 UPDATE linked_users SET valorant_enabled = TRUE WHERE valorant_riot_id IS NOT NULL AND valorant_enabled = FALSE;
 
+-- Cuenta SECUNDARIA de LoL (hasta 2 cuentas de LoL + 1 de VALORANT por
+-- usuario). Columnas independientes del slot principal (puuid,
+-- game_name, tag_line) y de VALORANT (valorant_riot_id,
+-- valorant_puuid): toda vinculación existente sigue siendo automáticamente
+-- el LoL Principal sin re-vincular. NULL = sin cuenta secundaria.
+-- Migración segura e idempotente: ADD COLUMN IF NOT EXISTS + DEFAULT NULL.
+ALTER TABLE linked_users ADD COLUMN IF NOT EXISTS lol_secondary_puuid TEXT DEFAULT NULL;
+ALTER TABLE linked_users ADD COLUMN IF NOT EXISTS lol_secondary_game_name TEXT DEFAULT NULL;
+ALTER TABLE linked_users ADD COLUMN IF NOT EXISTS lol_secondary_tag_line TEXT DEFAULT NULL;
+
 -- Índice para búsquedas eficientes de Valorant por puuid y status pendiente.
 CREATE INDEX IF NOT EXISTS idx_valorant_match_reports_puuid_status
   ON valorant_match_reports (puuid, status);
@@ -515,6 +525,9 @@ interface LinkedUserRecord {
   valorant_riot_id: string | null;
   valorant_puuid: string | null;
   valorant_enabled: boolean;
+  lol_secondary_puuid: string | null;
+  lol_secondary_game_name: string | null;
+  lol_secondary_tag_line: string | null;
 }
 
 interface PendingDigestEventRecord {
@@ -932,7 +945,8 @@ export class BotDatabase {
 
   /**
    * Discord IDs de TODOS los miembros vinculados a algún juego (visión
-   * MULTI-JUEGO): cuenta de LoL (`puuid`/`game_name`) O cuenta de VALORANT
+   * MULTI-JUEGO): cuenta de LoL Principal (`puuid`/`game_name`), cuenta de LoL
+   * Secundaria (`lol_secondary_puuid`) O cuenta de VALORANT
    * (`valorant_riot_id` / `valorant_enabled = TRUE`). A diferencia de
    * `listLinkedUsers` (vista exclusiva de LoL que excluye las filas
    * solo-VALORANT), aquí cuentan como vinculados tanto los miembros con
@@ -945,6 +959,7 @@ export class BotDatabase {
       `SELECT discord_id FROM linked_users
         WHERE puuid IS NOT NULL
            OR game_name IS NOT NULL
+           OR lol_secondary_puuid IS NOT NULL
            OR valorant_riot_id IS NOT NULL
            OR valorant_enabled = TRUE`,
     );
@@ -982,6 +997,11 @@ export class BotDatabase {
    * alertas). En false (flujo `juego: ambos`) la fila nueva nace sin
    * `valorant_riot_id`/`valorant_puuid`: la misma cuenta rige para ambos
    * juegos y cualquier cuenta de VALORANT previa distinta se limpia.
+   *
+   * La cuenta SECUNDARIA de LoL (`lol_secondary_*`) es un slot independiente:
+   * sobrevive a la re-vinculación de la cuenta Principal (se restaura en la
+   * fila nueva), salvo que la nueva Principal tenga el MISMO PUID que la
+   * secundaria (caso bloqueado antes por `AccountService`).
    */
   async replaceLinkedAccount(
     usuario: Omit<
@@ -994,6 +1014,9 @@ export class BotDatabase {
       | 'valorantRiotId'
       | 'valorantPuuid'
       | 'valorantEnabled'
+      | 'lolSecondaryPuuid'
+      | 'lolSecondaryGameName'
+      | 'lolSecondaryTagLine'
     >,
     ranks: RankSnapshot[],
     baselineMatchIds: string[],
@@ -1032,6 +1055,27 @@ export class BotDatabase {
           await client.query(
             'UPDATE linked_users SET valorant_riot_id = $1, valorant_puuid = $2 WHERE discord_id = $3',
             [existing.valorantRiotId, existing.valorantPuuid, usuario.discordId],
+          );
+        }
+        // El slot secundario de LoL es independiente del slot principal: se
+        // conserva al re-vincular la cuenta Principal (nunca se borra por
+        // cambiar de cuenta principal). Si la nueva Principal coincide con el
+        // PUID de la secundaria, esta se limpia (evita el mismo PUID en ambos
+        // slots; `AccountService` ya lo impide antes de llegar aquí).
+        if (
+          existing.lolSecondaryPuuid &&
+          existing.lolSecondaryGameName &&
+          existing.lolSecondaryTagLine &&
+          existing.lolSecondaryPuuid !== usuario.puuid
+        ) {
+          await client.query(
+            'UPDATE linked_users SET lol_secondary_puuid = $1, lol_secondary_game_name = $2, lol_secondary_tag_line = $3 WHERE discord_id = $4',
+            [
+              existing.lolSecondaryPuuid,
+              existing.lolSecondaryGameName,
+              existing.lolSecondaryTagLine,
+              usuario.discordId,
+            ],
           );
         }
       }
@@ -1238,6 +1282,111 @@ export class BotDatabase {
       [puuid],
     );
     return rows[0] ? this.mapLinkedUser(rows[0]) : null;
+  }
+
+  // ── Cuenta secundaria de LoL (`lol_secondary_*`) ─────────────────────────
+
+  /**
+   * Dueño actual del PUID registrado como cuenta SECUNDARIA de LoL
+   * (deduplicación: una misma cuenta no puede ser secundaria de dos miembros).
+   * Devuelve solo el `discord_id` del dueño: funciona también para filas
+   * solo-VALORANT que tienen una secundaria de LoL (sin cuenta Principal).
+   */
+  async getLinkedDiscordIdByLolSecondaryPuuid(puuid: string): Promise<string | null> {
+    const rows = await this.selectRows<{ discord_id: string }>(
+      'SELECT discord_id FROM linked_users WHERE lol_secondary_puuid = $1',
+      [puuid],
+    );
+    return rows[0]?.discord_id ?? null;
+  }
+
+  /**
+   * Guarda (o actualiza) la cuenta SECUNDARIA de LoL de un miembro
+   * (`lol_secondary_puuid`/`lol_secondary_game_name`/`lol_secondary_tag_line`)
+   * SIN tocar el slot principal de LoL ni el de VALORANT. Si el miembro aún
+   * no tiene fila, la crea (caso: vinculado solo a VALORANT que además añade
+   * una cuenta secundaria de LoL).
+   */
+  async upsertLolSecondaryAccount(
+    discordId: string,
+    puuid: string,
+    gameName: string,
+    tagLine: string,
+  ): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO linked_users
+         (discord_id, lol_secondary_puuid, lol_secondary_game_name, lol_secondary_tag_line, linked_at)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (discord_id) DO UPDATE SET
+         lol_secondary_puuid = EXCLUDED.lol_secondary_puuid,
+         lol_secondary_game_name = EXCLUDED.lol_secondary_game_name,
+         lol_secondary_tag_line = EXCLUDED.lol_secondary_tag_line`,
+      [discordId, puuid, gameName, tagLine, new Date().toISOString()],
+    );
+  }
+
+  /**
+   * Quita SOLO la cuenta secundaria de LoL (las 3 columnas a NULL). El slot
+   * principal de LoL, el de VALORANT, el historial y los rangos quedan intactos.
+   */
+  async clearLolSecondaryAccount(discordId: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE linked_users
+         SET lol_secondary_puuid = NULL,
+             lol_secondary_game_name = NULL,
+             lol_secondary_tag_line = NULL
+       WHERE discord_id = $1`,
+      [discordId],
+    );
+  }
+
+  /**
+   * Sincroniza SOLO la identidad (Riot ID) de la cuenta secundaria de LoL
+   * desde Account-V1 por PUUID: cuando el usuario cambia su `Nombre#TAG` en
+   * Riot, el worker lo detecta y lo persiste SIN tocar el slot principal, el
+   * de VALORANT, el historial ni los rangos.
+   */
+  async syncLolSecondaryIdentity(
+    discordId: string,
+    gameName: string,
+    tagLine: string,
+  ): Promise<void> {
+    await this.pool.query(
+      `UPDATE linked_users
+         SET lol_secondary_game_name = $1, lol_secondary_tag_line = $2
+       WHERE discord_id = $3
+         AND lol_secondary_puuid IS NOT NULL
+         AND (lol_secondary_game_name IS DISTINCT FROM $1
+              OR lol_secondary_tag_line IS DISTINCT FROM $2)`,
+      [gameName, tagLine, discordId],
+    );
+  }
+
+  /**
+   * Cuentas secundarias de LoL que monitorea el poller: una entrada por
+   * miembro con `lol_secondary_puuid` registrada (la identidad de VALORANT y
+   * el slot principal no se tocan). El poller de LoL sondea cada PUID y
+   * deduplica los reportes por `(match_id, puuid)`.
+   */
+  async listLolSecondaryAccounts(): Promise<
+    { discordId: string; puuid: string; gameName: string; tagLine: string }[]
+  > {
+    const rows = await this.selectRows<{
+      discord_id: string;
+      lol_secondary_puuid: string;
+      lol_secondary_game_name: string;
+      lol_secondary_tag_line: string;
+    }>(
+      `SELECT discord_id, lol_secondary_puuid, lol_secondary_game_name, lol_secondary_tag_line
+         FROM linked_users
+        WHERE lol_secondary_puuid IS NOT NULL`,
+    );
+    return rows.map((row) => ({
+      discordId: row.discord_id,
+      puuid: row.lol_secondary_puuid,
+      gameName: row.lol_secondary_game_name,
+      tagLine: row.lol_secondary_tag_line,
+    }));
   }
 
   // ── Rangos (estado confirmado por el worker) ─────────────────────────────
@@ -2873,6 +3022,9 @@ export class BotDatabase {
       valorantRiotId: row.valorant_riot_id ?? null,
       valorantPuuid: row.valorant_puuid ?? null,
       valorantEnabled: row.valorant_enabled === true,
+      lolSecondaryPuuid: row.lol_secondary_puuid ?? null,
+      lolSecondaryGameName: row.lol_secondary_game_name ?? null,
+      lolSecondaryTagLine: row.lol_secondary_tag_line ?? null,
     };
   }
 

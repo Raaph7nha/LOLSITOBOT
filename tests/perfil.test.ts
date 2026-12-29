@@ -8,6 +8,7 @@ import {
   topAgentesPorPartidas,
   type AgentePerfil,
   type BloqueLolPerfil,
+  type BloqueLolSecundariaPerfil,
   type BloqueValorantPerfil,
   type GameProfileData,
 } from '../src/services/profileService.js';
@@ -89,6 +90,13 @@ function bloqueValorantPrueba(): BloqueValorantPerfil {
   };
 }
 
+function bloqueLolSecundariaPrueba(): BloqueLolSecundariaPerfil {
+  return {
+    riotId: 'FakerSecu#KR2',
+    ranks: { solo: snapshotRango('RANKED_SOLO_5x5'), flex: snapshotRango('RANKED_FLEX_SR') },
+  };
+}
+
 describe('/perfil: registro del comando', () => {
   it('está en el arreglo único de slash commands (PUT guild-scoped)', () => {
     const nombres = commands.map((command) => command.data.name);
@@ -147,6 +155,7 @@ describe('buildGameProfileEmbed (embed adaptativo a los juegos vinculados)', () 
     const profile: GameProfileData = {
       account: cuentaPrueba({ valorantEnabled: true, valorantRiotId: 'Rapha#LA1' }),
       lol: null,
+      lolSecundaria: null,
       valorant: bloqueValorantPrueba(),
     };
     const embed = await buildGameProfileEmbed(profile, usuarioPrueba(), ddragonPrueba);
@@ -170,6 +179,7 @@ describe('buildGameProfileEmbed (embed adaptativo a los juegos vinculados)', () 
     const profile: GameProfileData = {
       account: cuentaPrueba({ puuid: 'pu-test', gameName: 'Faker', tagLine: 'KR1' }),
       lol: bloqueLolPrueba(),
+      lolSecundaria: null,
       valorant: null,
     };
     const embed = await buildGameProfileEmbed(profile, usuarioPrueba(), ddragonPrueba);
@@ -202,6 +212,7 @@ describe('buildGameProfileEmbed (embed adaptativo a los juegos vinculados)', () 
         valorantRiotId: 'Rapha#LA1',
       }),
       lol: bloqueLolPrueba(),
+      lolSecundaria: null,
       valorant: bloqueValorantPrueba(),
     };
     const embed = await buildGameProfileEmbed(profile, usuarioPrueba(), ddragonPrueba);
@@ -220,10 +231,44 @@ describe('buildGameProfileEmbed (embed adaptativo a los juegos vinculados)', () 
     expect(json.footer?.text).toContain('HenrikDev');
   });
 
+  it('LoL Principal + Secundaria: muestra ambas Riot IDs y el rango de la secundaria', async () => {
+    const profile: GameProfileData = {
+      account: cuentaPrueba({
+        puuid: 'pu-test',
+        gameName: 'Faker',
+        tagLine: 'KR1',
+        lolSecondaryPuuid: 'pu-secu',
+        lolSecondaryGameName: 'FakerSecu',
+        lolSecondaryTagLine: 'KR2',
+      }),
+      lol: bloqueLolPrueba(),
+      lolSecundaria: bloqueLolSecundariaPrueba(),
+      valorant: null,
+    };
+    const embed = await buildGameProfileEmbed(profile, usuarioPrueba(), ddragonPrueba);
+    const json = embed.toJSON();
+
+    // Encabezado con las dos Riot IDs de LoL etiquetadas.
+    expect(json.description).toContain('Faker#KR1');
+    expect(json.description).toContain('FakerSecu#KR2');
+    expect(json.description).toContain('LoL Principal');
+    expect(json.description).toContain('LoL Secundaria');
+    // Bloques de la Principal (rango + top 3) y rango de la secundaria.
+    const nombres = (json.fields ?? []).map((field) => field.name);
+    expect(nombres).toContain('🛡️ Solo/Dúo');
+    expect(nombres).toContain('🏆 Top 3 campeones más jugados');
+    expect(nombres).toContain('♻️ LoL Secundaria (Solo/Dúo)');
+    const campoSecundaria = (json.fields ?? []).find(
+      (f) => f.name === '♻️ LoL Secundaria (Solo/Dúo)',
+    );
+    expect(campoSecundaria?.value).toContain('Oro II');
+  });
+
   it('degrada con claridad cuando falla Riot o no hay partidas de VALORANT', async () => {
     const profile: GameProfileData = {
       account: cuentaPrueba({ valorantEnabled: true, valorantRiotId: 'Rapha#LA1' }),
       lol: { riotId: 'Faker#KR1', summoner: null, ranks: null, masteries: null },
+      lolSecundaria: null,
       valorant: { riotId: 'Rapha#LA1', rank: null, topAgentes: [], agentesNoDisponibles: true },
     };
     const embed = await buildGameProfileEmbed(profile, usuarioPrueba(), ddragonPrueba);

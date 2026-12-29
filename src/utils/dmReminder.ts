@@ -8,10 +8,10 @@ import { logger } from './logger.js';
  * invitación personalizada de `/sin-vincular` (`sendPersonalInviteDM`) — para
  * que ambos expliquen exactamente lo mismo:
  *
- * - Las tres formas de vincular con `/vincular Nombre#TAG`: **Solo LoL**,
- *   **Solo VALORANT** o **Ambos (LoL y VALORANT)**.
+ * - Las formas de vincular con `/vincular Nombre#TAG`: **LoL (Principal)**,
+ *   **LoL (Secundaria)**, **VALORANT** o **Ambos (LoL Principal + VALORANT)**.
  * - Quien tenga **cuentas distintas** para cada juego puede vincular cada una
- *   por separado (`juego: Solo LoL` y `juego: Solo VALORANT`): ninguna
+ *   por separado (`juego: LoL (Principal)` y `juego: VALORANT`): ninguna
  *   sobrescribe a la otra.
  * - Los botones interactivos **LoL / VALORANT / Ambos** (modal de Riot ID vía
  *   `vincularDmService`, conectado a `AccountService`) y responder al DM con
@@ -31,12 +31,13 @@ export function buildLinkReminderText(displayName: string | null = null): string
     'Para desbloquear todo el acceso necesitas vincular tu cuenta de Riot.',
     'Usa `/vincular Nombre#TAG` con la opción `juego`:',
     '',
-    '🎮 **Solo LoL** — vincula únicamente tu cuenta de League of Legends.',
-    '🎯 **Solo VALORANT** — vincula únicamente tu cuenta de VALORANT.',
-    '🎮🎯 **Ambos (LoL y VALORANT)** — la misma cuenta rige para los dos juegos.',
+    '🎮 **LoL (Principal)** — vincula tu cuenta principal de League of Legends.',
+    '🎮 **LoL (Secundaria)** — vincula una SEGUNDA cuenta de LoL (tu Principal no se toca).',
+    '🎯 **VALORANT** — vincula únicamente tu cuenta de VALORANT.',
+    '🎮🎯 **Ambos (LoL Principal + VALORANT)** — la misma cuenta rige para los dos juegos.',
     '',
     '🔀 ¿Tienes cuentas distintas para cada juego? Vincula cada una por',
-    'separado (`juego: Solo LoL` y `juego: Solo VALORANT`): ninguna sobrescribe',
+    'separado (`juego: LoL (Principal)` y `juego: VALORANT`): ninguna sobrescribe',
     'a la otra y ambas siguen funcionando con sus propios reportes.',
     '',
     '🔘 Pulsa el botón de tu juego (LoL / VALORANT / Ambos) y completa el',
