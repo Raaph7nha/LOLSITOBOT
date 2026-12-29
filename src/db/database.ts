@@ -1341,6 +1341,70 @@ export class BotDatabase {
   }
 
   /**
+   * Promueve la cuenta SECUNDARIA de LoL a principal (desvinculación del slot
+   * principal desde el panel de vinculación): copia `lol_secondary_*` a
+   * `puuid`/`game_name`/`tag_line`, limpia el slot secundario y marca el
+   * historial como línea base (el poller ya venía sondeando ese PUID como
+   * secundaria, así que no se spamean partidas retroactivas). Los reportes de
+   * partidas del PUID principal anterior se eliminan (ese slot se desvinculó).
+   * Los slots de VALORANT y el rol de verificado NO se tocan.
+   *
+   * Devuelve la fila tal como estaba antes de la promoción (o null si el
+   * miembro no tiene fila). Si no hay secundaria que promover, no cambia nada
+   * y devuelve la fila actual.
+   */
+  async promoteLolSecondaryToPrimary(discordId: string): Promise<LinkedAccount | null> {
+    const existing = await this.getLinkedAccountByDiscordId(discordId);
+    if (!existing) return null;
+    if (
+      existing.lolSecondaryPuuid === null ||
+      existing.lolSecondaryGameName === null ||
+      existing.lolSecondaryTagLine === null
+    ) {
+      return existing;
+    }
+    await this.pool.query(
+      `UPDATE linked_users
+          SET puuid = lol_secondary_puuid,
+              game_name = lol_secondary_game_name,
+              tag_line = lol_secondary_tag_line,
+              history_initialized = 1,
+              lol_secondary_puuid = NULL,
+              lol_secondary_game_name = NULL,
+              lol_secondary_tag_line = NULL
+        WHERE discord_id = $1`,
+      [discordId],
+    );
+    if (existing.puuid !== null) {
+      await this.pool.query(
+        'DELETE FROM match_reports WHERE discord_id = $1 AND puuid = $2',
+        [discordId, existing.puuid],
+      );
+    }
+    return existing;
+  }
+
+  /**
+   * Limpia SOLO el slot principal de LoL (`puuid`/`game_name`/`tag_line` a
+   * NULL) y borra los reportes de partidas de ese PUID (el worker dejó de
+   * sondearlo). Los slots de VALORANT y LoL Secundaria quedan intactos. No
+   * elimina la fila: si al final no queda ningún vínculo (sin VALORANT ni
+   * secundaria), el llamador debe borrarla entera (`unlinkAccount`).
+   */
+  async clearLolPrimaryAccount(discordId: string): Promise<void> {
+    const existing = await this.getLinkedAccountByDiscordId(discordId);
+    if (!existing || existing.puuid === null) return;
+    await this.pool.query(
+      'UPDATE linked_users SET puuid = NULL, game_name = NULL, tag_line = NULL WHERE discord_id = $1',
+      [discordId],
+    );
+    await this.pool.query(
+      'DELETE FROM match_reports WHERE discord_id = $1 AND puuid = $2',
+      [discordId, existing.puuid],
+    );
+  }
+
+  /**
    * Sincroniza SOLO la identidad (Riot ID) de la cuenta secundaria de LoL
    * desde Account-V1 por PUUID: cuando el usuario cambia su `Nombre#TAG` en
    * Riot, el worker lo detecta y lo persiste SIN tocar el slot principal, el

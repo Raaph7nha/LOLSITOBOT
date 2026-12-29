@@ -185,6 +185,65 @@ export class AccountService {
   }
 
   /**
+   * Quita SOLO la cuenta SECUNDARIA de LoL del miembro (las columnas
+   * `lol_secondary_*` a NULL). El LoL Principal y la cuenta de VALORANT
+   * quedan intactos. Devuelve la fila tal como estaba antes del borrado o
+   * null si el miembro no tiene una secundaria registrada.
+   */
+  async unlinkLolSecondary(discordId: string): Promise<LinkedAccount | null> {
+    const existing = await this.database.getLinkedAccountByDiscordId(discordId);
+    if (!existing) return null;
+    if (
+      existing.lolSecondaryPuuid === null ||
+      existing.lolSecondaryGameName === null ||
+      existing.lolSecondaryTagLine === null
+    ) {
+      return null;
+    }
+    await this.database.clearLolSecondaryAccount(discordId);
+    return existing;
+  }
+
+  /**
+   * Quita SOLO el slot de LoL PRINCIPAL de un miembro, sin borrar los demás
+   * (lo usan el menú `Ver cuentas` del panel de vinculación y flujos
+   * administrativos):
+   *
+   * - Hay LoL Secundaria → la secundaria SE PROMUEVE a principal (su cuenta no
+   *   se pierde: el poller ya venía sondeando ese PUID y los roles automáticos
+   *   pasan a seguirlo). La cuenta de VALORANT no se toca.
+   * - No hay secundaria pero sí VALORANT (cuenta propia u opt-in del poller) →
+   *   solo se limpian las columnas de LoL principal; la fila queda como
+   *   vinculada exclusivamente a VALORANT.
+   * - No queda ningún otro vínculo → desvinculación completa (se borra la
+   *   fila, igual que `/desvincular`).
+   *
+   * Devuelve la fila tal como estaba antes de la operación o null si el
+   * miembro no tenía un LoL Principal vinculado.
+   */
+  async unlinkLolPrimary(discordId: string): Promise<LinkedAccount | null> {
+    const existing = await this.database.getLinkedAccountByDiscordId(discordId);
+    if (!existing || existing.puuid === null) return null;
+
+    const tieneSecundaria =
+      existing.lolSecondaryPuuid !== null &&
+      existing.lolSecondaryGameName !== null &&
+      existing.lolSecondaryTagLine !== null;
+    if (tieneSecundaria) {
+      return this.database.promoteLolSecondaryToPrimary(discordId);
+    }
+
+    const tieneValorant =
+      existing.valorantRiotId !== null || existing.valorantEnabled === true;
+    if (tieneValorant) {
+      await this.database.clearLolPrimaryAccount(discordId);
+      return existing;
+    }
+
+    return this.database.unlinkAccount(discordId);
+  }
+
+  /**
    * Valida la cuenta con Riot, guarda el rango inicial y marca las últimas partidas
    * como línea base para que el worker no spamee reportes de partidas anteriores.
    *

@@ -51,6 +51,14 @@ import {
   manejarBotonVincularDm,
   manejarModalVincularDm,
 } from './services/vincularDmService.js';
+import {
+  esBotonPanelVinculacion,
+  esModalPanelVinculacion,
+  esSelectPanelVinculacion,
+  manejarBotonPanelVinculacion,
+  manejarModalPanelVinculacion,
+  manejarSelectPanelVinculacion,
+} from './services/panelVinculacionService.js';
 import { registerGuildCommands } from './scripts/registerGuildCommands.js';
 import type { BotContext } from './types/bot.js';
 import { DM_FORMAT_HINT, sendLinkReminderDM } from './utils/dmReminder.js';
@@ -325,6 +333,11 @@ async function main(): Promise<void> {
           // Botones de vinculación por DM (vincular_juego:lol/valorant/ambos):
           // abren el modal de Riot ID del juego elegido (vincularDmService).
           await manejarBotonVincularDm(interaction);
+        } else if (esBotonPanelVinculacion(interaction.customId)) {
+          // Panel interactivo de vinculación (/publicar-panel-vinculacion):
+          // Vincular cuenta / Ver cuentas / Actualizar datos / Lo entiendo
+          // (panelVinculacionService); el flujo completo es efímero.
+          await manejarBotonPanelVinculacion(interaction, context);
         }
       } catch (error) {
         logger.error('Falló la interacción de botón', { customId: interaction.customId, error });
@@ -389,6 +402,18 @@ async function main(): Promise<void> {
             error,
           });
         }
+      } else if (esSelectPanelVinculacion(interaction.customId)) {
+        // Selectores del panel de vinculación: panelvinc_slot (paso 1: elige
+        // el slot y habilita «Lo entiendo») y panelvinc_desvincular (Ver
+        // cuentas: desvincula un slot específico sin borrar los demás).
+        try {
+          await manejarSelectPanelVinculacion(interaction, context);
+        } catch (error) {
+          logger.error('Falló la interacción del panel de vinculación (selector)', {
+            customId: interaction.customId,
+            error,
+          });
+        }
       }
       return;
     }
@@ -410,6 +435,17 @@ async function main(): Promise<void> {
           await manejarModalVincularDm(interaction, context);
         } catch (error) {
           logger.error('Falló el modal de vinculación por DM', {
+            customId: interaction.customId,
+            error,
+          });
+        }
+      } else if (esModalPanelVinculacion(interaction.customId)) {
+        // Modal de Riot ID del panel de vinculación (panelvinc_modal:<slot>):
+        // vincula con la misma lógica de AccountService que /vincular.
+        try {
+          await manejarModalPanelVinculacion(interaction, context);
+        } catch (error) {
+          logger.error('Falló el modal del panel de vinculación', {
             customId: interaction.customId,
             error,
           });

@@ -7,6 +7,7 @@ import { command as desvincular } from './desvincular.js';
 import { command as eventos } from './eventos.js';
 import { command as leaderboard } from './leaderboard.js';
 import { command as perfil } from './perfil.js';
+import { command as publicarPanelVinculacion } from './publicar-panel-vinculacion.js';
 import { command as sinVincular } from './sin-vincular.js';
 import { command as vincular } from './vincular.js';
 
@@ -25,6 +26,11 @@ import { command as vincular } from './vincular.js';
  *
  * Añadido (28/12/2026): `/perfil` — carta de perfil multi-juego (LoL y/o
  * VALORANT según los juegos vinculados del miembro).
+ *
+ * Añadido (29/12/2026): `/publicar-panel-vinculacion` (solo admins) — panel
+ * interactivo de vinculación estilo HeimerBot (embed + FAQ + botones
+ * `Vincular cuenta` / `Ver cuentas` / `Actualizar datos`; el flujo efímero
+ * vive en `services/panelVinculacionService.ts`).
  */
 export const commands: readonly SlashCommand[] = [
   buscarEquipo,
@@ -34,6 +40,7 @@ export const commands: readonly SlashCommand[] = [
   eventos,
   leaderboard,
   perfil,
+  publicarPanelVinculacion,
   sinVincular,
   vincular,
 ];

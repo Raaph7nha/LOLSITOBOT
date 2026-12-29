@@ -55,7 +55,10 @@ class FalsoBaseDatos {
   }
 
   async getLinkedAccountByDiscordId(discordId: string): Promise<LinkedAccount | null> {
-    return this.filas.get(discordId) ?? null;
+    // Igual que la BD real: cada consulta devuelve una COPIA de la fila (las
+    // mutaciones posteriores no alteran el objeto ya entregado).
+    const fila = this.filas.get(discordId);
+    return fila ? { ...fila } : null;
   }
 
   async updateLinkedUserIdentity(
@@ -196,6 +199,53 @@ class FalsoBaseDatos {
   async insertMatchReport(): Promise<boolean> {
     // No-op: las líneas base no afectan estas pruebas de aislamiento.
     return true;
+  }
+
+  // ── Desvinculación por slot (espejo de `BotDatabase`) ──
+
+  async unlinkAccount(discordId: string): Promise<LinkedAccount | null> {
+    const fila = this.filas.get(discordId) ?? null;
+    this.filas.delete(discordId);
+    return fila;
+  }
+
+  async clearLolSecondaryAccount(discordId: string): Promise<void> {
+    const fila = this.filas.get(discordId);
+    if (!fila) return;
+    fila.lolSecondaryPuuid = null;
+    fila.lolSecondaryGameName = null;
+    fila.lolSecondaryTagLine = null;
+  }
+
+  async promoteLolSecondaryToPrimary(discordId: string): Promise<LinkedAccount | null> {
+    const fila = this.filas.get(discordId);
+    if (!fila) return null;
+    if (
+      fila.lolSecondaryPuuid === null ||
+      fila.lolSecondaryGameName === null ||
+      fila.lolSecondaryTagLine === null
+    ) {
+      return fila;
+    }
+    // Igual que la BD real: devuelve la fila TAL COMO ESTABA antes de la
+    // promoción (con la secundaria todavía poblada).
+    const previo: LinkedAccount = { ...fila };
+    fila.puuid = fila.lolSecondaryPuuid;
+    fila.gameName = fila.lolSecondaryGameName;
+    fila.tagLine = fila.lolSecondaryTagLine;
+    fila.historyInitialized = true;
+    fila.lolSecondaryPuuid = null;
+    fila.lolSecondaryGameName = null;
+    fila.lolSecondaryTagLine = null;
+    return previo;
+  }
+
+  async clearLolPrimaryAccount(discordId: string): Promise<void> {
+    const fila = this.filas.get(discordId);
+    if (!fila || fila.puuid === null) return;
+    fila.puuid = null;
+    fila.gameName = null;
+    fila.tagLine = null;
   }
 
   async getRankState(): Promise<null> {
@@ -423,5 +473,80 @@ describe('AccountService: cuenta LoL Secundaria (slot independiente)', () => {
     const cuenta = await bd.getLinkedAccountByDiscordId('dc5');
     expect(cuenta?.lolSecondaryPuuid).toBe('pu-secu');
     expect(cuenta?.puuid).toBe('pu-faker');
+  });
+});
+
+describe('AccountService: desvinculación por slot (panel de vinculación)', () => {
+  it('unlinkLolSecondary quita SOLO la secundaria (Principal y VALORANT intactos)', async () => {
+    const { servicio, bd } = crearServicios();
+    await servicio.linkAccount('dc1', 'Faker#KR1', 'dc1', { clearValorantSecondary: false });
+    await servicio.linkValorantSecondary('dc1', 'OtroNick#LA1', 'dc1');
+    await servicio.linkLolSecondary('dc1', 'Secu#EUW1', 'dc1');
+
+    const previo = await servicio.unlinkLolSecondary('dc1');
+    expect(previo?.lolSecondaryGameName).toBe('Secu');
+
+    const cuenta = await bd.getLinkedAccountByDiscordId('dc1');
+    expect(cuenta?.lolSecondaryPuuid).toBeNull();
+    expect(cuenta?.puuid).toBe('pu-faker');
+    expect(cuenta?.valorantRiotId).toBe('OtroNick#LA1');
+    expect(cuenta?.valorantEnabled).toBe(true);
+  });
+
+  it('unlinkLolSecondary devuelve null si el miembro no tiene secundaria', async () => {
+    const { servicio } = crearServicios();
+    await servicio.linkAccount('dc2', 'Faker#KR1', 'dc2', { clearValorantSecondary: false });
+    expect(await servicio.unlinkLolSecondary('dc2')).toBeNull();
+  });
+
+  it('unlinkLolPrimary con secundaria: la PROMUEVE a principal y conserva VALORANT', async () => {
+    const { servicio, bd } = crearServicios();
+    await servicio.linkAccount('dc3', 'Faker#KR1', 'dc3', { clearValorantSecondary: false });
+    await servicio.linkValorantSecondary('dc3', 'OtroNick#LA1', 'dc3');
+    await servicio.linkLolSecondary('dc3', 'Secu#EUW1', 'dc3');
+
+    const previo = await servicio.unlinkLolPrimary('dc3');
+    expect(previo?.gameName).toBe('Faker');
+    expect(previo?.lolSecondaryGameName).toBe('Secu');
+
+    const cuenta = await bd.getLinkedAccountByDiscordId('dc3');
+    // La Secundaria pasó a ser el LoL Principal (no se perdió la cuenta).
+    expect(cuenta?.puuid).toBe('pu-secu');
+    expect(cuenta?.gameName).toBe('Secu');
+    expect(cuenta?.tagLine).toBe('EUW1');
+    expect(cuenta?.lolSecondaryPuuid).toBeNull();
+    // El slot de VALORANT quedó intacto.
+    expect(cuenta?.valorantRiotId).toBe('OtroNick#LA1');
+    expect(cuenta?.valorantEnabled).toBe(true);
+  });
+
+  it('unlinkLolPrimary sin secundaria pero con VALORANT: solo limpia el LoL principal', async () => {
+    const { servicio, bd } = crearServicios();
+    await servicio.linkAccount('dc4', 'Faker#KR1', 'dc4', { clearValorantSecondary: false });
+    await servicio.linkValorantSecondary('dc4', 'OtroNick#LA1', 'dc4');
+
+    await servicio.unlinkLolPrimary('dc4');
+
+    const cuenta = await bd.getLinkedAccountByDiscordId('dc4');
+    // Fila convertida en vinculada exclusivamente a VALORANT.
+    expect(cuenta?.puuid).toBeNull();
+    expect(cuenta?.gameName).toBeNull();
+    expect(cuenta?.valorantRiotId).toBe('OtroNick#LA1');
+    expect(cuenta?.valorantEnabled).toBe(true);
+  });
+
+  it('unlinkLolPrimary sin ningún otro vínculo: desvinculación completa (fila eliminada)', async () => {
+    const { servicio, bd } = crearServicios();
+    await servicio.linkAccount('dc5', 'Faker#KR1', 'dc5', { clearValorantSecondary: false });
+
+    const previo = await servicio.unlinkLolPrimary('dc5');
+    expect(previo?.gameName).toBe('Faker');
+    expect(await bd.getLinkedAccountByDiscordId('dc5')).toBeNull();
+  });
+
+  it('unlinkLolPrimary devuelve null si el miembro no tiene LoL principal', async () => {
+    const { servicio } = crearServicios();
+    await servicio.linkValorantSecondary('dc6', 'SoloVal#LA1', 'dc6');
+    expect(await servicio.unlinkLolPrimary('dc6')).toBeNull();
   });
 });
