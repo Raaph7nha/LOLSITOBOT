@@ -2,7 +2,10 @@ import { logger } from '../utils/logger.js';
 import { ROAST_IMAGE_FOLDER, uploadEventBanner } from './cloudinaryService.js';
 import type { EventBannerCacheStore } from './cloudinaryService.js';
 import type { DdragonService } from './ddragonService.js';
-import { ANTI_TEXT_RULE } from './geminiService.js';
+import {
+  construirPromptCronicaLoL,
+  sanitizarPromptParaLog,
+} from './imagePromptBuilder.js';
 
 /**
  * Imagen temática del campeón para cada comentario sarcástico del canal de
@@ -182,10 +185,11 @@ export function dataDragonSplashUrl(championKey: string): string {
 /**
  * Prompt de la ilustración épica/dramática del campeón, CENTRADO EN EL
  * PERSONAJE REAL (último recurso local cuando ni Gemini ni el llamador
- * entregaron `imagePrompt`): el campeón de LoL jugado con su vestimenta
- * canónica, silueta, arma/magia firma y paleta de color propia, con la
- * pose/atmósfera según el contexto (victoria/MVP-carry o derrota/SoloQ-tilt)
- * y el ambiente de la región de Runaterra del campeón.
+ * entregaron `imagePrompt`). Delega en el builder MODULAR
+ * `construirPromptCronicaLoL` (`services/imagePromptBuilder.ts`): identidad
+ * exacta del campeón, escena (resultado del prompt), estética Runaterra/
+ * Hextech, composición limpia y reglas negativas explícitas anti-alucinación
+ * (sin cuernos/colas extra ni fusión con otros campeones).
  *
  * REGLA ANTI-TEXTO AL FRENTE: el prompt INICIA con la prohibición estricta
  * (`ANTI_TEXT_RULE` de `geminiService`) para sobrevivir a la truncación a 500
@@ -202,15 +206,11 @@ export function buildRoastImagePrompt(
   win: boolean,
   contextHint?: string | null,
 ): string {
-  const mood = win
-    ? 'triumphant victorious dynamic pose, golden rim light, trophy glow'
-    : 'battered unbroken stance, rain and embers, dramatic low-key cinematic light';
-  const hint = contextHint?.trim() ? ` Context: ${contextHint.trim().slice(0, 100)}.` : '';
-  return (
-    `${ANTI_TEXT_RULE} ` +
-    `Champion "${championName}" of Runaterra, canonical outfit and silhouette, signature weapon or magic energy, personal color palette, ${mood}, ` +
-    `atmosphere of the champion's home region, painterly cinematic lighting, epic high-detail key art. Pure artwork only.${hint}`
-  );
+  return construirPromptCronicaLoL({
+    championName,
+    resultado: win ? 'victoria' : 'derrota',
+    contextHint,
+  });
 }
 
 /**
@@ -347,8 +347,18 @@ async function intentarModeloCloudflare(
 export async function generateWithCloudflare(
   config: CloudflareImageConfig,
   prompt: string,
+  /** Metadatos de auditoría del log estructurado (campeón + origen del prompt). */
+  meta: { champion?: string; source?: string } = {},
 ): Promise<Buffer | null> {
   const finalPrompt = sanitizeImagePrompt(prompt);
+  // Log estructurado ANTES de invocar Workers AI: modelo, campeón, origen del
+  // prompt y prompt truncado/sanitizado (300 chars) para no saturar Render.
+  logger.info('[banner] invocando Cloudflare Workers AI', {
+    model: config.model,
+    champion: meta.champion ?? null,
+    source: meta.source ?? null,
+    prompt: sanitizarPromptParaLog(finalPrompt),
+  });
   // Si el override de CLOUDFLARE_IMAGE_MODEL ya apunta a phoenix, se le envía
   // `negative_prompt` desde el intento principal (nunca se le llama sin él).
   const esPhoenix = config.model === CF_FALLBACK_IMAGE_MODEL;
@@ -441,12 +451,20 @@ export async function getRoastImage(request: RoastImageRequest): Promise<RoastIm
     const imagePrompt =
       request.imagePrompt?.trim() ||
       buildRoastImagePrompt(request.championName, request.win, request.contextHint);
-    // Diagnóstico visible en Render: cómo se describe a cada campeón.
-    console.info(`[roast] imagePrompt: ${imagePrompt.slice(0, 500)}`);
-    console.info(`[banner] generando con Cloudflare Workers AI (${cfConfig.model})`);
+    // Log estructurado del prompt generado (origen `gemini` cuando la dirección
+    // de arte vino de Gemini y `builder_local` cuando la compuso el builder
+    // modular): modelo, campeón, fuente y prompt truncado a 300 chars.
+    const fuentePrompt = request.imagePrompt?.trim() ? 'gemini' : 'builder_local';
+    logger.info('[cronica] prompt generado para Cloudflare Workers AI', {
+      model: cfConfig.model,
+      champion: request.championName,
+      source: fuentePrompt,
+      prompt: sanitizarPromptParaLog(imagePrompt),
+    });
     const buffer = await generateWithCloudflare(
       cfConfig,
       imagePrompt,
+      { champion: request.championName, source: fuentePrompt },
     );
     if (buffer) {
       const uploaded = await uploadEventBanner(

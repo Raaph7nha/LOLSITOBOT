@@ -128,6 +128,17 @@ const envSchema = z.object({
   GEMINI_API_KEY: z.string().trim().min(1).optional(),
   GEMINI_TEXT_MODEL: z.string().trim().min(1).default('gemini-3.5-flash-lite'),
   GEMINI_IMAGE_MODEL: z.string().trim().min(1).default('gemini-2.5-flash-image'),
+  /**
+   * Cloudflare Workers AI (generación de imágenes de crónicas/roasts):
+   * cuenta + token obligatorios para activarla; `CLOUDFLARE_IMAGE_MODEL` es
+   * el override del modelo de imagen (default del pipeline
+   * `@cf/black-forest-labs/flux-2-dev`; valor recomendado para Render
+   * `@cf/black-forest-labs/flux-1-schnell` o el activo en tu cuenta). Sin
+   * cuenta/token el pipeline cae limpiamente al splash de Data Dragon.
+   */
+  CLOUDFLARE_ACCOUNT_ID: z.string().trim().min(1).optional(),
+  CLOUDFLARE_API_TOKEN: z.string().trim().min(1).optional(),
+  CLOUDFLARE_IMAGE_MODEL: z.string().trim().min(1).optional(),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
 });
 
@@ -217,6 +228,12 @@ export interface AppConfig {
   geminiTextModel: string;
   /** Modelo de imagen para banners de eventos (GEMINI_IMAGE_MODEL). */
   geminiImageModel: string;
+  /** Cuenta de Cloudflare Workers AI; null = imágenes solo vía Data Dragon. */
+  cloudflareAccountId: string | null;
+  /** Token de API de Cloudflare Workers AI. */
+  cloudflareApiToken: string | null;
+  /** Modelo de imagen de Workers AI; null = default del pipeline. */
+  cloudflareImageModel: string | null;
   logLevel: LogLevel;
 }
 
@@ -261,6 +278,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     'GEMINI_API_KEY',
     'GEMINI_TEXT_MODEL',
     'GEMINI_IMAGE_MODEL',
+    'CLOUDFLARE_ACCOUNT_ID',
+    'CLOUDFLARE_API_TOKEN',
+    'CLOUDFLARE_IMAGE_MODEL',
   ] as const) {
     const valor = normalized[key];
     if (valor !== undefined && valor.trim().length === 0) {
@@ -336,6 +356,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     geminiApiKey: valor.GEMINI_API_KEY ?? null,
     geminiTextModel: valor.GEMINI_TEXT_MODEL,
     geminiImageModel: valor.GEMINI_IMAGE_MODEL,
+    cloudflareAccountId: valor.CLOUDFLARE_ACCOUNT_ID ?? null,
+    cloudflareApiToken: valor.CLOUDFLARE_API_TOKEN ?? null,
+    cloudflareImageModel: valor.CLOUDFLARE_IMAGE_MODEL ?? null,
     logLevel: valor.LOG_LEVEL,
   };
 }
