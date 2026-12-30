@@ -36,6 +36,12 @@ export interface LeaderboardEntry {
   streak: StreakInfo | null;
   mainChampion: string | null;
   lastRoast: LastRoastInfo | null;
+  /**
+   * Slot del vínculo LoL de la fila: un mismo miembro puede aparecer dos
+   * veces (cuenta principal y secundaria), cada una con su propio Riot ID y
+   * rango. Las backend antiguas no envían el campo (se asume `principal`).
+   */
+  cuenta?: 'principal' | 'secundaria';
 }
 
 export interface LeaderboardResponse {

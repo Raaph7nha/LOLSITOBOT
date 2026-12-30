@@ -6,7 +6,11 @@ import { formatRank, formatRankLabel, tierLabel } from '../utils/rank.js';
 import { pickRandom } from '../utils/text.js';
 
 export interface RankChangeEmbedParams {
-  user: LinkedUser;
+  /**
+   * Usuario del cambio de rango: cuenta Principal o Secundaria (misma forma
+   * mínima; el embed solo usa `discordId`, `gameName` y `tagLine`).
+   */
+  user: Pick<LinkedUser, 'discordId' | 'gameName' | 'tagLine'>;
   queueLabel: string;
   before: RankSnapshot;
   after: RankSnapshot;

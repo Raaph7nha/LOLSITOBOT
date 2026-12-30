@@ -238,6 +238,9 @@ function crearFakesRanking(): FakesRanking {
       listRankStates: async () => [],
       listLatestRoastsPerUser: async () => [],
       listEventBannersByHashes: async () => new Map(),
+      // El ranking incluye las cuentas secundarias (`lol_secondary_*`); este
+      // fake no tiene ninguna.
+      listLolSecondaryAccounts: async () => [],
     },
     ddragon: {
       getChampionCatalog: async () => ({ byKey: new Map() }),

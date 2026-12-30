@@ -54,6 +54,12 @@ export interface LeaderboardRow {
   streak: StreakInfo | null;
   mainChampion: string | null;
   lastRoast: LastRoastInfo | null;
+  /**
+   * Slot del vínculo LoL de la fila: `principal` o `secundaria`. Un mismo
+   * miembro puede ocupar DOS filas (una por cuenta) con su propio Riot ID y
+   * rango; la web etiqueta las secundarias para no confundirlas.
+   */
+  cuenta: 'principal' | 'secundaria';
 }
 
 /** Campeón principal: el más frecuente del historial reciente (por championId). */
@@ -88,6 +94,23 @@ export async function buildLeaderboardRows(ctx: WebContext): Promise<Leaderboard
     database.listRankStates(RANKED_QUEUES[1].type),
     database.listLatestRoastsPerUser().catch(() => []),
   ]);
+
+  // Cuentas LoL secundarias (`lol_secondary_*`): también participan del
+  // ranking con su propio rango de `rank_state` (el worker las refresca en
+  // cada ciclo). Antes se descartaban por completo y cuentas como
+  // `ULG TuSalvador#ULG` (Maestro 223 LP) no aparecían en la web.
+  const secundarias = await database
+    .listLolSecondaryAccounts()
+    .catch(
+      () =>
+        [] as Array<{
+          discordId: string;
+          puuid: string;
+          gameName: string;
+          tagLine: string;
+        }>,
+    );
+  const puidsPrincipales = new Set(usuarios.map((usuario) => usuario.puuid));
 
   const soloByPuuid = new Map(soloRanks.map((rank) => [rank.puuid, rank]));
   const flexByPuuid = new Map(flexRanks.map((rank) => [rank.puuid, rank]));
@@ -130,11 +153,29 @@ export async function buildLeaderboardRows(ctx: WebContext): Promise<Leaderboard
         streak: computeStreak(history),
         mainChampion,
         lastRoast,
+        cuenta: 'principal' as const,
       };
     }),
   );
 
-  return rows.sort((a, b) => {
+  // Filas de las secundarias: mismo miembro, otra cuenta con su propio Riot
+  // ID y rango. Sin racha/campeón/último roast (esos datos viven en el
+  // historial de la cuenta principal). Se excluye cualquier PUID que ya sea
+  // el principal (deduplicación defensiva; el esquema lo impide).
+  const filasSecundarias: LeaderboardRow[] = secundarias
+    .filter((secundaria) => !puidsPrincipales.has(secundaria.puuid))
+    .map((secundaria) => ({
+      discordId: secundaria.discordId,
+      riotId: `${secundaria.gameName}#${secundaria.tagLine}`,
+      solo: soloByPuuid.get(secundaria.puuid) ?? null,
+      flex: flexByPuuid.get(secundaria.puuid) ?? null,
+      streak: null,
+      mainChampion: null,
+      lastRoast: null,
+      cuenta: 'secundaria' as const,
+    }));
+
+  return [...rows, ...filasSecundarias].sort((a, b) => {
     const scoreA = a.solo ? rankSortScore(a.solo) : -1;
     const scoreB = b.solo ? rankSortScore(b.solo) : -1;
     if (scoreA !== scoreB) return scoreB - scoreA;
@@ -163,6 +204,7 @@ function serializarFilaLeaderboard(row: LeaderboardRow) {
     streak: row.streak,
     mainChampion: row.mainChampion,
     lastRoast: row.lastRoast,
+    cuenta: row.cuenta,
   };
 }
 

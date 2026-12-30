@@ -171,13 +171,21 @@ export class MatchWorker {
         }
       }
 
-      // Fase 3: cambios de rango (canal de rangos + mención).
-      for (const usuario of usuarios) {
+      // Fase 3: cambios de rango (canal de rangos + mención). INCLUYE las
+      // cuentas secundarias: su `rank_state` se refresca en cada ciclo (una
+      // llamada League-V4 fresh por cuenta, dentro del rate limit de Riot que
+      // ya aplica al cliente) y sus ascensos/descensos se anuncian igual que
+      // los de la principal — así el ranking web también las ve actualizadas.
+      // Los roles automáticos de rango/main solo se resincronizan cuando
+      // cambia la cuenta PRINCIPAL (los roles pertenecen al vínculo LoL del
+      // miembro, que se resuelve siempre desde la cuenta principal).
+      for (const cuenta of cuentas) {
         try {
-          await this.checkRankChanges(usuario);
+          await this.checkRankChanges(cuenta, cuenta.esSecundaria === true);
         } catch (error) {
           logger.error('Falló la revisión de rango de un usuario', {
-            discordId: usuario.discordId,
+            discordId: cuenta.discordId,
+            cuentaSecundaria: cuenta.esSecundaria,
             error,
           });
         }
@@ -444,8 +452,17 @@ export class MatchWorker {
     });
   }
 
-  /** Compara el rango actual con el guardado y anuncia con sarcasmo al canal de rangos. */
-  private async checkRankChanges(user: LinkedUser): Promise<void> {
+  /**
+   * Compara el rango actual con el guardado y anuncia con sarcasmo al canal
+   * de rangos. Acepta la cuenta Principal o Secundaria (misma forma mínima):
+   * el `rank_state` se refresca SIEMPRE (fuente del ranking web y de los
+   * roles), pero la resincronización de roles automáticos solo se dispara en
+   * cambios de la cuenta principal (`esSecundaria = false`).
+   */
+  private async checkRankChanges(
+    user: Pick<LinkedUser, 'discordId' | 'puuid' | 'gameName' | 'tagLine'>,
+    esSecundaria = false,
+  ): Promise<void> {
     const { context } = this.options;
     const ranks = await context.riot.getRankSet(user.puuid, { fresh: true });
     let rankChanged = false;
@@ -487,8 +504,11 @@ export class MatchWorker {
     }
 
     // El rango guardado cambió (o se completó por primera vez): sincroniza los
-    // roles automáticos de rango/main sin bloquear el ciclo del worker.
-    if (rankChanged) {
+    // roles automáticos de rango/main sin bloquear el ciclo del worker. Solo
+    // para la cuenta principal: los roles del miembro se resuelven siempre
+    // desde el vínculo LoL principal (`getLinkedUserByDiscordId`), así que un
+    // cambio en la secundaria no tiene efecto sobre ellos.
+    if (rankChanged && !esSecundaria) {
       syncUserRolesAsync(context, user.discordId, 'cambio de rango en el worker');
     }
   }

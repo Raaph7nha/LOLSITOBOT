@@ -320,7 +320,9 @@ export default function PortalView() {
                   const meta = entry.lastRoast ? triggerMeta(entry.lastRoast.triggerType) : null;
                   return (
                     <tr
-                      key={entry.discordId}
+                      // Clave compuesta: un mismo miembro puede tener DOS
+                      // filas (cuenta principal + secundaria).
+                      key={`${entry.discordId}:${entry.cuenta ?? 'principal'}`}
                       className="border-b border-gold-dark/20 transition last:border-b-0 hover:bg-rift-850/60"
                     >
                       <td className="px-4 py-3 font-display text-gold-dark">{index + 1}</td>
@@ -336,6 +338,11 @@ export default function PortalView() {
                             <div className="font-semibold text-parchment">
                               {name}
                               {tag && <span className="text-xs text-mist">#{tag}</span>}
+                              {entry.cuenta === 'secundaria' && (
+                                <span className="ml-2 rounded border border-hextech/50 px-1.5 py-px text-[9px] tracking-wider text-hextech-bright">
+                                  SECUNDARIA
+                                </span>
+                              )}
                             </div>
                             {index === 0 && filter !== 'worstStreak' && (
                               <span className="text-[10px] tracking-widest text-gold">
