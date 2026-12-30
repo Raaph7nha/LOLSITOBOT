@@ -422,6 +422,13 @@ export interface RoastContent {
  * campeón según su descripción oficial de Data Dragon, ambientado según el
  * trigger).
  *
+ * ANTI-ANTROPOMORFISMO: las instrucciones exigen la apariencia física
+ * LITERAL del campeón (materiales, silueta, colores, ausencia de piel/rostro
+ * humano cuando aplique) y prohíben los sustantivos genéricos de lore
+ * ("mage", "warrior", "man", "humanoid") que sesgaban a Flux hacia cuerpos
+ * humanos con cuernos en campeones no-humanoides/elementales (Xerath,
+ * Vel'Koz, Aurelion Sol, Rek'Sai, Thresh…).
+ *
  * IMPORTANTE: el `imagePrompt` generado se envía a Cloudflare Workers AI
  * (`@cf/black-forest-labs/flux-2-dev`, fallback `@cf/leonardo/phoenix-1.0`) y
  * debe INICIAR con `ANTI_TEXT_RULE` y CERRAR con `IMAGE_PROMPT_CLOSING`: la
@@ -438,8 +445,8 @@ export function buildRoastStructuredPrompt(request: RoastTextRequest): string {
     `Jugador: <@${request.discordId}>. Campeon: ${request.championName}. Situacion real detectada (${request.triggerType}): ${truncate(request.facts.trim(), 300)}.`,
     descripcionOficial,
     'Campo "roast" (espanol): 1-2 frases CORTAS (maximo 239 caracteres) con humor sarcástico y bully amistoso para burlarte cariniosamente de un amigo gamer; empieza mencionando al jugador con su mención <@...>; di su campeon REAL de League of Legends y usa sus estadisticas reales (KDA, racha, muertes, dano o modo) cuando aparezcan en los datos; inclui un guino al kit o al lore del campeon (por ejemplo: trampas y headshots de Caitlyn, lanzas de Kalista, rayos de Volibear, escudo de Braum, niebla de Fiddlesticks); PROHIBIDO groserias pesadas, insultos reales, apodos crueles o toxicidad real (es humor entre amigos que se quieren); sin markdown, sin emojis al inicio y sin mencionar que fue generado por IA.',
-    'Campo "imagePrompt" (ingles, 35-55 palabras EN TOTAL, sin comillas ni markdown): direccion de arte para el generador @cf/black-forest-labs/flux-2-dev; USA la descripcion oficial del campeon para describir su apariencia fisica EXACTA (rostro, peinado, atuendo canonico, paleta de colores, arma/habilidades y energia caracteristica); anade una pose dinamica e iluminacion cinematografica acorde a la situacion detectada: carry_mvp = pose heroica epica y triunfante con efectos de poder; lose_streak o rough_game = tono comico-dramatico con el campeon derrotado y exhausto entre humo y escombros; solo_grind = el campeon solitario mirando el horizonte esperando companeros; late_night = luna nocturna y ambiente cansado; cualquier otro caso = usa la situacion de los datos con el mismo estilo cinemático; describe el entorno de la region del campeon de forma generica.',
-    `REGLAS OBLIGATORIAS del imagePrompt: (1) INICIA exactamente con: ${ANTI_TEXT_RULE} (2) PROHIBIDO ABSOLUTO dentro del imagePrompt: cualquier texto, titulo, cartel, logo, marca de agua, firma, nombre de juego, nombre de mapa, HUD, marcador o interfaz — cero artefactos de letras deformes inventadas tipo VALMANT, MigAnt o SUMMAIT; no menciones el nombre del juego ni mapas. (3) CIERRA exactamente con: ${IMAGE_PROMPT_CLOSING}`,
+    'Campo "imagePrompt" (ingles, 35-55 palabras EN TOTAL, sin comillas ni markdown): direccion de arte para el generador @cf/black-forest-labs/flux-2-dev; USA la descripcion oficial del campeon para describir su apariencia fisica EXACTA y LITERAL (materiales reales: energia pura, piedra, neblina, cadenas, quitina, humo o carne del vacio; silueta canonica; paleta de colores; arma/habilidades y energia caracteristica); cuando el campeon NO sea humanoide o sea elemental, muerto viviente, constructo o bestia (por ejemplo Xerath, Vel\'Koz, Aurelion Sol, Rek\'Sai, Thresh, Brand, Malphite, Amumu), describe su forma literal y senala expresamente la AUSENCIA de piel, rostro y cuerpo humanos: NUNCA lo dibujes como un humano con cuernos; PROHIBIDO usar sustantivos genericos de lore que sesgan a Flux hacia cuerpos humanos ("mage", "warrior", "man", "humanoid", "man with horns"): describe los materiales y la forma literal, no la clase de personaje; anade una pose dinamica e iluminacion cinematografica acorde a la situacion detectada: carry_mvp = pose heroica epica y triunfante con efectos de poder; lose_streak o rough_game = tono comico-dramatico con el campeon derrotado y exhausto entre humo y escombros; solo_grind = el campeon solitario mirando el horizonte esperando companeros; late_night = luna nocturna y ambiente cansado; cualquier otro caso = usa la situacion de los datos con el mismo estilo cinemático; describe el entorno de la region del campeon de forma generica.',
+    `REGLAS OBLIGATORIAS del imagePrompt: (1) INICIA exactamente con: ${ANTI_TEXT_RULE} (2) PROHIBIDO ABSOLUTO dentro del imagePrompt: cualquier texto, titulo, cartel, logo, marca de agua, firma, nombre de juego, nombre de mapa, HUD, marcador o interfaz — cero artefactos de letras deformes inventadas tipo VALMANT, MigAnt o SUMMAIT; no menciones el nombre del juego ni mapas. (3) CIERRA exactamente con: ${IMAGE_PROMPT_CLOSING} (4) ANTI-ANTROPOMORFISMO: describe la forma fisica LITERAL del campeon (materiales, silueta, colores y ausencia de piel/rostro humano cuando aplique); prohibido "mage", "warrior", "man", "humanoid" y cuernos/colas/alas no canonicos en campeones no-humanoides o elementales (Xerath, Vel'Koz, Aurelion Sol, Rek'Sai, Thresh, etc.).`,
   ].join(' ');
 }
 
@@ -496,7 +503,8 @@ export function buildFallbackImagePrompt(
   return (
     `${ANTI_TEXT_RULE} ` +
     `Champion "${championName}" of Runaterra, authentic canonical character design,${descripcion} ` +
-    'accurate face, hairstyle, outfit and personal color palette, signature weapon or magic energy, ' +
+    'accurate canonical appearance: literal physical materials and silhouette (pure energy, stone, chains, mist, void flesh, beast or construct form as applicable), personal color palette, signature weapon or magic energy. ' +
+    'When the champion is non-humanoid, elemental, undead or a construct, render its literal form with NO human skin, face or body, and no horns, tails or wings beyond the canonical design. ' +
     'dynamic heroic pose, cinematic dramatic lighting, epic high-detail painterly key art. ' +
     IMAGE_PROMPT_CLOSING
   );

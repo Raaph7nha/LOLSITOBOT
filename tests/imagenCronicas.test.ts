@@ -23,6 +23,7 @@ import {
   buildValorantChroniclePrompt,
   renderValorantChronicleImage,
 } from '../src/services/valorant/valorantChronicleImageService.js';
+import { construirPromptCronicaLoL } from '../src/services/imagePromptBuilder.js';
 import { logger } from '../src/utils/logger.js';
 
 const baseEnv = {
@@ -325,6 +326,48 @@ describe('buildFallbackImagePrompt (respaldo determinístico de LoL)', () => {
     const prompt = buildFallbackImagePrompt('Ahri');
     expect(prompt).toContain('Ahri');
     expect(prompt).not.toMatch(/League of Legends/i);
+  });
+});
+
+describe('anti-antropomorfismo: campeones no-humanoides/elementales (Xerath, Vel\'Koz, …)', () => {
+  it('buildRoastStructuredPrompt exige apariencia física literal y prohíbe los sustantivos que sesgan a Flux', () => {
+    const prompt = buildRoastStructuredPrompt({
+      discordId: '1',
+      championName: 'Xerath',
+      triggerType: 'carry_mvp',
+      facts: 'KDA 9/0/4 en victoria',
+      officialDescription: 'Xerath is a mage Ascended being of ancient arcana.',
+    });
+    // Apariencia literal + ausencia de rasgos humanos + ejemplos explícitos.
+    expect(prompt).toContain('EXACTA y LITERAL');
+    expect(prompt).toContain('AUSENCIA de piel, rostro y cuerpo humanos');
+    expect(prompt).toContain('Xerath');
+    expect(prompt).toContain("Vel'Koz");
+    expect(prompt).toContain('ANTI-ANTROPOMORFISMO');
+    // Sustantivos genéricos prohibidos (se citan para prohibirlos).
+    expect(prompt).toContain('"mage", "warrior", "man", "humanoid"');
+    // La regla de cero texto/HUD/watermarks se mantiene intacta.
+    expect(prompt).toContain(ANTI_TEXT_RULE);
+    expect(prompt).toContain('VALMANT');
+    expect(prompt).toContain(IMAGE_PROMPT_CLOSING);
+  });
+
+  it('buildFallbackImagePrompt exige la forma literal sin piel/rostro humano', () => {
+    const prompt = buildFallbackImagePrompt("Vel'Koz");
+    expect(prompt).toContain('literal physical materials');
+    expect(prompt).toContain('non-humanoid');
+    expect(prompt).toContain('NO human skin, face or body');
+    expect(prompt.startsWith(ANTI_TEXT_RULE)).toBe(true);
+    expect(prompt.endsWith(IMAGE_PROMPT_CLOSING)).toBe(true);
+    expect(prompt).not.toMatch(/League of Legends/i);
+  });
+
+  it('construirPromptCronicaLoL describe la forma literal del campeón', () => {
+    const prompt = construirPromptCronicaLoL({ championName: 'Thresh' });
+    expect(prompt).toContain('physical materials');
+    expect(prompt).toContain('NO human skin, face or body');
+    expect(prompt).toContain('no extra horns');
+    expect(prompt.startsWith(ANTI_TEXT_RULE)).toBe(true);
   });
 });
 

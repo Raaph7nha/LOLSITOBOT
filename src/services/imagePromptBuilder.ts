@@ -87,7 +87,8 @@ export function construirPromptCronicaLoL(datos: DatosCronicaLoL): string {
     `Single character portrait of Champion "${champion}"` +
       (titulo ? `, ${titulo}` : '') +
       ' of Runaterra, the one and only subject. ' +
-      'Exact canonical appearance from official champion artwork: face, hairstyle, canonical outfit, signature weapon or magic energy, personal color palette. ' +
+      'Exact canonical appearance from official champion artwork described LITERALLY: physical materials (pure energy, stone, chains, mist, void flesh, beast or construct form as applicable), canonical silhouette, outfit or body form, signature weapon or magic energy, personal color palette. ' +
+      'When the champion is non-humanoid, elemental, undead or a construct, render its literal form with NO human skin, face or body. ' +
       'Do not invent anatomy, horns, tails or costume details.',
   );
 
