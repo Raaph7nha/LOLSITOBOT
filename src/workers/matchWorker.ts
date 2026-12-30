@@ -470,7 +470,21 @@ export class MatchWorker {
     for (const queue of RANKED_QUEUES) {
       const current = ranks[queue.key];
       const previous = await context.database.getRankState(user.puuid, current.queueType);
-      await context.database.saveRankState(current);
+      try {
+        await context.database.saveRankState(current);
+      } catch (error) {
+        // Contexto claro si el guardado falla (p. ej. vínculo inexistente o
+        // restricción de BD): qué cuenta es (principal/secundaria), qué PUID y
+        // qué queue falló. El resto del ciclo (y la otra queue) continúa.
+        logger.warn('No se pudo guardar el rank_state de la cuenta', {
+          discordId: user.discordId,
+          puuid: user.puuid,
+          cuentaSecundaria: esSecundaria,
+          queue: queue.key,
+          error,
+        });
+        continue;
+      }
       if (!previous) {
         // Primer guardado de este queue: los roles aún pueden estar desactualizados.
         rankChanged = true;

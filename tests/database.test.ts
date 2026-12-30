@@ -221,4 +221,40 @@ describeDb('BotDatabase (integración PostgreSQL)', () => {
     // Un miembro sin fila no aparece.
     expect(vinculados.has(`dc-nadie-${sufijo}`)).toBe(false);
   });
+
+  it('rank_state guarda rangos de cuentas secundarias sin viola la FK y unlinkAccount los limpia', async () => {
+    const discordId = `dc-sec-${sufijo}`;
+    const puuidPrincipal = `pu-principal-${sufijo}`;
+    const puuidSecundaria = `pu-secundaria-${sufijo}`;
+
+    await db.replaceLinkedAccount(
+      { discordId, puuid: puuidPrincipal, gameName: 'Principal', tagLine: 'LA1' },
+      [],
+      [],
+      false,
+    );
+    await db.upsertLolSecondaryAccount(discordId, puuidSecundaria, 'Secundaria', 'ULG');
+
+    // El rank_state de la SECUNDARIA no debe violar la FK (antes: 23503
+    // `rank_state_puuid_fkey`, porque su PUID vive en `lol_secondary_puuid`,
+    // no en `linked_users.puuid`).
+    await db.saveRankState({
+      puuid: puuidSecundaria,
+      queueType: 'RANKED_SOLO_5x5',
+      tier: 'MASTER',
+      division: null,
+      leaguePoints: 223,
+      wins: 5,
+      losses: 2,
+    });
+    const guardado = await db.getRankState(puuidSecundaria, 'RANKED_SOLO_5x5');
+    expect(guardado?.tier).toBe('MASTER');
+    expect(guardado?.leaguePoints).toBe(223);
+
+    // unlinkAccount limpia el rank_state de AMBOS slots (la FK ya no cascada:
+    // la limpieza es explícita vía borrarRankStatesDePuids).
+    await db.unlinkAccount(discordId);
+    expect(await db.getRankState(puuidSecundaria, 'RANKED_SOLO_5x5')).toBeNull();
+    expect(await db.getRankState(puuidPrincipal, 'RANKED_SOLO_5x5')).toBeNull();
+  });
 });

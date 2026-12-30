@@ -49,7 +49,13 @@ CREATE TABLE IF NOT EXISTS linked_users (
 );
 
 CREATE TABLE IF NOT EXISTS rank_state (
-  puuid TEXT NOT NULL REFERENCES linked_users(puuid) ON DELETE CASCADE ON UPDATE CASCADE,
+  -- SIN clave foránea a linked_users(puuid): el PUID de una cuenta
+  -- SECUNDARIA vive en linked_users.lol_secondary_puuid, no en
+  -- linked_users.puuid, y la FK rechazaba el guardado de rangos de
+  -- secundarias (rank_state_puuid_fkey, error 23503). La limpieza en
+  -- cascada que aportaba la FK se hace ahora de forma explícita
+  -- (borrarRankStatesDePuids en unlinkAccount/replaceLinkedAccount).
+  puuid TEXT NOT NULL,
   queue_type TEXT NOT NULL,
   tier TEXT,
   division TEXT,
@@ -516,6 +522,12 @@ CREATE TABLE IF NOT EXISTS admin_audit_logs (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_actor ON admin_audit_logs (actor_id);
+
+-- MIGRACIÓN IDEMPOTENTE: las bases existentes conservan la FK obsoleta
+-- rank_state_puuid_fkey (CREATE TABLE IF NOT EXISTS no reescribe tablas).
+-- Se elimina en cada arranque con IF EXISTS: es segura de repetir y permite
+-- guardar rank_state de cuentas secundarias (PUID en lol_secondary_puuid).
+ALTER TABLE rank_state DROP CONSTRAINT IF EXISTS rank_state_puuid_fkey;
 `;
 
 const LINKED_USER_INSERT_SQL = `
@@ -1061,6 +1073,16 @@ export class BotDatabase {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
+      // PUIDs principales/secundarios ANTERIORES: su rank_state se limpia
+      // explícitamente (la FK ya no cascada). Los rangos de la nueva cuenta
+      // principal se re-siembran más abajo con `RANK_UPSERT_SQL`.
+      if (existing) {
+        await client.query('DELETE FROM rank_state WHERE puuid = ANY($1::text[])', [
+          [existing.puuid, existing.lolSecondaryPuuid].filter(
+            (puuid): puuid is string => typeof puuid === 'string' && puuid !== '',
+          ),
+        ]);
+      }
       await client.query('DELETE FROM match_reports WHERE discord_id = $1', [usuario.discordId]);
       await client.query('DELETE FROM linked_users WHERE discord_id = $1', [usuario.discordId]);
 
@@ -1235,6 +1257,10 @@ export class BotDatabase {
   async unlinkAccount(discordId: string): Promise<LinkedAccount | null> {
     const existing = await this.getLinkedAccountByDiscordId(discordId);
     if (!existing) return null;
+    // La FK ya no cascada sobre rank_state (guarda PUIDs de secundarias):
+    // limpieza explícita del rank_state del miembro (principal + secundaria)
+    // ANTES de borrar la fila de linked_users.
+    await this.borrarRankStatesDePuids([existing.puuid, existing.lolSecondaryPuuid]);
     await this.pool.query('DELETE FROM match_reports WHERE discord_id = $1', [discordId]);
     await this.pool.query('DELETE FROM linked_users WHERE discord_id = $1', [discordId]);
     return existing;
@@ -1497,6 +1523,19 @@ export class BotDatabase {
 
   async saveRankState(rank: RankSnapshot): Promise<void> {
     await this.pool.query(RANK_UPSERT_SQL, rankParams(rank, new Date().toISOString()));
+  }
+
+  /**
+   * Borra las filas de `rank_state` de los PUIDs dados. Necesaria desde que a
+   * `rank_state` se le quitó la FK a `linked_users(puuid)` (no podía
+   * representar el PUID de las cuentas secundarias `lol_secondary_puuid`):
+   * la limpieza en cascada que aportaba la FK se hace ahora explícita al
+   * desvincular o re-vincular. PUIDs vacíos/null se ignoran.
+   */
+  async borrarRankStatesDePuids(puids: readonly (string | null)[]): Promise<void> {
+    const validos = puids.filter((puuid): puuid is string => typeof puuid === 'string' && puuid !== '');
+    if (validos.length === 0) return;
+    await this.pool.query('DELETE FROM rank_state WHERE puuid = ANY($1::text[])', [validos]);
   }
 
   // ── Historial de partidas ────────────────────────────────────────────────
