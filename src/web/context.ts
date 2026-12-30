@@ -1,6 +1,7 @@
 import type { Client } from 'discord.js';
 import type { AppConfig } from '../config/env.js';
 import type { AppServices } from '../services/index.js';
+import type { LolNewsWorker } from '../workers/lolNewsWorker.js';
 
 /**
  * Dependencias compartidas por las rutas REST del portal web LIGOLEYEN.
@@ -15,6 +16,11 @@ export interface WebContext {
   services: AppServices;
   /** Cliente de Discord (null hasta que `index.ts` lo adjunta tras crearlo). */
   client: Client | null;
+  /**
+   * Worker de noticias de LoL (adjuntado por `index.ts` tras arrancarlo); las
+   * rutas `/api/admin/discord/news*` lo usan para forzar una revisión.
+   */
+  lolNewsWorker?: LolNewsWorker;
 }
 
 /** ¿El cliente de Discord ya está disponible para publicar? */

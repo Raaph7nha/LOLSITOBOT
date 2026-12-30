@@ -133,6 +133,17 @@ export const DEFAULT_EVENTS_CHANNEL_ID = '1557904479213461615';
 export const CHAT_LIGOLEYEN_CHANNEL_ID = '1557880018032402503';
 
 /**
+ * Canal de ANUNCIOS de noticias de League of Legends (`1557863305224388648`):
+ * destino por defecto del worker de noticias (`lolNewsWorker`), registrado en
+ * `bot_channels` con feature_key `lol_news` al arrancar (ON CONFLICT DO
+ * NOTHING: nunca pisa un cambio del admin). Las publicaciones van SIEMPRE con
+ * `allowedMentions: { parse: [] }` (sin @everyone/@here ni pings). No se
+ * confunde con el canal de reportes (`CANAL_ALERTAS_REPORTES_ID`) ni con el
+ * chat general (`CHAT_LIGOLEYEN_CHANNEL_ID`).
+ */
+export const LOL_NEWS_ANNOUNCEMENTS_CHANNEL_ID = '1557863305224388648';
+
+/**
  * Canal de reportes OBSOLETO (`#reportes-lolsito` antiguo): ya NO se usa como
  * destino de NINGUNA publicación. Se conserva SOLO como valor de saneamiento:
  * al arrancar, `bot_channels` y `scheduled_jobs` migran cualquier referencia

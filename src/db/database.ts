@@ -1,5 +1,10 @@
 import { Pool, types } from 'pg';
-import { CLASH_ROLES, FIXED_LOL_CHANNEL_IDS, ROAST_COOLDOWN_MS } from '../config/constants.js';
+import {
+  CLASH_ROLES,
+  FIXED_LOL_CHANNEL_IDS,
+  LOL_NEWS_ANNOUNCEMENTS_CHANNEL_ID,
+  ROAST_COOLDOWN_MS,
+} from '../config/constants.js';
 import type {
   AdminDiscordMessage,
   BotChannelConfig,
@@ -15,6 +20,8 @@ import type {
   CustomEventRsvp,
   DefaultScheduledJob,
   DiscordWelcomeConfig,
+  LolNewsAnnouncement,
+  LolNewsState,
   GameVoiceRoom,
   LinkedAccount,
   LinkedUser,
@@ -540,6 +547,43 @@ CREATE TABLE IF NOT EXISTS discord_welcome_config (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   CONSTRAINT discord_welcome_config_singleton CHECK (id = 1)
+);
+
+-- Anuncios automáticos de noticias de League of Legends (worker lolNewsWorker):
+-- control de artículos ya procesados para publicar solo los nuevos en el canal
+-- de anuncios. \`canonical_url\` (PRIMARY KEY) ignora el locale (es-mx/es-es)
+-- para deduplicar equivalentes; \`guid\` es el UUID de Riot (único). \`status\`:
+-- \`sembrado\` = historial inicial registrado SIN publicar (política de primer
+-- arranque, evita inundar el canal) o \`publicado\` = embed enviado a Discord.
+CREATE TABLE IF NOT EXISTS lol_news_announcements (
+  canonical_url TEXT PRIMARY KEY,
+  guid TEXT UNIQUE,
+  source TEXT NOT NULL,
+  category TEXT NOT NULL,
+  title TEXT NOT NULL,
+  summary TEXT,
+  image_url TEXT,
+  published_at TEXT,
+  channel_id TEXT,
+  message_id TEXT,
+  status TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_lol_news_announcements_status
+  ON lol_news_announcements (status);
+CREATE INDEX IF NOT EXISTS idx_lol_news_announcements_published
+  ON lol_news_announcements (published_at);
+
+-- Estado del worker de noticias de LoL (fila única id=1): activación desde el
+-- panel /admin, marca de la última revisión y último resultado (diagnóstico).
+CREATE TABLE IF NOT EXISTS lol_news_state (
+  id INTEGER PRIMARY KEY DEFAULT 1,
+  enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  last_run_at TEXT,
+  last_result_json JSONB,
+  updated_at TEXT NOT NULL,
+  CONSTRAINT lol_news_state_singleton CHECK (id = 1)
 );
 
 -- MIGRACIÓN IDEMPOTENTE: las bases existentes conservan la FK obsoleta
@@ -1713,6 +1757,10 @@ export class BotDatabase {
       ['match_reports', FIXED_LOL_CHANNEL_IDS.matchReports],
       ['events_hub', FIXED_LOL_CHANNEL_IDS.eventsHub],
       ['voice_category', FIXED_LOL_CHANNEL_IDS.voiceCategory],
+      // Canal de anuncios de noticias de LoL (worker `lolNewsWorker`): se
+      // siembra SOLO si no existe (ON CONFLICT DO NOTHING), por lo que nunca
+      // pisa un cambio del admin ni toca rank_alerts/match_reports/chat.
+      ['lol_news', LOL_NEWS_ANNOUNCEMENTS_CHANNEL_ID],
     ];
     const now = new Date().toISOString();
     for (const [featureKey, channelId] of defaults) {
@@ -4077,5 +4125,171 @@ export class BotDatabase {
       ],
     );
     return this.mapearConfigBienvenida((resultado.rows[0] ?? {}) as Record<string, unknown>);
+  }
+
+  // ── Anuncios de noticias de LoL (`lol_news_announcements` / `lol_news_state`) ──
+
+  /** Fila cruda de `lol_news_announcements` → tipo de dominio. */
+  private mapearLolNewsAnnouncement(row: Record<string, unknown>): LolNewsAnnouncement {
+    return {
+      canonicalUrl: String(row.canonical_url),
+      guid: row.guid === null || row.guid === undefined ? null : String(row.guid),
+      source: String(row.source),
+      category: String(row.category),
+      title: String(row.title),
+      summary: row.summary === null || row.summary === undefined ? null : String(row.summary),
+      imageUrl: row.image_url === null || row.image_url === undefined ? null : String(row.image_url),
+      publishedAt:
+        row.published_at === null || row.published_at === undefined ? null : String(row.published_at),
+      channelId: row.channel_id === null || row.channel_id === undefined ? null : String(row.channel_id),
+      messageId: row.message_id === null || row.message_id === undefined ? null : String(row.message_id),
+      status: row.status === 'publicado' ? 'publicado' : 'sembrado',
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  /** ¿Ya existe un anuncio procesado con esta URL canónica? (deduplicación). */
+  async existeLolNewsAnnouncement(canonicalUrl: string): Promise<boolean> {
+    const rows = await this.selectRows<{ existe: boolean }>(
+      'SELECT EXISTS(SELECT 1 FROM lol_news_announcements WHERE canonical_url = $1) AS existe',
+      [canonicalUrl],
+    );
+    return rows[0]?.existe === true;
+  }
+
+  /**
+   * ¿Ya existe un anuncio procesado con este GUID de Riot? (deduplicación
+   * entre regiones: la misma noticia en es-mx/es-es comparte UUID aunque el
+   * slug difiera, p. ej. `notas-de-la-version-14-10` vs `patch-14-10-notes`).
+   */
+  async existeLolNewsGuid(guid: string): Promise<boolean> {
+    const rows = await this.selectRows<{ existe: boolean }>(
+      'SELECT EXISTS(SELECT 1 FROM lol_news_announcements WHERE guid = $1) AS existe',
+      [guid],
+    );
+    return rows[0]?.existe === true;
+  }
+
+  /** Total de artículos registrados (sembrados + publicados); 0 = primer arranque. */
+  async contarLolNewsAnnouncements(): Promise<number> {
+    const rows = await this.selectRows<{ total: number }>(
+      'SELECT COUNT(*)::int AS total FROM lol_news_announcements',
+    );
+    return Number(rows[0]?.total ?? 0);
+  }
+
+  /**
+   * Registra un artículo como procesado. `status` `sembrado` = historial
+   * inicial del primer arranque (NO se publica); `publicado` = embed enviado a
+   * Discord (guarda `channel_id`/`message_id`). Idempotente por
+   * `canonical_url` (ON CONFLICT DO NOTHING: nunca re-procesa ni duplica).
+   */
+  async guardarLolNewsAnnouncement(datos: {
+    canonicalUrl: string;
+    guid: string | null;
+    source: string;
+    category: string;
+    title: string;
+    summary: string | null;
+    imageUrl: string | null;
+    publishedAt: string | null;
+    status: 'sembrado' | 'publicado';
+    channelId?: string | null;
+    messageId?: string | null;
+  }): Promise<void> {
+    const ahora = new Date().toISOString();
+    await this.pool.query(
+      `INSERT INTO lol_news_announcements
+         (canonical_url, guid, source, category, title, summary, image_url,
+          published_at, channel_id, message_id, status, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12)
+       ON CONFLICT (canonical_url) DO NOTHING`,
+      [
+        datos.canonicalUrl,
+        datos.guid,
+        datos.source,
+        datos.category,
+        datos.title,
+        datos.summary,
+        datos.imageUrl,
+        datos.publishedAt,
+        datos.channelId ?? null,
+        datos.messageId ?? null,
+        datos.status,
+        ahora,
+      ],
+    );
+  }
+
+  /** Últimos artículos registrados (más recientes primero), para el panel /admin. */
+  async listarLolNewsAnnouncements(limite = 10): Promise<LolNewsAnnouncement[]> {
+    const safeLimit = Math.min(50, Math.max(1, Math.trunc(limite)));
+    const rows = await this.selectRows<Record<string, unknown>>(
+      `SELECT * FROM lol_news_announcements
+        ORDER BY COALESCE(published_at, '') DESC, updated_at DESC
+        LIMIT $1`,
+      [safeLimit],
+    );
+    return rows.map((row) => this.mapearLolNewsAnnouncement(row));
+  }
+
+  /** Conteos por estado (diagnóstico del panel /admin). */
+  async contarLolNewsPorEstado(): Promise<{ sembrados: number; publicados: number }> {
+    const rows = await this.selectRows<{ status: string; total: number }>(
+      'SELECT status, COUNT(*)::int AS total FROM lol_news_announcements GROUP BY status',
+    );
+    let sembrados = 0;
+    let publicados = 0;
+    for (const row of rows) {
+      if (row.status === 'publicado') publicados = Number(row.total);
+      else sembrados = Number(row.total);
+    }
+    return { sembrados, publicados };
+  }
+
+  /** Fila cruda de `lol_news_state` → tipo de dominio. */
+  private mapearLolNewsState(row: Record<string, unknown>): LolNewsState {
+    return {
+      enabled: row.enabled === true,
+      lastRunAt: row.last_run_at === null || row.last_run_at === undefined ? null : String(row.last_run_at),
+      lastResult:
+        row.last_result_json && typeof row.last_result_json === 'object'
+          ? (row.last_result_json as Record<string, unknown>)
+          : null,
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  /** Estado del worker de noticias (default activado si aún no hay fila). */
+  async obtenerEstadoLolNews(): Promise<LolNewsState> {
+    const rows = await this.selectRows<Record<string, unknown>>(
+      'SELECT * FROM lol_news_state WHERE id = 1 LIMIT 1',
+    );
+    if (rows[0] === undefined) {
+      return { enabled: true, lastRunAt: null, lastResult: null, updatedAt: '' };
+    }
+    return this.mapearLolNewsState(rows[0]);
+  }
+
+  /** Guarda (upsert, fila única id=1) el estado del worker de noticias. */
+  async guardarEstadoLolNews(datos: {
+    enabled: boolean;
+    lastRunAt: string | null;
+    lastResult: Record<string, unknown> | null;
+  }): Promise<LolNewsState> {
+    const ahora = new Date().toISOString();
+    const resultado = await this.pool.query(
+      `INSERT INTO lol_news_state (id, enabled, last_run_at, last_result_json, updated_at)
+       VALUES (1, $1, $2, $3::jsonb, $4)
+       ON CONFLICT (id) DO UPDATE SET
+         enabled = EXCLUDED.enabled,
+         last_run_at = EXCLUDED.last_run_at,
+         last_result_json = EXCLUDED.last_result_json,
+         updated_at = EXCLUDED.updated_at
+       RETURNING *`,
+      [datos.enabled, datos.lastRunAt, datos.lastResult ? JSON.stringify(datos.lastResult) : null, ahora],
+    );
+    return this.mapearLolNewsState((resultado.rows[0] ?? {}) as Record<string, unknown>);
   }
 }

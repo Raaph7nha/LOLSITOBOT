@@ -348,3 +348,62 @@ export interface AdminWelcomeTestResponse {
   usoFallback: boolean;
   config: AdminWelcomeConfig;
 }
+
+// ── Anuncios automáticos de noticias de LoL (`/api/admin/discord/news*`) ──
+
+/** Artículo registrado en `lol_news_announcements` (para la lista del panel). */
+export interface AdminNewsAnuncio {
+  canonicalUrl: string;
+  guid: string | null;
+  source: string;
+  category: string;
+  title: string;
+  summary: string | null;
+  imageUrl: string | null;
+  publishedAt: string | null;
+  channelId: string | null;
+  messageId: string | null;
+  /** `sembrado` = historial inicial sin publicar; `publicado` = ya en Discord. */
+  status: 'sembrado' | 'publicado';
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Estado del worker de noticias (`lol_news_state`). */
+export interface AdminNewsEstado {
+  enabled: boolean;
+  lastRunAt: string | null;
+  lastResult: Record<string, unknown> | null;
+  updatedAt: string;
+}
+
+export interface AdminNewsGetResponse {
+  estado: AdminNewsEstado;
+  conteos: { sembrados: number; publicados: number };
+  /** Últimos 10 artículos registrados (más recientes primero). */
+  ultimos: AdminNewsAnuncio[];
+  /** Canal activo y su origen (`config` = override del admin, `default` = fijo). */
+  canal: { channelId: string; origen: 'config' | 'default' };
+  canalPorDefecto: string;
+}
+
+export interface AdminNewsToggleResponse {
+  ok: boolean;
+  estado: AdminNewsEstado;
+}
+
+export interface AdminNewsChannelResponse {
+  ok: boolean;
+  canal: { channelId: string; origen: 'config' };
+}
+
+export interface AdminNewsSyncResponse {
+  ok: boolean;
+  estado: AdminNewsEstado;
+}
+
+export interface AdminNewsTestResponse {
+  ok: boolean;
+  /** Título de la noticia publicada de prueba (null si falló). */
+  titulo: string | null;
+}

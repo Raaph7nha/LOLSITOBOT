@@ -27,6 +27,11 @@ import type {
   AdminWelcomeSaveBody,
   AdminWelcomeSaveResponse,
   AdminWelcomeTestResponse,
+  AdminNewsChannelResponse,
+  AdminNewsGetResponse,
+  AdminNewsSyncResponse,
+  AdminNewsTestResponse,
+  AdminNewsToggleResponse,
   ClashConfirmResult,
   ClashCurrentResponse,
   ClashResetResult,
@@ -257,5 +262,39 @@ export const api = {
     apiFetch<AdminWelcomeTestResponse>('/api/admin/discord/welcome/test', {
       method: 'POST',
       body: JSON.stringify(body ?? {}),
+    }),
+
+  // ── Anuncios automáticos de noticias de LoL (`/api/admin/discord/news*`) ──
+
+  /** Estado completo del sistema de anuncios de noticias de LoL. */
+  adminNewsGet: (): Promise<AdminNewsGetResponse> =>
+    apiFetch<AdminNewsGetResponse>('/api/admin/discord/news'),
+
+  /** Activa/desactiva el worker de noticias. */
+  adminNewsToggle: (enabled: boolean): Promise<AdminNewsToggleResponse> =>
+    apiFetch<AdminNewsToggleResponse>('/api/admin/discord/news/toggle', {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    }),
+
+  /** Cambia el canal de anuncios (`bot_channels` → `lol_news`). */
+  adminNewsChannel: (channelId: string): Promise<AdminNewsChannelResponse> =>
+    apiFetch<AdminNewsChannelResponse>('/api/admin/discord/news/channel', {
+      method: 'POST',
+      body: JSON.stringify({ channelId }),
+    }),
+
+  /** Fuerza una revisión inmediata de noticias (mismo tick del worker). */
+  adminNewsSync: (): Promise<AdminNewsSyncResponse> =>
+    apiFetch<AdminNewsSyncResponse>('/api/admin/discord/news/sync', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
+  /** Publica una prueba (noticia más reciente, footer 🧪, sin ping). */
+  adminNewsTest: (): Promise<AdminNewsTestResponse> =>
+    apiFetch<AdminNewsTestResponse>('/api/admin/discord/news/test', {
+      method: 'POST',
+      body: JSON.stringify({}),
     }),
 };

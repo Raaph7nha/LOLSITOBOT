@@ -78,6 +78,7 @@ import { toUserMessage } from './utils/errors.js';
 import { fetchGuildMembersOnce } from './utils/memberCache.js';
 import { logger, setLogLevel } from './utils/logger.js';
 import { ensureVerifiedRole } from './utils/roles.js';
+import { LolNewsWorker } from './workers/lolNewsWorker.js';
 import { MatchWorker } from './workers/matchWorker.js';
 import { buildDefaultScheduledJobs, SchedulerWorker } from './workers/schedulerWorker.js';
 import {
@@ -745,6 +746,17 @@ async function main(): Promise<void> {
   // recordatorios de Clash, con deduplicación tras reinicios.
   const schedulerWorker = new SchedulerWorker({ context });
   schedulerWorker.start();
+
+  // Worker de anuncios automáticos de noticias de League of Legends:
+  // revisa los feeds oficiales cada 15 min (con jitter inicial de 0-90 s para
+  // no saturar el despliegue en Render) y publica lo nuevo en el canal de
+  // anuncios (`lol_news` en bot_channels, default 1557863305224388648) con
+  // allowedMentions { parse: [] }. El primer arranque siembra el historial
+  // SIN publicar y anuncia solo la noticia más reciente.
+  const lolNewsWorker = new LolNewsWorker({ client, context });
+  lolNewsWorker.start();
+  context.lolNewsWorker = lolNewsWorker;
+  web.setLolNewsWorker(lolNewsWorker);
 
   // Sweeper de canales de voz temporales de /buscar-team: pasada inmediata al
   // iniciar + barrido cada 30 s (persistente en Neon, sobrevive a reinicios).

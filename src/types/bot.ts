@@ -7,6 +7,7 @@ import type {
 } from 'discord.js';
 import type { AppServices } from '../services/index.js';
 import type { TeamLobbyService } from '../services/teamLobbyService.js';
+import type { LolNewsWorker } from '../workers/lolNewsWorker.js';
 import type { TeamMatchWorker } from '../workers/teamMatchWorker.js';
 
 /**
@@ -27,6 +28,11 @@ export interface BotContext extends AppServices {
    * extra a Riot.
    */
   teamWorker?: TeamMatchWorker;
+  /**
+   * Worker de anuncios de noticias de LoL; se asigna al arrancar (index.ts).
+   * Su `tick()` lo invoca el botón «Forzar revisión» del panel `/admin`.
+   */
+  lolNewsWorker?: LolNewsWorker;
 }
 
 export interface SlashCommand {

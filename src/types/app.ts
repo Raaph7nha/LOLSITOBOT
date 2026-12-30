@@ -571,6 +571,61 @@ export interface AdminAuditEntry {
 
 // ── Tarjeta de bienvenida (`/admin` → `discord_welcome_config`) ─────────────
 
+// ── Anuncios automáticos de noticias de League of Legends ────────────────────
+
+/** Categoría semántica de una noticia de LoL (deriva de tags/categoría). */
+export type LolNewsCategory = 'patch-notes' | 'game-updates';
+
+/**
+ * Articulo de noticia de LoL extraído de `leagueoflegends.com`
+ * (`__NEXT_DATA__` → `articleCardGrid.items`). `canonicalUrl` ignora el
+ * prefijo de locale (`/es-mx/` vs `/es-es/`) para deduplicar equivalentes.
+ */
+export interface LolNewsArticle {
+  /** URL canónica sin locale (clave de deduplicación). */
+  canonicalUrl: string;
+  /** GUID del artículo (UUID de `analytics.contentId` sin sufijo de locale). */
+  guid: string | null;
+  title: string;
+  category: LolNewsCategory;
+  /** Feed de donde se raspó: `game-updates` o `patch-notes`. */
+  source: string;
+  /** Fecha de publicación ISO-8601; null si el feed no la trae. */
+  publishedAt: string | null;
+  /** Resumen en texto plano (HTML saneado), vacío si no hay. */
+  summary: string;
+  /** URL https de la imagen de portada; null si no existe. */
+  imageUrl: string | null;
+  /** URL original (con locale) tal cual la trajo el feed. */
+  sourceUrl: string;
+}
+
+/** Fila de `lol_news_announcements`: control de anuncios publicados/sembrados. */
+export interface LolNewsAnnouncement {
+  canonicalUrl: string;
+  guid: string | null;
+  source: string;
+  category: string;
+  title: string;
+  summary: string | null;
+  imageUrl: string | null;
+  publishedAt: string | null;
+  channelId: string | null;
+  messageId: string | null;
+  /** `sembrado` (historial inicial sin publicar) o `publicado`. */
+  status: 'sembrado' | 'publicado';
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Estado del worker de noticias (`lol_news_state`, fila única id=1). */
+export interface LolNewsState {
+  enabled: boolean;
+  lastRunAt: string | null;
+  lastResult: Record<string, unknown> | null;
+  updatedAt: string;
+}
+
 /**
  * Configuración activa de la tarjeta de bienvenida del panel `/admin`
  * (fila única de `discord_welcome_config`): fondo y marco/círculo central

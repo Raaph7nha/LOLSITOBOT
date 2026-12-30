@@ -15,8 +15,10 @@
  *    "Eliminar".
  * 4. **Carga masiva de stickers y sonidos** (`AdminCargaMasiva`).
  * 5. **Tarjeta de bienvenida** (`AdminBienvenida`): configurador de la tarjeta
- *    que el bot compone en `guildMemberAdd` (fondo, marco, texto superior,
- *    vista previa con avatar de ejemplo y botón de prueba en el canal).
+ *    compuesta que `guildMemberAdd` publica al entrar un miembro.
+ * 6. **Anuncios de noticias de LoL** (`AdminNoticiasLoL`): control del worker
+ *    que publica automáticamente las noticias oficiales en el canal de
+ *    anuncios (toggle, canal, revisión forzada y prueba).
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -24,6 +26,7 @@ import { api, apiErrorMessage } from '../api';
 import { useAuth } from '../auth';
 import AdminBienvenida from '../components/AdminBienvenida';
 import AdminCargaMasiva from '../components/AdminCargaMasiva';
+import AdminNoticiasLoL from '../components/AdminNoticiasLoL';
 import type { AdminChannel, AdminEmbedField, AdminMessageRecord } from '../types';
 
 /** Presets de color de marca para el embed (LIGOLEYEN / VALORANT / Discord). */
@@ -1068,6 +1071,9 @@ export default function AdminView() {
 
       {/* ── Sección 5 — Configurador de tarjeta de bienvenida ── */}
       <AdminBienvenida />
+
+      {/* ── Sección 6 — Anuncios automáticos de noticias de LoL ── */}
+      <AdminNoticiasLoL />
     </div>
   );
 }

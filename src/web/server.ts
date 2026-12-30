@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { Client } from 'discord.js';
 import type { AppConfig } from '../config/env.js';
 import type { AppServices } from '../services/index.js';
+import type { LolNewsWorker } from '../workers/lolNewsWorker.js';
 import { logger } from '../utils/logger.js';
 import type { WebContext } from './context.js';
 import { HttpError, sendError } from './http.js';
@@ -26,6 +27,13 @@ import {
   handleAdminWelcomeSave,
   handleAdminWelcomeTest,
 } from './welcomeRoutes.js';
+import {
+  handleAdminNewsChannel,
+  handleAdminNewsGet,
+  handleAdminNewsSync,
+  handleAdminNewsTest,
+  handleAdminNewsToggle,
+} from './lolNewsRoutes.js';
 import { isSpaAvailable, tryServeStatic } from './static.js';
 
 /**
@@ -128,6 +136,12 @@ export function construirRutas(): Ruta[] {
     { method: 'GET', path: '/api/admin/discord/welcome', handler: handleAdminWelcomeGet },
     { method: 'POST', path: '/api/admin/discord/welcome', handler: handleAdminWelcomeSave },
     { method: 'POST', path: '/api/admin/discord/welcome/test', handler: handleAdminWelcomeTest },
+    // ── Anuncios automáticos de noticias de League of Legends (panel /admin) ──
+    { method: 'GET', path: '/api/admin/discord/news', handler: handleAdminNewsGet },
+    { method: 'POST', path: '/api/admin/discord/news/toggle', handler: handleAdminNewsToggle },
+    { method: 'POST', path: '/api/admin/discord/news/channel', handler: handleAdminNewsChannel },
+    { method: 'POST', path: '/api/admin/discord/news/sync', handler: handleAdminNewsSync },
+    { method: 'POST', path: '/api/admin/discord/news/test', handler: handleAdminNewsTest },
   ];
 }
 
@@ -153,6 +167,8 @@ export interface WebServer {
   server: Server;
   /** Adjunta el cliente de Discord cuando `index.ts` lo construye. */
   setClient(client: Client): void;
+  /** Adjunta el worker de noticias de LoL (para forzar revisiones desde /admin). */
+  setLolNewsWorker(worker: LolNewsWorker): void;
   /** Cierra el servidor (shutdown graceful). */
   close(): void;
 }
@@ -257,6 +273,9 @@ export function startWebServer(deps: { config: AppConfig; services: AppServices 
     server,
     setClient(client) {
       ctx.client = client;
+    },
+    setLolNewsWorker(worker) {
+      ctx.lolNewsWorker = worker;
     },
     close() {
       server.close();
