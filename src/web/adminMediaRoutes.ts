@@ -1,6 +1,12 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { PermissionFlagsBits } from 'discord.js';
 import { logger } from '../utils/logger.js';
+import {
+  esModoEncuadreSticker,
+  normalizarStickerABuffer,
+  STICKER_MAX_LADO,
+  type ModoEncuadreSticker,
+} from '../services/stickerService.js';
 import type { WebContext } from './context.js';
 import { requireAdmin } from './adminRoutes.js';
 import { HttpError, readJsonBody, sendJson } from './http.js';
@@ -17,9 +23,13 @@ import { HttpError, readJsonBody, sendJson } from './http.js';
  * - Los archivos viajan como data URLs base64 dentro del body JSON (mismo
  *   patrón que `POST /api/admin/discord/messages`): el servidor es `node:http`
  *   puro y evita parser multipart.
- * - Validación EXPLÍCITA por archivo antes de tocar Discord: formato PNG/APNG
- *   con dimensiones exactas 320×320 y ≤ 512 KB para stickers (límites de la
- *   API de Discord); audio webm/ogg/mp3/wav/mp4 ≤ 512 KB para soundboard.
+ * - Los stickers se NORMALIZAN a PNG 320×320 centrado antes de llamar a
+ *   `guild.stickers.create` (`services/stickerService.ts`): modo `contain`
+ *   (lienzo transparente, sin recortar bordes, por defecto) o `cover`
+ *   (llena y recorta centrado). Se aceptan PNG/JPEG/WebP/GIF ≤ 512 KB y ≤
+ *   4096 px por lado; el peso y el formato se REVALIDAN tras normalizar y
+ *   cada fallo se reporta POR ARCHIVO sin abortar el lote.
+ * - Audio webm/ogg/mp3/wav/mp4/aac ≤ 512 KB para soundboard.
  * - Lotes con concurrencia controlada (2 en paralelo), pausa entre creaciones
  *   y UN reintento ante 429 respetando `Retry-After`.
  * - Resultado POR ARCHIVO (`creado`/`error` + `motivo`) y auditoría completa
@@ -38,6 +48,15 @@ export const ARCHIVO_MAX_BYTES = 512 * 1024;
 /** Dimensión EXACTA exigida a los stickers por Discord (px). */
 export const STICKER_ANCHO = 320;
 export const STICKER_ALTO = 320;
+
+/** MIME de imagen aceptados como fuente de stickers (la salida siempre es PNG 320×320). */
+const MIMES_IMAGEN_VALIDOS = new Set([
+  'image/png',
+  'image/apng',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+]);
 
 /** Concurrencia de las creaciones dentro de un lote. */
 const CONCURRENCIA_LOTE = 2;
@@ -114,16 +133,22 @@ export interface ResultadoValidacionSticker {
   nombre: string;
   descripcion: string;
   tags: string;
+  /** Modo de encuadre de la normalización (`contain` por defecto). */
+  modo: ModoEncuadreSticker;
 }
 
 /**
  * Valida UN sticker del lote antes de enviarlo a Discord:
- * - data URL `image/png` o `image/apng` (algunos navegadores reportan APNG
- *   como `image/png`), buffer ≤ 512 KB;
- * - dimensiones EXACTAS 320×320 (requisito de la API de Discord);
+ * - data URL de imagen (PNG/APNG/JPEG/WebP/GIF; algunos navegadores reportan
+ *   APNG como `image/png`), buffer ≤ 512 KB;
+ * - PNG/APNG: dimensiones legibles del IHDR y ≤ 4096 px por lado (rechazo
+ *   temprano anti-picos de memoria; el resto de formatos se valida al
+ *   normalizar). La dimensión EXACTA 320×320 ya no se exige en la fuente: la
+ *   normalización (`stickerService`) la produce a partir de cualquier fuente;
  * - `tags` = un emoji unicode (obligatorio en la API);
  * - `descripcion` de 2..100 caracteres (la API la exige para stickers);
- * - nombre normalizado 1..100 (respaldo: nombre del archivo).
+ * - nombre normalizado 1..100 (respaldo: nombre del archivo);
+ * - `modo` de encuadre opcional: `contain` (defecto) o `cover`.
  */
 export function validarStickerDelLote(campo: Record<string, unknown>): ResultadoValidacionSticker {
   const nombre =
@@ -132,7 +157,21 @@ export function validarStickerDelLote(campo: Record<string, unknown>): Resultado
     typeof campo.descripcion === 'string' ? campo.descripcion.replace(/\s+/g, ' ').trim() : '';
   const tags = typeof campo.tags === 'string' ? campo.tags.trim() : '';
 
-  if (!nombre) return { ok: false, motivo: 'Falta el nombre del sticker.', nombre, descripcion, tags };
+  // Modo de encuadre de la normalización (opcional; `contain` por defecto).
+  const modoBruto = campo.modo ?? campo.modoEncuadre ?? 'contain';
+  if (!esModoEncuadreSticker(modoBruto)) {
+    return {
+      ok: false,
+      motivo: `Modo de encuadre desconocido ("${String(modoBruto)}"): usa "contain" o "cover".`,
+      nombre,
+      descripcion,
+      tags,
+      modo: 'contain',
+    };
+  }
+  const modo: ModoEncuadreSticker = modoBruto;
+
+  if (!nombre) return { ok: false, motivo: 'Falta el nombre del sticker.', nombre, descripcion, tags, modo };
   if (descripcion.length < 2 || descripcion.length > 100) {
     return {
       ok: false,
@@ -140,51 +179,60 @@ export function validarStickerDelLote(campo: Record<string, unknown>): Resultado
       nombre,
       descripcion,
       tags,
+      modo,
     };
   }
   if (!tags || tags.length > 8) {
-    return { ok: false, motivo: 'Falta el emoji (tags): debe ser un único emoji unicode.', nombre, descripcion, tags };
+    return { ok: false, motivo: 'Falta el emoji (tags): debe ser un único emoji unicode.', nombre, descripcion, tags, modo };
   }
 
   const archivo = bufferDeDataUrl(campo.imageDataUrl ?? campo.imagenDataUrl);
   if (!archivo) {
     return {
       ok: false,
-      motivo: 'Imagen inválida: usa un data URL png/apng de hasta 512 KB.',
+      motivo: 'Imagen inválida: usa un data URL de imagen (PNG/JPEG/WebP/GIF) de hasta 512 KB.',
       nombre,
       descripcion,
       tags,
+      modo,
     };
   }
-  if (archivo.mime !== 'image/png' && archivo.mime !== 'image/apng') {
+  if (!MIMES_IMAGEN_VALIDOS.has(archivo.mime)) {
     return {
       ok: false,
-      motivo: `Formato no soportado (${archivo.mime}): los stickers deben ser PNG o APNG.`,
+      motivo: `Formato no soportado (${archivo.mime}): usa PNG, JPEG, WebP o GIF.`,
       nombre,
       descripcion,
       tags,
+      modo,
     };
   }
-  const dimensiones = parsearDimensionesPng(archivo.buffer);
-  if (!dimensiones) {
-    return {
-      ok: false,
-      motivo: 'No se pudieron leer las dimensiones: el archivo no es un PNG/APNG válido.',
-      nombre,
-      descripcion,
-      tags,
-    };
+  // PNG/APNG: rechazo temprano de lados > 4096 px leyendo el IHDR (evita
+  // picos de memoria al decodificar). Otros formatos: lo valida la normalización.
+  if (archivo.mime === 'image/png' || archivo.mime === 'image/apng') {
+    const dimensiones = parsearDimensionesPng(archivo.buffer);
+    if (!dimensiones) {
+      return {
+        ok: false,
+        motivo: 'No se pudieron leer las dimensiones: el archivo no es un PNG/APNG válido.',
+        nombre,
+        descripcion,
+        tags,
+        modo,
+      };
+    }
+    if (dimensiones.ancho > STICKER_MAX_LADO || dimensiones.alto > STICKER_MAX_LADO) {
+      return {
+        ok: false,
+        motivo: `La imagen mide ${dimensiones.ancho}×${dimensiones.alto} px; el máximo es ${STICKER_MAX_LADO} px por lado.`,
+        nombre,
+        descripcion,
+        tags,
+        modo,
+      };
+    }
   }
-  if (dimensiones.ancho !== STICKER_ANCHO || dimensiones.alto !== STICKER_ALTO) {
-    return {
-      ok: false,
-      motivo: `El sticker debe medir exactamente ${STICKER_ANCHO}×${STICKER_ALTO} px (midió ${dimensiones.ancho}×${dimensiones.alto}).`,
-      nombre,
-      descripcion,
-      tags,
-    };
-  }
-  return { ok: true, buffer: archivo.buffer, nombre, descripcion, tags };
+  return { ok: true, buffer: archivo.buffer, nombre, descripcion, tags, modo };
 }
 
 /** MIME de audio aceptados para el soundboard de Discord. */
@@ -396,11 +444,13 @@ export interface ResumenLote {
 /**
  * `POST /api/admin/discord/stickers`: crea stickers en `DISCORD_GUILD_ID` con
  * `guild.stickers.create`. Body:
- * `{ stickers: [{ nombre?, nombreArchivo?, imageDataUrl, descripcion, tags }] }`
- * (máx. `LOTE_MAX_ARCHIVOS`). Requiere el permiso del bot
- * `ManageEmojisAndStickers`; valida formato/dimensiones/tamaño por archivo
- * antes de crear, reintenta 429 una vez con Retry-After y devuelve el
- * resultado por archivo + auditoría en `admin_audit_logs`.
+ * `{ stickers: [{ nombre?, nombreArchivo?, imageDataUrl, descripcion, tags, modo? }] }`
+ * (máx. `LOTE_MAX_ARCHIVOS`). Cada imagen se NORMALIZA a PNG 320×320 centrado
+ * (`modo: "contain"` transparente por defecto o `"cover"` centrado) antes de
+ * crearla; se revalida peso/formato tras normalizar y cada fallo se reporta
+ * POR ARCHIVO sin abortar el lote. Requiere el permiso del bot
+ * `ManageEmojisAndStickers`; reintenta 429 una vez con Retry-After y devuelve
+ * el resultado por archivo + auditoría en `admin_audit_logs`.
  */
 export async function handleAdminStickers(
   ctx: WebContext,
@@ -452,11 +502,22 @@ export async function handleAdminStickers(
         motivo: validado.motivo ?? 'Validación fallida.',
       };
     }
+    // Normalización a PNG 320×320 centrado (contain transparente / cover
+    // centrado) + revalidación de peso/formato. Fallo POR ARCHIVO: no aborta
+    // el lote (el resto de stickers continúa).
+    const normalizado = await normalizarStickerABuffer(validado.buffer, validado.modo);
+    if (!normalizado.ok || !normalizado.buffer) {
+      return {
+        nombre: validado.nombre,
+        estado: 'error' as const,
+        motivo: normalizado.motivo ?? 'La normalización a 320×320 falló.',
+      };
+    }
     let ultimoError: unknown = null;
     for (let intento = 0; intento < 2; intento += 1) {
       try {
         const sticker = await guild.stickers.create({
-          file: validado.buffer,
+          file: normalizado.buffer,
           name: validado.nombre,
           description: validado.descripcion,
           tags: validado.tags,
@@ -492,7 +553,7 @@ export async function handleAdminStickers(
     actorId: actor.id,
     actorName: actor.nombre,
     action: 'carga_masiva_stickers',
-    detailJson: { resumen, resultados },
+    detailJson: { resumen, resultados, normalizacion: 'png_320x320_contain_o_cover' },
   });
   logger.info('Carga masiva de stickers desde el panel de administración', {
     actorId: actor.id,

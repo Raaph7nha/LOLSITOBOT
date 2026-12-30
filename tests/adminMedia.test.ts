@@ -92,21 +92,40 @@ describe('validarStickerDelLote', () => {
     expect(resultado.nombre).toBe('Risa LOLSITO');
   });
 
-  it('rechaza dimensiones distintas de 320×320 con motivo claro', () => {
+  it('acepta cualquier dimensión de fuente (la normalización produce 320×320)', () => {
     const resultado = validarStickerDelLote({
       ...stickerValido,
       imageDataUrl: dataUrlPng(160, 160),
     });
-    expect(resultado.ok).toBe(false);
-    expect(resultado.motivo).toContain('320×320');
+    expect(resultado.ok).toBe(true);
+    expect(resultado.modo).toBe('contain');
   });
 
-  it('rechaza formatos que no sean PNG/APNG y archivos de más de 512 KB', () => {
-    const jpeg = `data:image/jpeg;base64,${Buffer.alloc(2048).toString('base64')}`;
-    expect(validarStickerDelLote({ ...stickerValido, imageDataUrl: jpeg }).motivo).toContain('PNG o APNG');
+  it('rechaza PNG/APNG con lados mayores a 4096 px (rechazo temprano)', () => {
+    const resultado = validarStickerDelLote({
+      ...stickerValido,
+      imageDataUrl: dataUrlPng(5000, 100),
+    });
+    expect(resultado.ok).toBe(false);
+    expect(resultado.motivo).toContain('4096');
+  });
+
+  it('rechaza formatos que no sean imagen y archivos de más de 512 KB', () => {
+    const bmp = `data:image/bmp;base64,${Buffer.alloc(2048).toString('base64')}`;
+    expect(validarStickerDelLote({ ...stickerValido, imageDataUrl: bmp }).motivo).toContain('no soportado');
 
     const grande = `data:image/png;base64,${Buffer.alloc(ARCHIVO_MAX_BYTES + 1024).toString('base64')}`;
     expect(validarStickerDelLote({ ...stickerValido, imageDataUrl: grande }).ok).toBe(false);
+  });
+
+  it('acepta JPEG/WebP/GIF como fuente y valida el modo de encuadre', () => {
+    const jpeg = `data:image/jpeg;base64,${Buffer.alloc(2048).toString('base64')}`;
+    expect(validarStickerDelLote({ ...stickerValido, imageDataUrl: jpeg }).ok).toBe(true);
+
+    expect(validarStickerDelLote({ ...stickerValido, modo: 'cover' }).modo).toBe('cover');
+    const invalido = validarStickerDelLote({ ...stickerValido, modo: 'diagonal' });
+    expect(invalido.ok).toBe(false);
+    expect(invalido.motivo).toContain('encuadre');
   });
 
   it('exige descripción de 2-100 caracteres y emoji (tags)', () => {

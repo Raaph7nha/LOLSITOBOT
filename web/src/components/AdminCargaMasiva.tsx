@@ -1,9 +1,12 @@
 /**
  * Sección "Carga masiva" del panel de administración `/admin`: subida de
- * MÚTIPLES stickers (PNG/APNG 320×320 ≤ 512 KB) y MÚLTIPLES sonidos del
+ * MÚLTIPLES stickers (PNG/JPEG/WebP/GIF ≤ 512 KB; el backend los normaliza a
+ * PNG 320×320 centrado) y MÚLTIPLES sonidos del
  * soundboard (webm/ogg/mp3/wav/mp4/aac ≤ 512 KB) con nombres editables,
- * validación de formato/dimensiones/tamaño EN CLIENTE (antes de enviar, para
- * evitar timeouts en Render), estado por archivo y resumen del lote.
+ * validación de formato/tamaño/decodificabilidad EN CLIENTE (antes de enviar,
+ * para evitar timeouts en Render), preview 320×320 con el mismo encuadre de
+ * la normalización (`contain` transparente / `cover` centrado), estado por
+ * archivo y resumen del lote.
  *
  * Endpoints: `POST /api/admin/discord/stickers` y
  * `POST /api/admin/discord/soundboard-sounds` (protegidos por
@@ -17,8 +20,17 @@ import type { AdminMediaResultado } from '../types';
 /** Tamaño máximo por archivo (límite de la API de Discord). */
 const MAX_BYTES = 512 * 1024;
 
-/** Dimensión exacta exigida a los stickers (px). */
+/** Dimensión objetivo de los stickers normalizados (px). */
 const STICKER_PX = 320;
+
+/** Lado máximo aceptado en la fuente del sticker (px; coincide con el backend). */
+const STICKER_MAX_LADO = 4096;
+
+/** MIMES de imagen aceptados como fuente de stickers (el backend normaliza a PNG). */
+const MIMES_IMAGEN_VALIDOS = ['image/png', 'image/apng', 'image/jpeg', 'image/webp', 'image/gif'];
+
+/** Modo de encuadre de la normalización 320×320 del backend. */
+type ModoSticker = 'contain' | 'cover';
 
 /** Máximo de archivos por lote (coincide con el backend). */
 const LOTE_MAX = 10;
@@ -47,7 +59,11 @@ interface StickerPendiente {
   tags: string;
   dataUrl: string;
   bytes: number;
+  ancho?: number;
+  alto?: number;
   errorValidacion?: string;
+  /** Aviso informativo no bloqueante (p. ej. la fuente se ampliará). */
+  aviso?: string;
   estado: EstadoEnvio;
   motivo?: string;
 }
@@ -119,6 +135,7 @@ function ChipEstado({ estado, motivo }: { estado: EstadoEnvio; motivo?: string }
 
 export default function AdminCargaMasiva() {
   const [stickers, setStickers] = useState<StickerPendiente[]>([]);
+  const [modoSticker, setModoSticker] = useState<ModoSticker>('contain');
   const [sonidos, setSonidos] = useState<SonidoPendiente[]>([]);
   const [cargandoLote, setCargandoLote] = useState<'stickers' | 'sonidos' | null>(null);
   const [resumenStickers, setResumenStickers] = useState<string | null>(null);
@@ -135,21 +152,24 @@ export default function AdminCargaMasiva() {
       const nombreArchivo = archivo.name;
       let dataUrl = '';
       let errorValidacion: string | undefined;
+      let ancho: number | undefined;
+      let alto: number | undefined;
+      let aviso: string | undefined;
       try {
         if (archivo.size > MAX_BYTES) {
           errorValidacion = `Supera el límite de 512 KB (${Math.round(archivo.size / 1024)} KB).`;
-        } else if (
-          archivo.type &&
-          archivo.type !== 'image/png' &&
-          archivo.type !== 'image/apng'
-        ) {
-          errorValidacion = `Formato no soportado (${archivo.type}): solo PNG/APNG.`;
+        } else if (archivo.type && !MIMES_IMAGEN_VALIDOS.includes(archivo.type)) {
+          errorValidacion = `Formato no soportado (${archivo.type}): usa PNG, JPEG, WebP o GIF.`;
         } else {
           dataUrl = await leerComoDataUrl(archivo);
           if (!errorValidacion) {
-            const { ancho, alto } = await dimensionesDeDataUrl(dataUrl);
-            if (ancho !== STICKER_PX || alto !== STICKER_PX) {
-              errorValidacion = `Debe medir exactamente ${STICKER_PX}×${STICKER_PX} px (midió ${ancho}×${alto}).`;
+            const dimensiones = await dimensionesDeDataUrl(dataUrl);
+            ancho = dimensiones.ancho;
+            alto = dimensiones.alto;
+            if (ancho > STICKER_MAX_LADO || alto > STICKER_MAX_LADO) {
+              errorValidacion = `Máximo ${STICKER_MAX_LADO} px por lado (midió ${ancho}×${alto}).`;
+            } else if (ancho < STICKER_PX || alto < STICKER_PX) {
+              aviso = `Fuente menor a ${STICKER_PX}×${STICKER_PX}: se ampliará (puede perder nitidez).`;
             }
           }
         }
@@ -164,7 +184,10 @@ export default function AdminCargaMasiva() {
         tags: '',
         dataUrl,
         bytes: archivo.size,
+        ancho,
+        alto,
         errorValidacion,
+        aviso,
         estado: 'pendiente',
       });
     }
@@ -206,6 +229,7 @@ export default function AdminCargaMasiva() {
           imageDataUrl: sticker.dataUrl,
           descripcion: sticker.descripcion.trim(),
           tags: sticker.tags.trim(),
+          modo: modoSticker,
         })),
       );
       // Los resultados llegan en el MISMO orden que los archivos válidos.
@@ -238,7 +262,7 @@ export default function AdminCargaMasiva() {
     } finally {
       setCargandoLote(null);
     }
-  }, [stickers]);
+  }, [stickers, modoSticker]);
 
   // ── Sonidos: carga + validación en cliente ──
   const agregarSonidos = useCallback(async (archivos: FileList | null) => {
@@ -354,6 +378,36 @@ export default function AdminCargaMasiva() {
         {/* ── Stickers ── */}
         <div className="space-y-3">
           <h3 className="font-display text-sm tracking-wider text-gold-light">🎨 Stickers del servidor</h3>
+          {/* Modo de encuadre de la normalización 320×320 (backend). */}
+          <div className="flex flex-wrap items-center gap-2 text-xs" role="radiogroup" aria-label="Encuadre 320×320">
+            <span className="text-mist">Encuadre 320×320:</span>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={modoSticker === 'contain'}
+              onClick={() => setModoSticker('contain')}
+              className={`rounded border px-3 py-1 transition ${
+                modoSticker === 'contain'
+                  ? 'border-hextech bg-hextech/15 text-hextech-bright'
+                  : 'border-gold-dark/50 text-parchment-dim hover:border-gold hover:text-gold-light'
+              }`}
+            >
+              Contain (transparente)
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={modoSticker === 'cover'}
+              onClick={() => setModoSticker('cover')}
+              className={`rounded border px-3 py-1 transition ${
+                modoSticker === 'cover'
+                  ? 'border-hextech bg-hextech/15 text-hextech-bright'
+                  : 'border-gold-dark/50 text-parchment-dim hover:border-gold hover:text-gold-light'
+              }`}
+            >
+              Cover (centrado)
+            </button>
+          </div>
           <div className="flex flex-wrap items-center gap-3">
             <label className="btn-ghost cursor-pointer text-xs">
               📁 Seleccionar PNG/APNG
@@ -394,6 +448,7 @@ export default function AdminCargaMasiva() {
               <div className="mb-2 flex items-center justify-between gap-2">
                 <span className="truncate text-[11px] text-mist" title={sticker.nombreArchivo}>
                   {sticker.nombreArchivo} · {Math.round(sticker.bytes / 1024)} KB
+                  {sticker.ancho && sticker.alto ? ` · ${sticker.ancho}×${sticker.alto} px` : ''}
                 </span>
                 <span className="flex items-center gap-2">
                   <ChipEstado estado={sticker.estado} motivo={sticker.motivo} />
@@ -410,37 +465,65 @@ export default function AdminCargaMasiva() {
               {sticker.errorValidacion ? (
                 <p className="text-xs text-red-300">⚠️ {sticker.errorValidacion}</p>
               ) : (
-                <div className="grid gap-2">
-                  <div className="flex items-center gap-2">
-                    <img src={sticker.dataUrl} alt="" className="h-10 w-10 rounded border border-gold-dark/40 object-cover" />
+                <div className="flex flex-wrap items-start gap-3">
+                  {/* Vista previa 320×320 con el MISMO encuadre de la
+                      normalización: contain = lienzo transparente (damero) y
+                      object-contain centrado; cover = object-cover centrado. */}
+                  <div
+                    className="h-[320px] w-[320px] shrink-0 overflow-hidden rounded border border-gold-dark/40"
+                    style={
+                      modoSticker === 'contain'
+                        ? {
+                            backgroundImage:
+                              'repeating-conic-gradient(#141b2d 0% 25%, #0b1120 0% 50%)',
+                            backgroundSize: '24px 24px',
+                          }
+                        : undefined
+                    }
+                    title={`Vista previa 320×320 (${modoSticker})`}
+                  >
+                    <img
+                      src={sticker.dataUrl}
+                      alt={`Vista previa ${sticker.nombre} (${sticker.ancho ?? '?'}×${sticker.alto ?? '?'} px)`}
+                      className={`h-full w-full ${
+                        modoSticker === 'contain' ? 'object-contain' : 'object-cover object-center'
+                      }`}
+                    />
+                  </div>
+                  <div className="grid min-w-[220px] flex-1 gap-2">
                     <input
-                      className="input-rift flex-1"
+                      className="input-rift"
                       maxLength={100}
                       placeholder="Nombre del sticker"
                       value={sticker.nombre}
                       onChange={(event) => actualizarSticker(sticker.idLocal, { nombre: event.target.value })}
                       aria-label={`Nombre del sticker ${sticker.nombreArchivo}`}
                     />
-                    <input
-                      className="input-rift w-16 text-center"
-                      maxLength={8}
-                      placeholder="🎉"
-                      title="Emoji del sticker (tags)"
-                      value={sticker.tags}
-                      onChange={(event) => actualizarSticker(sticker.idLocal, { tags: event.target.value })}
-                      aria-label={`Emoji del sticker ${sticker.nombreArchivo}`}
-                    />
+                    <div className="flex items-center gap-2">
+                      <input
+                        className="input-rift flex-1"
+                        maxLength={100}
+                        placeholder="Descripción (2-100 caracteres)"
+                        value={sticker.descripcion}
+                        onChange={(event) =>
+                          actualizarSticker(sticker.idLocal, { descripcion: event.target.value })
+                        }
+                        aria-label={`Descripción del sticker ${sticker.nombreArchivo}`}
+                      />
+                      <input
+                        className="input-rift w-16 text-center"
+                        maxLength={8}
+                        placeholder="🎉"
+                        title="Emoji del sticker (tags)"
+                        value={sticker.tags}
+                        onChange={(event) => actualizarSticker(sticker.idLocal, { tags: event.target.value })}
+                        aria-label={`Emoji del sticker ${sticker.nombreArchivo}`}
+                      />
+                    </div>
+                    {sticker.aviso && (
+                      <p className="text-[11px] text-gold">ℹ️ {sticker.aviso}</p>
+                    )}
                   </div>
-                  <input
-                    className="input-rift"
-                    maxLength={100}
-                    placeholder="Descripción (2-100 caracteres)"
-                    value={sticker.descripcion}
-                    onChange={(event) =>
-                      actualizarSticker(sticker.idLocal, { descripcion: event.target.value })
-                    }
-                    aria-label={`Descripción del sticker ${sticker.nombreArchivo}`}
-                  />
                 </div>
               )}
             </div>

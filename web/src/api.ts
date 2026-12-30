@@ -208,6 +208,8 @@ export const api = {
       imageDataUrl: string;
       descripcion: string;
       tags: string;
+      /** Encuadre de la normalización 320×320: `contain` (transparente) o `cover` (centrado). */
+      modo?: 'contain' | 'cover';
     }>,
   ): Promise<AdminMediaLoteResponse> =>
     apiFetch<AdminMediaLoteResponse>('/api/admin/discord/stickers', {
