@@ -84,13 +84,13 @@ export interface MeResponse {
 
 export interface PublishRankingResult {
   ok: boolean;
-  /** Destino real de la publicación: foro de galería (principal) o canal (fallback). */
-  destination?: 'forum' | 'channel';
-  /** Mensaje en #reportes-lolsito (fallback/sin foro). */
+  /**
+   * El endpoint del ranking SIEMPRE publica como mensaje directo en un canal
+   * de texto (chat general `#chat-ligoleyen` por defecto); ya no usa el foro.
+   */
+  destination?: 'channel';
+  /** Mensaje publicado en el canal de destino. */
   messageId?: string;
-  /** Hilo del foro de galería (destino principal). */
-  threadId?: string;
-  threadUrl?: string;
   channelId?: string;
 }
 

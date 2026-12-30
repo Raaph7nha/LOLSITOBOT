@@ -8,7 +8,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
  * - siembra fija de `bot_channels` (`FIXED_LOL_CHANNEL_IDS.rankAlerts`),
  * - job semanal sembrado (`buildDefaultScheduledJobs`),
  * - saneamiento idempotente de `bot_channels`/`scheduled_jobs`,
- * - canal destino del ranking del portal web (default + channelId explícito).
+ * - canal destino del ranking del portal web (siempre mensaje directo al chat
+ *   general, SIN foro ni fallback al foro de crónicas).
  */
 
 // Mock de `pg` ANTES de importar `database.ts`: captura las consultas para
@@ -172,6 +173,9 @@ function resFake(): { res: ServerResponse; status: () => number; body: () => Rec
   };
 }
 
+/** Foro de crónicas configurado en producción (este flujo NO debe usarlo). */
+const FORO_GALERIA_ID = '1585083107730661486';
+
 interface FakesRanking {
   ctx: WebContext;
   token: string;
@@ -216,8 +220,9 @@ function crearFakesRanking(): FakesRanking {
   const config = {
     discordClientSecret: SECRET,
     discordGuildId: GUILD_ID,
-    // Foro de galería desactivado: el ranking cae al destino por defecto.
-    forumGalleryChannelId: null,
+    // Foro de galería CONFIGURADO (como en producción): el endpoint del
+    // ranking debe ignorarlo por completo y publicar en el chat general.
+    forumGalleryChannelId: FORO_GALERIA_ID,
     webOrigin: 'https://portal.test',
   } as unknown as AppConfig;
 
@@ -254,7 +259,7 @@ function crearFakesRanking(): FakesRanking {
 }
 
 describe('ranking del portal web: canal destino', () => {
-  it('sin channelId explícito publica en el chat general #chat-ligoleyen (sin menciones)', async () => {
+  it('sin channelId explícito publica en el chat general #chat-ligoleyen (sin menciones), ignorando el foro configurado', async () => {
     const fakes = crearFakesRanking();
     const res = resFake();
 
@@ -262,8 +267,10 @@ describe('ranking del portal web: canal destino', () => {
 
     expect(res.status()).toBe(200);
     expect(fakes.canalesFetchados).toEqual([CHAT_LIGOLEYEN_CHANNEL_ID]);
-    // El canal obsoleto no se consulta nunca.
+    // Ni el canal obsoleto ni el foro de crónicas se consultan nunca.
     expect(fakes.canalesFetchados).not.toContain(CANAL_REPORTES_OBSOLETO_ID);
+    expect(fakes.canalesFetchados).not.toContain(FORO_GALERIA_ID);
+    expect(fakes.canalesDelGuildFetchados).not.toContain(FORO_GALERIA_ID);
     expect(res.body()).toMatchObject({ ok: true, destination: 'channel', channelId: CHAT_LIGOLEYEN_CHANNEL_ID });
     // allowedMentions: { parse: [] } en el envío.
     expect(fakes.opcionesEnviadas[0]?.allowedMentions).toEqual({ parse: [] });

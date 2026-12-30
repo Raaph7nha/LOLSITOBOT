@@ -9,7 +9,6 @@ import { computeStreak } from '../utils/streak.js';
 import type { WebContext } from './context.js';
 import { requireSession } from './guards.js';
 import { HttpError, optionalString, readJsonBody, sendJson } from './http.js';
-import { publishCardToForumGallery } from '../services/forumGalleryService.js';
 import { roastBannerHash } from '../services/roastImageService.js';
 
 /**
@@ -24,12 +23,12 @@ import { roastBannerHash } from '../services/roastImageService.js';
  *   noticias.
  * - `POST /api/posts/publish-ranking`: protegido (sesión de usuario vinculado
  *   o administrador del guild); publica el Top LP y la mayor racha de
- *   derrotas actual en el foro de galería (`FORUM_GALLERY_CHANNEL_ID`,
- *   etiqueta `Ranking`), con el chat general `#chat-ligoleyen`
- *   (`CHAT_LIGOLEYEN_CHANNEL_ID`) como destino por defecto cuando no hay foro.
+ *   derrotas actual COMO MENSAJE DIRECTO en el chat general
+ *   `#chat-ligoleyen` (`CHAT_LIGOLEYEN_CHANNEL_ID` = `1557880018032402503`).
  *   El body admite un `channelId` explícito (snowflake del guild) para
- *   elegir otro canal de destino. El canal obsoleto
- *   `1557880079407906909` ya NO se usa como fallback.
+ *   elegir otro canal de texto. Este flujo YA NO usa el foro de galería
+ *   (`FORUM_GALLERY_CHANNEL_ID`): no crea hilos ni tiene fallback al foro,
+ *   y el canal obsoleto `1557880079407906909` tampoco se usa.
  */
 
 /** Nº de partidas del historial usadas para campeón principal y racha. */
@@ -246,10 +245,11 @@ async function puedePublicarRanking(ctx: WebContext, discordId: string): Promise
 
 /**
  * `POST /api/posts/publish-ranking`: protegido. Genera el ranking (Top LP
- * SoloQ + mayor racha de derrotas actual) y lo publica en el Canal de Foro en
- * modo galería (`FORUM_GALLERY_CHANNEL_ID`, destino principal, etiqueta
- * `Ranking` auto-asignada). `#reportes-lolsito` (`1557880079407906909`) queda
- * como fallback de emergencia (foro no configurado/inexistente/con fallo).
+ * SoloQ + mayor racha de derrotas actual) y lo publica como mensaje directo
+ * (embed/resumen) en el chat general `#chat-ligoleyen`
+ * (`1557880018032402503`), o en el `channelId` explícito del body si se
+ * envía. SIN foro: este flujo no crea hilos en la galería de crónicas ni
+ * tiene fallback a `FORUM_GALLERY_CHANNEL_ID` (`1585083107730661486`).
  */
 export async function handlePublishRanking(
   ctx: WebContext,
@@ -302,48 +302,10 @@ export async function handlePublishRanking(
         } seguidas. ¡A respirar Grieta!`
       : 'Nadie está en racha de derrotas ahora mismo. 💪';
 
-  // 1) Destino PRINCIPAL: tarjeta del ranking en el foro de galería
-  //    (`forum.threads.create` con la etiqueta `Ranking` auto-asignada).
-  const forumResult = await publishCardToForumGallery(
-    client,
-    ctx.config.forumGalleryChannelId,
-    {
-      name: '📊 Ranking LOLSITO',
-      text: 'Top LP (SoloQ) y mayor racha de derrotas actual, publicados desde el portal web de LIGOLEYEN.',
-      imageUrl: null,
-      color: COLORS.brand,
-      tag: 'Ranking',
-      fields: [
-        { name: '🏆 Top LP (SoloQ)', value: topLpValue },
-        { name: '📉 Mayor racha de derrotas actual', value: streakValue },
-      ],
-      footer: `Publicado por ${session.username} vía portal LIGOLEYEN`,
-    },
-  );
-  if (forumResult.published && forumResult.threadId) {
-    logger.info('Ranking publicado en la galería del foro desde el portal web', {
-      publishedBy: session.sub,
-      threadId: forumResult.threadId,
-    });
-    sendJson(res, 200, {
-      ok: true,
-      destination: 'forum',
-      threadId: forumResult.threadId,
-      threadUrl: forumResult.threadUrl,
-      channelId: ctx.config.forumGalleryChannelId,
-    });
-    return;
-  }
-  if (ctx.config.forumGalleryChannelId !== null) {
-    logger.warn(
-      'El foro de galería no está disponible; fallback del ranking al chat general #chat-ligoleyen',
-      { skippedReason: forumResult.skippedReason },
-    );
-  }
-
-  // 2) Destino por defecto (o el `channelId` explícito del body): embed en el
-  //    chat general #chat-ligoleyen. El canal obsoleto
-  //    `1557880079407906909` ya NO se usa como fallback.
+  // Embed/resumen del ranking publicado COMO MENSAJE DIRECTO en el canal de
+  // texto destino (chat general #chat-ligoleyen por defecto, o el
+  // `channelId` explícito del body). SIN foro: no se crea ningún hilo en la
+  // galería de crónicas ni existe fallback a `FORUM_GALLERY_CHANNEL_ID`.
   const embed = new EmbedBuilder()
     .setColor(COLORS.brand)
     .setTitle('📊 Ranking LOLSITO — publicación desde el portal web')

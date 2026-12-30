@@ -206,14 +206,11 @@ export default function PortalView() {
     setPublishState('sending');
     setPublishMessage(null);
     try {
-      const resultado = await api.publishRanking();
+      await api.publishRanking();
       setPublishState('sent');
       setPublishMessage({
         ok: true,
-        text:
-          resultado.destination === 'forum'
-            ? '✅ Ranking publicado en la galería de LOLSITO.'
-            : '✅ Ranking publicado en #chat-ligoleyen.',
+        text: '✅ Ranking publicado en #chat-ligoleyen.',
       });
       window.setTimeout(() => setPublishState('idle'), 6000);
     } catch (err) {
