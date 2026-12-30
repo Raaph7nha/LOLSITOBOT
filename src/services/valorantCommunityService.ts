@@ -29,7 +29,8 @@ import { logger } from '../utils/logger.js';
  *    `valorant_reports`, `valorant_forum`, `valorant_scouting` y
  *    `valorant_category` para que el poller y los reportes de VALORANT
  *    publiquen en los canales nuevos. `1557880079407906909` queda solo como
- *    fallback mientras no se corra `/setup valorant`.
+ *    histórico; el fallback vigente es el canal de alertas/reportes
+ *    `1583450880940965999` mientras no se corra `/setup valorant`.
  *
  * Nunca lanza: cada fallo parcial queda como aviso en el resultado (el
  * comando `/setup valorant` lo muestra al admin).

@@ -1,6 +1,6 @@
 import dotenv from 'dotenv';
 import { z } from 'zod';
-import { CHAT_LIGOLEYEN_CHANNEL_ID, DEFAULT_EVENTS_CHANNEL_ID } from './constants.js';
+import { CANAL_ALERTAS_REPORTES_ID, DEFAULT_EVENTS_CHANNEL_ID } from './constants.js';
 import type { LogLevel } from '../utils/logger.js';
 
 dotenv.config({ quiet: true });
@@ -159,10 +159,16 @@ export interface AppConfig {
   infoChannelId: string;
   /**
    * Canal de alertas de rango (rachs, tilt, ascensos/descensos, caídas de LP).
-   * Default: chat general `#chat-ligoleyen` (`CHAT_LIGOLEYEN_CHANNEL_ID`); el
-   * canal obsoleto `1557880079407906909` ya NO se usa como fallback.
+   * Default: canal vigente de alertas/reportes `CANAL_ALERTAS_REPORTES_ID`
+   * (`1583450880940965999`); los canales obsoleto `1557880079407906909` e
+   * intermedio `1557880018032402503` ya NO se usan como fallback.
    */
   rankAlertsChannelId: string;
+  /**
+   * Canal de reportes post-partida (Match-V5). Default:
+   * `CANAL_ALERTAS_REPORTES_ID` (`1583450880940965999`); override opcional
+   * `MATCH_REPORTS_CHANNEL_ID`.
+   */
   matchReportsChannelId: string;
   /**
    * Canal público por defecto para TODOS los anuncios de eventos y Clash
@@ -172,8 +178,9 @@ export interface AppConfig {
   eventsChannelId: string;
   /**
    * Canal fijo de reportes semanales. Default: chat general
-   * `#chat-ligoleyen` (`CHAT_LIGOLEYEN_CHANNEL_ID`); el canal obsoleto
-   * `1557880079407906909` ya NO se usa como fallback.
+   * `CANAL_ALERTAS_REPORTES_ID` (`1583450880940965999`); los canales
+   * obsoleto `1557880079407906909` e intermedio `1557880018032402503` ya NO
+   * se usan como fallback.
    */
   weeklyReportChannelId: string;
   /** Canal disparador fijo de creación de salas; override opcional por env. */
@@ -324,10 +331,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     verifiedRoleId: valor.VERIFIED_ROLE_ID ?? null,
     welcomeChannelId: valor.WELCOME_CHANNEL_ID ?? valor.DISCORD_CHANNEL_ID,
     infoChannelId: valor.INFO_CHANNEL_ID ?? '1557863302510411829',
-    rankAlertsChannelId: valor.RANK_ALERTS_CHANNEL_ID ?? CHAT_LIGOLEYEN_CHANNEL_ID,
-    matchReportsChannelId: valor.MATCH_REPORTS_CHANNEL_ID ?? valor.DISCORD_CHANNEL_ID,
+    rankAlertsChannelId: valor.RANK_ALERTS_CHANNEL_ID ?? CANAL_ALERTAS_REPORTES_ID,
+    matchReportsChannelId: valor.MATCH_REPORTS_CHANNEL_ID ?? CANAL_ALERTAS_REPORTES_ID,
     eventsChannelId: valor.EVENTS_CHANNEL_ID ?? DEFAULT_EVENTS_CHANNEL_ID,
-    weeklyReportChannelId: valor.WEEKLY_REPORT_CHANNEL_ID ?? CHAT_LIGOLEYEN_CHANNEL_ID,
+    weeklyReportChannelId: valor.WEEKLY_REPORT_CHANNEL_ID ?? CANAL_ALERTAS_REPORTES_ID,
     voiceCreatorChannelId: valor.VOICE_CREATOR_CHANNEL_ID ?? '1557891661445603428',
     chatChannelId: valor.CHAT_CHANNEL_ID ?? null,
     forumGalleryChannelId: valor.FORUM_GALLERY_CHANNEL_ID ?? null,

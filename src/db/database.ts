@@ -1644,12 +1644,15 @@ export class BotDatabase {
 
   /**
    * Precarga los IDs fijos del servidor LoL de forma idempotente: solo inserta
-   * los feature_key que no existen, por lo que nunca pisa configuraciones
-   * hechas por el admin (overrides opcionales por env/DB).
+   * los feature_key que no existen (`ON CONFLICT DO NOTHING`), por lo que
+   * NUNCA pisa configuraciones existentes — ni overrides válidos del admin ni
+   * canales obsoletos (estos últimos los corrige `saneamientoCanalesReportes`
+   * en el mismo arranque, antes de cualquier publicación).
    */
   async ensureDefaultBotChannels(guildId: string): Promise<void> {
     const defaults: Array<[string, string]> = [
       ['rank_alerts', FIXED_LOL_CHANNEL_IDS.rankAlerts],
+      ['match_reports', FIXED_LOL_CHANNEL_IDS.matchReports],
       ['events_hub', FIXED_LOL_CHANNEL_IDS.eventsHub],
       ['voice_category', FIXED_LOL_CHANNEL_IDS.voiceCategory],
     ];
@@ -1665,29 +1668,43 @@ export class BotDatabase {
   }
 
   /**
-   * Saneamiento IDEMPOTENTE del canal obsoleto `1557880079407906909`:
-   * actualiza a `canalNuevo` TODA referencia residual en las tablas de
-   * asociaciones/overrides de canales (`bot_channels` y `scheduled_jobs`, que
-   * guardan el `channel_id` sembrado de `rank_alerts` y `weekly_report`).
+   * Saneamiento IDEMPOTENTE de los canales de alertas/reportes al arrancar.
+   * Migra a `canalNuevo` (`CANAL_ALERTAS_REPORTES_ID`) las referencias
+   * residuales de `bot_channels` y `scheduled_jobs`:
    *
-   * Se ejecuta al arrancar (después de `ensureDefaultBotChannels`): la primera
-   * pasada migra las filas viejas y devuelve el número de filas actualizadas;
-   * las pasadas siguientes no encuentran coincidencias (0 filas) y no hacen
-   * nada. Nunca lanza hacia el llamador crítico: el arranque la envuelve en
-   * `.catch` con log.
+   * 1. Canal OBSOLETO roto (`1557880079407906909`): CUALQUIER fila que lo
+   *    apunte migra (ningún flujo legítimo lo usa ya).
+   * 2. Chat general (`1557880018032402503`): solo las filas de alertas/
+   *    reportes que quedaron ahí por la migración intermedia anterior —
+   *    `feature_key` de reportes/alertas en `bot_channels` y el job
+   *    `weekly_report` en `scheduled_jobs`. Los usos legítimos del chat
+   *    general (stacks, ranking web, etc.) NO se tocan.
+   *
+   * Idempotente: tras la primera pasada no quedan coincidencias (0 filas).
+   * Devuelve el número de filas actualizadas por tabla. El arranque la envuelve
+   * en `.catch` con log: nunca rompe el ciclo ni inunda logs (el canal destino
+   * inexistente se tolera después con 10003 en `matchWorker`).
    */
-  async saneamientoCanalObsoleto(
+  async saneamientoCanalesReportes(
     canalObsoleto: string,
+    canalChatGeneral: string,
     canalNuevo: string,
   ): Promise<{ botChannels: number; scheduledJobs: number }> {
     const ahora = new Date().toISOString();
     const botChannels = await this.pool.query(
-      `UPDATE bot_channels SET channel_id = $2, updated_at = $3 WHERE channel_id = $1`,
-      [canalObsoleto, canalNuevo, ahora],
+      `UPDATE bot_channels
+          SET channel_id = $3, updated_at = $4
+        WHERE channel_id = $1
+           OR (channel_id = $2
+               AND feature_key IN ('rank_alerts', 'match_reports', 'valorant_reports'))`,
+      [canalObsoleto, canalChatGeneral, canalNuevo, ahora],
     );
     const scheduledJobs = await this.pool.query(
-      `UPDATE scheduled_jobs SET channel_id = $2, updated_at = $3 WHERE channel_id = $1`,
-      [canalObsoleto, canalNuevo, ahora],
+      `UPDATE scheduled_jobs
+          SET channel_id = $3, updated_at = $4
+        WHERE channel_id = $1
+           OR (channel_id = $2 AND job_type = 'weekly_report')`,
+      [canalObsoleto, canalChatGeneral, canalNuevo, ahora],
     );
     return {
       botChannels: botChannels.rowCount ?? 0,

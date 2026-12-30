@@ -2,10 +2,12 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
- * Pruebas de la redirección de las publicaciones de LOLSITO al chat general
- * `#chat-ligoleyen` (`1557880018032402503`):
- * - defaults de `env.ts` (alertas de rango y reportes semanales),
- * - siembra fija de `bot_channels` (`FIXED_LOL_CHANNEL_IDS.rankAlerts`),
+ * Pruebas de la redirección de alertas/reportes de LOLSITO al canal vigente
+ * `CANAL_ALERTAS_REPORTES_ID` (`1583450880940965999`) y del ranking web al
+ * chat general `#chat-ligoleyen` (`1557880018032402503`, decisión explícita):
+ * - defaults de `env.ts` (alertas de rango, reportes de partidas y semanales),
+ * - siembra fija de `bot_channels` (`FIXED_LOL_CHANNEL_IDS.rankAlerts`/
+ *   `matchReports`),
  * - job semanal sembrado (`buildDefaultScheduledJobs`),
  * - saneamiento idempotente de `bot_channels`/`scheduled_jobs`,
  * - canal destino del ranking del portal web (siempre mensaje directo al chat
@@ -34,6 +36,7 @@ vi.mock('pg', () => ({
 }));
 
 import {
+  CANAL_ALERTAS_REPORTES_ID,
   CANAL_REPORTES_OBSOLETO_ID,
   CHAT_LIGOLEYEN_CHANNEL_ID,
   FIXED_LOL_CHANNEL_IDS,
@@ -66,15 +69,20 @@ beforeEach(() => {
 });
 
 describe('defaults de canales: alertas de rango y reportes semanales', () => {
-  it('sin overrides, ambos apuntan al chat general #chat-ligoleyen', () => {
+  it('sin overrides, apuntan al canal vigente de alertas/reportes 1583450880940965999', () => {
     const config = loadConfig({ ...baseEnv } as NodeJS.ProcessEnv);
-    expect(config.rankAlertsChannelId).toBe(CHAT_LIGOLEYEN_CHANNEL_ID);
-    expect(config.weeklyReportChannelId).toBe(CHAT_LIGOLEYEN_CHANNEL_ID);
-    // El canal obsoleto ya NO es ningún default.
+    expect(config.rankAlertsChannelId).toBe(CANAL_ALERTAS_REPORTES_ID);
+    expect(config.weeklyReportChannelId).toBe(CANAL_ALERTAS_REPORTES_ID);
+    // Los reportes post-partida (Match-V5) también caen en el canal vigente.
+    expect(config.matchReportsChannelId).toBe(CANAL_ALERTAS_REPORTES_ID);
+    // Ni el canal obsoleto roto ni el chat general son ningún default.
     expect(config.rankAlertsChannelId).not.toBe(CANAL_REPORTES_OBSOLETO_ID);
     expect(config.weeklyReportChannelId).not.toBe(CANAL_REPORTES_OBSOLETO_ID);
+    expect(config.rankAlertsChannelId).not.toBe(CHAT_LIGOLEYEN_CHANNEL_ID);
+    expect(config.weeklyReportChannelId).not.toBe(CHAT_LIGOLEYEN_CHANNEL_ID);
     expect(CHAT_LIGOLEYEN_CHANNEL_ID).toBe('1557880018032402503');
     expect(CANAL_REPORTES_OBSOLETO_ID).toBe('1557880079407906909');
+    expect(CANAL_ALERTAS_REPORTES_ID).toBe('1583450880940965999');
   });
 
   it('respeta los overrides explícitos RANK_ALERTS_CHANNEL_ID y WEEKLY_REPORT_CHANNEL_ID', () => {
@@ -89,25 +97,28 @@ describe('defaults de canales: alertas de rango y reportes semanales', () => {
 });
 
 describe('siembra fija de bot_channels y agenda', () => {
-  it('FIXED_LOL_CHANNEL_IDS.rankAlerts ya no está anclado al canal obsoleto', () => {
-    expect(FIXED_LOL_CHANNEL_IDS.rankAlerts).toBe(CHAT_LIGOLEYEN_CHANNEL_ID);
+  it('FIXED_LOL_CHANNEL_IDS.rankAlerts y matchReports apuntan al canal vigente', () => {
+    expect(FIXED_LOL_CHANNEL_IDS.rankAlerts).toBe(CANAL_ALERTAS_REPORTES_ID);
+    expect(FIXED_LOL_CHANNEL_IDS.matchReports).toBe(CANAL_ALERTAS_REPORTES_ID);
     expect(FIXED_LOL_CHANNEL_IDS.rankAlerts).not.toBe(CANAL_REPORTES_OBSOLETO_ID);
+    expect(FIXED_LOL_CHANNEL_IDS.rankAlerts).not.toBe(CHAT_LIGOLEYEN_CHANNEL_ID);
   });
 
-  it('el job semanal sembrado usa el canal por defecto (chat general)', () => {
+  it('el job semanal sembrado usa el canal vigente de alertas/reportes', () => {
     const config = loadConfig({ ...baseEnv } as NodeJS.ProcessEnv);
     const jobs = buildDefaultScheduledJobs(config);
     const semanal = jobs.find((job) => job.jobKey === 'weekly_report');
-    expect(semanal?.channelId).toBe(CHAT_LIGOLEYEN_CHANNEL_ID);
+    expect(semanal?.channelId).toBe(CANAL_ALERTAS_REPORTES_ID);
   });
 });
 
 describe('saneamiento idempotente de bot_channels / scheduled_jobs', () => {
   it('migración SQL con los parámetros correctos y rowCount mapeado', async () => {
     const db = new BotDatabase('postgresql://fake');
-    const resultado = await db.saneamientoCanalObsoleto(
+    const resultado = await db.saneamientoCanalesReportes(
       CANAL_REPORTES_OBSOLETO_ID,
       CHAT_LIGOLEYEN_CHANNEL_ID,
+      CANAL_ALERTAS_REPORTES_ID,
     );
 
     expect(resultado).toEqual({ botChannels: 1, scheduledJobs: 2 });
@@ -117,15 +128,21 @@ describe('saneamiento idempotente de bot_channels / scheduled_jobs', () => {
       { sql: string; params: unknown[] },
       { sql: string; params: unknown[] },
     ];
+    // bot_channels: canal obsoleto SIEMPRE; chat general SOLO para filas de
+    // alertas/reportes (rank_alerts / match_reports / valorant_reports).
     expect(botChannels.sql).toContain('UPDATE bot_channels');
-    expect(botChannels.sql).toContain('WHERE channel_id = $1');
+    expect(botChannels.sql).toContain("feature_key IN ('rank_alerts', 'match_reports', 'valorant_reports')");
     expect(botChannels.params[0]).toBe(CANAL_REPORTES_OBSOLETO_ID);
     expect(botChannels.params[1]).toBe(CHAT_LIGOLEYEN_CHANNEL_ID);
-    expect(typeof botChannels.params[2]).toBe('string');
+    expect(botChannels.params[2]).toBe(CANAL_ALERTAS_REPORTES_ID);
+    expect(typeof botChannels.params[3]).toBe('string');
 
+    // scheduled_jobs: obsoleto siempre; chat general solo en weekly_report.
     expect(scheduledJobs.sql).toContain('UPDATE scheduled_jobs');
+    expect(scheduledJobs.sql).toContain("job_type = 'weekly_report'");
     expect(scheduledJobs.params[0]).toBe(CANAL_REPORTES_OBSOLETO_ID);
     expect(scheduledJobs.params[1]).toBe(CHAT_LIGOLEYEN_CHANNEL_ID);
+    expect(scheduledJobs.params[2]).toBe(CANAL_ALERTAS_REPORTES_ID);
   });
 
   it('una segunda pasada sin coincidencias devuelve 0 filas (idempotente)', async () => {
@@ -133,10 +150,18 @@ describe('saneamiento idempotente de bot_channels / scheduled_jobs', () => {
     // consultas y se verifica que el método vuelve a ejecutar los UPDATE (la
     // idempotencia real vive en el WHERE: sin coincidencias, 0 filas).
     const db = new BotDatabase('postgresql://fake');
-    await db.saneamientoCanalObsoleto(CANAL_REPORTES_OBSOLETO_ID, CHAT_LIGOLEYEN_CHANNEL_ID);
+    await db.saneamientoCanalesReportes(
+      CANAL_REPORTES_OBSOLETO_ID,
+      CHAT_LIGOLEYEN_CHANNEL_ID,
+      CANAL_ALERTAS_REPORTES_ID,
+    );
     expect(consultas).toHaveLength(2);
     // Cada pasada ejecuta exactamente los dos UPDATEs parametrizados.
-    await db.saneamientoCanalObsoleto(CANAL_REPORTES_OBSOLETO_ID, CHAT_LIGOLEYEN_CHANNEL_ID);
+    await db.saneamientoCanalesReportes(
+      CANAL_REPORTES_OBSOLETO_ID,
+      CHAT_LIGOLEYEN_CHANNEL_ID,
+      CANAL_ALERTAS_REPORTES_ID,
+    );
     expect(consultas).toHaveLength(4);
   });
 });
@@ -270,8 +295,10 @@ describe('ranking del portal web: canal destino', () => {
 
     expect(res.status()).toBe(200);
     expect(fakes.canalesFetchados).toEqual([CHAT_LIGOLEYEN_CHANNEL_ID]);
-    // Ni el canal obsoleto ni el foro de crónicas se consultan nunca.
+    // Ni el canal obsoleto, ni el foro de crónicas, ni el canal de
+    // alertas/reportes se consultan nunca (el ranking NO se mueve a él).
     expect(fakes.canalesFetchados).not.toContain(CANAL_REPORTES_OBSOLETO_ID);
+    expect(fakes.canalesFetchados).not.toContain(CANAL_ALERTAS_REPORTES_ID);
     expect(fakes.canalesFetchados).not.toContain(FORO_GALERIA_ID);
     expect(fakes.canalesDelGuildFetchados).not.toContain(FORO_GALERIA_ID);
     expect(res.body()).toMatchObject({ ok: true, destination: 'channel', channelId: CHAT_LIGOLEYEN_CHANNEL_ID });

@@ -16,7 +16,11 @@ import {
 import { handlePanelRoleButton } from './commands/panel-roles.js';
 import { handleInviteAll, handleSelectInvite } from './commands/sin-vincular.js';
 import { loadConfig } from './config/env.js';
-import { CANAL_REPORTES_OBSOLETO_ID, CHAT_LIGOLEYEN_CHANNEL_ID } from './config/constants.js';
+import {
+  CANAL_ALERTAS_REPORTES_ID,
+  CANAL_REPORTES_OBSOLETO_ID,
+  CHAT_LIGOLEYEN_CHANNEL_ID,
+} from './config/constants.js';
 import type { BotDatabase } from './db/database.js';
 import { buildWelcomeEmbed } from './embeds/welcomeEmbed.js';
 import {
@@ -196,13 +200,19 @@ async function main(): Promise<void> {
       logger.error('No se pudo sembrar bot_channels', { error });
     });
 
-  // Saneamiento del canal obsoleto `1557880079407906909` (alertas de rango /
-  // reportes semanales / ranking web): migra al chat general
-  // `#chat-ligoleyen` (`1557880018032402503`) TODA referencia residual en
-  // `bot_channels` y `scheduled_jobs`. Idempotente: tras la primera pasada no
-  // quedan coincidencias (0 filas) y el arranque nunca se rompe por esto.
+  // Saneamiento de los canales de alertas/reportes: migra a
+  // `CANAL_ALERTAS_REPORTES_ID` (`1583450880940965999`) las referencias
+  // residuales del canal obsoleto roto `1557880079407906909` y las filas de
+  // alertas/reportes que quedaron en el chat general `1557880018032402503`
+  // por la migración intermedia anterior, en `bot_channels` y
+  // `scheduled_jobs`. Idempotente: tras la primera pasada no quedan
+  // coincidencias (0 filas) y el arranque nunca se rompe por esto.
   await services.database
-    .saneamientoCanalObsoleto(CANAL_REPORTES_OBSOLETO_ID, CHAT_LIGOLEYEN_CHANNEL_ID)
+    .saneamientoCanalesReportes(
+      CANAL_REPORTES_OBSOLETO_ID,
+      CHAT_LIGOLEYEN_CHANNEL_ID,
+      CANAL_ALERTAS_REPORTES_ID,
+    )
     .then((resultado) => {
       const total = resultado.botChannels + resultado.scheduledJobs;
       if (total > 0) {

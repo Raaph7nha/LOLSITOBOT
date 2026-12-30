@@ -40,7 +40,7 @@ import { getRoastImage } from './roastImageService.js';
 
 /**
  * Comentarios sarcásticos y de humor amistoso publicados en el canal de
- * reportes LOLSITO (`REPORTES_LOLSITO_CHANNEL_ID` = `1557880079407906909`),
+ * reportes LOLSITO (`REPORTES_LOLSITO_CHANNEL_ID` = `1583450880940965999`),
  * disparados por situaciones REALES de la Riot
  * API detectadas en el ciclo de match tracking (`MatchWorker`):
  *
@@ -59,7 +59,8 @@ import { getRoastImage } from './roastImageService.js';
  * Destino PRINCIPAL: el Canal de Foro en modo galería configurado por
  * `FORUM_GALLERY_CHANNEL_ID` (`forum.threads.create` + etiqueta auto-asignada
  * + `forum_thread_id` guardado en `ai_roast_logs`). `#reportes-lolsito`
- * (`1557880079407906909`) queda como FALLBACK DE EMERGENCIA (foro no
+ * (canal de alertas/reportes, `1583450880940965999`) queda como FALLBACK DE
+ * EMERGENCIA (foro no
  * configurado, inexistente o con fallo al crear el hilo) y como destino único
  * mientras el foro no esté configurado. #chat-ligoleyen queda libre para chat
  * normal y los demás canales fijos (Clash/Info/Chat/Voz) no se tocan.

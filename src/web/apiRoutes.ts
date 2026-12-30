@@ -25,10 +25,15 @@ import { roastBannerHash } from '../services/roastImageService.js';
  *   o administrador del guild); publica el Top LP y la mayor racha de
  *   derrotas actual COMO MENSAJE DIRECTO en el chat general
  *   `#chat-ligoleyen` (`CHAT_LIGOLEYEN_CHANNEL_ID` = `1557880018032402503`).
- *   El body admite un `channelId` explícito (snowflake del guild) para
- *   elegir otro canal de texto. Este flujo YA NO usa el foro de galería
- *   (`FORUM_GALLERY_CHANNEL_ID`): no crea hilos ni tiene fallback al foro,
- *   y el canal obsoleto `1557880079407906909` tampoco se usa.
+ *   DECISIÓN EXPLÍCITA: el botón "PUBLICAR RANKING EN DISCORD" MANTIENE el
+ *   chat general `1557880018032402503` — NO se mueve al canal de
+ *   alertas/reportes `1583450880940965999` (`CANAL_ALERTAS_REPORTES_ID`),
+ *   que es exclusivo de reportes de partidas, alertas de rango, reportes
+ *   semanales y comentarios automáticos. El body admite un `channelId`
+ *   explícito (snowflake del guild) para elegir otro canal de texto. Este
+ *   flujo YA NO usa el foro de galería (`FORUM_GALLERY_CHANNEL_ID`): no crea
+ *   hilos ni tiene fallback al foro, y el canal obsoleto
+ *   `1557880079407906909` tampoco se usa.
  */
 
 /** Nº de partidas del historial usadas para campeón principal y racha. */

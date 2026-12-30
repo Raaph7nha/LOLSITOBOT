@@ -125,25 +125,42 @@ export const DEFAULT_EVENTS_CHANNEL_ID = '1557904479213461615';
  * Canal fijo #chat-ligoleyen: chat normal del servidor. Los comentarios
  * sarcásticos/de humor generado por IA ya NO se publican aquí (se redirigen al
  * canal de reportes `REPORTES_LOLSITO_CHANNEL_ID`). NUNCA debe modificarse.
+ *
+ * Sigue siendo el destino de los anuncios de stack, `/buscar-equipo` y del
+ * botón "PUBLICAR RANKING EN DISCORD" del portal web (decisión explícita: el
+ * ranking NO se mueve al canal de reportes).
  */
 export const CHAT_LIGOLEYEN_CHANNEL_ID = '1557880018032402503';
 
 /**
  * Canal de reportes OBSOLETO (`#reportes-lolsito` antiguo): ya NO se usa como
- * destino de alertas de rango, reportes semanales ni publicaciones del portal
- * web. Se conserva SOLO como valor de saneamiento: al arrancar, `bot_channels`
- * y `scheduled_jobs` migran cualquier referencia residual hacia el chat
- * general (`CHAT_LIGOLEYEN_CHANNEL_ID`) — ver `BotDatabase.saneamientoCanalObsoleto`.
+ * destino de NINGUNA publicación. Se conserva SOLO como valor de saneamiento:
+ * al arrancar, `bot_channels` y `scheduled_jobs` migran cualquier referencia
+ * residual (y las filas de alertas/reportes que quedaron en el chat general
+ * por la migración intermedia) hacia `CANAL_ALERTAS_REPORTES_ID` — ver
+ * `BotDatabase.saneamientoCanalesReportes`.
  */
 export const CANAL_REPORTES_OBSOLETO_ID = '1557880079407906909';
 
 /**
- * Canal de reportes LOLSITO (`1557880079407906909`, mismo ID que las alertas
- * de rank): destino de TODAS las publicaciones de comentarios sarcásticos/de
- * humor generado por IA (ciclo automático de roastService con cooldown de 1 h
- * y slash command `/comentario`). #chat-ligoleyen queda libre para chat normal.
+ * Canal VIGENTE de alertas y reportes de LOLSITO (`1583450880940965999`):
+ * destino por defecto de los reportes de partidas (Match-V5 y VALORANT), las
+ * alertas de rango (rachs, tilt, ascensos/descensos, caídas de LP), los
+ * reportes semanales y los comentarios automáticos de IA ("spam automático"
+ * de roastService). Reemplaza al canal roto `1557880079407906909`
+ * (`CANAL_REPORTES_OBSOLETO_ID`) y al paso intermedio por el chat general
+ * (`1557880018032402503`). Overrides por env: `MATCH_REPORTS_CHANNEL_ID`,
+ * `RANK_ALERTS_CHANNEL_ID`, `WEEKLY_REPORT_CHANNEL_ID`.
  */
-export const REPORTES_LOLSITO_CHANNEL_ID = '1557880079407906909';
+export const CANAL_ALERTAS_REPORTES_ID = '1583450880940965999';
+
+/**
+ * Canal de reportes LOLSITO: destino de TODAS las publicaciones de comentarios
+ * sarcásticos/de humor generado por IA (ciclo automático de roastService con
+ * cooldown de 1 h y slash command `/comentario`) y fallback del digest. Alias
+ * de `CANAL_ALERTAS_REPORTES_ID` (`1583450880940965999`).
+ */
+export const REPORTES_LOLSITO_CHANNEL_ID = CANAL_ALERTAS_REPORTES_ID;
 
 /** Cooldown estricto por persona de los roast: 1 hora (tabla `ai_roast_logs`). */
 export const ROAST_COOLDOWN_MS = 60 * 60 * 1000;
@@ -151,15 +168,16 @@ export const ROAST_COOLDOWN_MS = 60 * 60 * 1000;
 /**
  * IDs fijos de canales/categoría del servidor LoL. NUNCA deben modificarse;
  * se siembran en la tabla `bot_channels` al arrancar
- * (feature_key: rank_alerts / events_hub / voice_category).
+ * (feature_key: rank_alerts / match_reports / events_hub / voice_category).
+ * La siembra usa `ON CONFLICT DO NOTHING`: NUNCA pisa overrides existentes
+ * (los obsoletos se corrigen con el saneamiento de arranque).
  *
- * `rankAlerts` apunta al chat general `#chat-ligoleyen`
- * (`CHAT_LIGOLEYEN_CHANNEL_ID`): el canal obsoleto `1557880079407906909`
- * (`CANAL_REPORTES_OBSOLETO_ID`) dejó de usarse como destino de alertas de
- * rango y las referencias residuales en `bot_channels` se sanean al arrancar.
+ * `rankAlerts` y `matchReports` apuntan al canal vigente de alertas/reportes
+ * `CANAL_ALERTAS_REPORTES_ID` (`1583450880940965999`).
  */
 export const FIXED_LOL_CHANNEL_IDS = {
-  rankAlerts: CHAT_LIGOLEYEN_CHANNEL_ID,
+  rankAlerts: CANAL_ALERTAS_REPORTES_ID,
+  matchReports: CANAL_ALERTAS_REPORTES_ID,
   eventsHub: DEFAULT_EVENTS_CHANNEL_ID,
   voiceCategory: '1557879624677990411',
 } as const;
@@ -187,12 +205,13 @@ export const UNLIMITED_OPEN_SLOTS = 999;
 
 /**
  * Canal por defecto para reportes de partidas de Valorant: FALLBACK de
- * emergencia (#reportes-lolsito) mientras no se corra `/setup valorant`, que
- * registra el canal `valorant_reports` de la subcomunidad abierta
- * `🎯 · VALORANT` en `bot_channels`. Las publicaciones van SIEMPRE con
- * `allowedMentions: { parse: [] }` (sin @everyone/@here ni pings).
+ * emergencia (canal de alertas/reportes vigente) mientras no se corra
+ * `/setup valorant`, que registra el canal `valorant_reports` de la
+ * subcomunidad abierta `🎯 · VALORANT` en `bot_channels`. Las publicaciones
+ * van SIEMPRE con `allowedMentions: { parse: [] }` (sin @everyone/@here ni
+ * pings).
  */
-export const DEFAULT_VALORANT_REPORTS_CHANNEL_ID = '1557880079407906909';
+export const DEFAULT_VALORANT_REPORTS_CHANNEL_ID = CANAL_ALERTAS_REPORTES_ID;
 
 /** Cooldown de roast de Valorant: 1 hora (tabla `ai_roast_logs`). */
 export const VALORANT_ROAST_COOLDOWN_MS = 60 * 60 * 1000;

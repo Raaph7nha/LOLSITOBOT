@@ -30,8 +30,9 @@ import type { RoastContext } from './roastService.js';
  *   estancar la cola de día).
  *
  * Destino PRINCIPAL del digest: el Canal de Foro en modo galería
- * (`FORUM_GALLERY_CHANNEL_ID`, hilo con la etiqueta `Digest`). `#reportes-lolsito`
- * (`1557880079407906909`) queda como destino único mientras el foro no esté
+ * (`FORUM_GALLERY_CHANNEL_ID`, hilo con la etiqueta `Digest`). El canal de
+ * alertas/reportes (`REPORTES_LOLSITO_CHANNEL_ID` = `1583450880940965999`)
+ * queda como destino único mientras el foro no esté
  * configurado o como fallback de emergencia si el foro falla. Tras un envío
  * exitoso cada evento se marca publicado y se registra en `ai_roast_logs`
  * (cooldown + muro de posts del portal web: los datos del portal siguen

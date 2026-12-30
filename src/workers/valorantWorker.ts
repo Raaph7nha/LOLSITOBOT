@@ -81,7 +81,7 @@ interface ValorantWorkerContext {
  *   consumo del rate limit de LoL (`/lol/match/v5`).
  * - Detecta partidas nuevas (dedup por match_id + puuid).
  * - Publica reportes en `reportes-valorant` (`bot_channels` → `valorant_reports`;
- *   fallback `1557880079407906909` hasta el primer `/setup valorant`) y sus
+ *   fallback `1583450880940965999` hasta el primer `/setup valorant`) y sus
  *   tarjetas en el foro `cronicas-valorant` (`bot_channels` → `valorant_forum`)
  *   SOLO de partidas destacadas (curaduría alineada con `cronicas-grieta`:
  *   Match MVP, K/D/A o ACS sobresalientes, o victoria con ventaja clara).
