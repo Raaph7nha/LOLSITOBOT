@@ -22,10 +22,10 @@ import { logger } from '../utils/logger.js';
 /** Raíz absoluta de `web/dist`, resuelta desde este módulo. */
 const SPA_ROOT = fileURLToPath(new URL('../../web/dist', import.meta.url));
 
-/** ¿Existe el build de la SPA (`web/dist/index.html`)? */
-export function isSpaAvailable(): boolean {
+/** ¿Existe el build de la SPA (`index.html` en la raíz indicada)? */
+export function isSpaAvailable(spaRoot: string = SPA_ROOT): boolean {
   try {
-    return existsSync(path.join(SPA_ROOT, 'index.html'));
+    return existsSync(path.join(spaRoot, 'index.html'));
   } catch {
     return false;
   }
@@ -68,7 +68,7 @@ function aceptaHtml(accept: string | string[] | undefined): boolean {
  * Resuelve `pathname` dentro de `web/dist` evitando path traversal. Devuelve
  * null si la ruta decodificada sale de la raíz (se responde 400).
  */
-function resolverRutaSegura(pathname: string): string | null {
+function resolverRutaSegura(pathname: string, spaRoot: string): string | null {
   let decoded: string;
   try {
     decoded = decodeURIComponent(pathname);
@@ -82,8 +82,8 @@ function resolverRutaSegura(pathname: string): string | null {
     return null;
   }
   const relative = path.normalize(decoded).replace(/^[\/\\]+/, '');
-  const candidate = path.resolve(SPA_ROOT, relative);
-  if (candidate !== SPA_ROOT && !candidate.startsWith(SPA_ROOT + path.sep)) {
+  const candidate = path.resolve(spaRoot, relative);
+  if (candidate !== spaRoot && !candidate.startsWith(spaRoot + path.sep)) {
     return null;
   }
   return candidate;
@@ -102,18 +102,24 @@ async function statOrNull(target: string) {
  * la respuesta ya fue escrita; false si el router debe decidir (404 JSON o
  * healthcheck histórico). Rutas inexistentes sin extensión o con `Accept:
  * text/html` caen al `index.html` (router SPA); el resto recibe 404 del router.
+ *
+ * Las páginas legales públicas del portal (`/terms`, `/privacy`) dependen de
+ * este fallback: una petición directa (incluido `HEAD` y la recarga en
+ * incógnito, sin cookie de sesión) recibe 200 OK con el HTML de la app, sin
+ * redirigir a login; el shell de React decide la vista según el pathname.
  */
 export async function tryServeStatic(
   req: IncomingMessage,
   res: ServerResponse,
   pathname: string,
+  spaRoot: string = SPA_ROOT,
 ): Promise<boolean> {
   const method = req.method ?? 'GET';
-  if ((method !== 'GET' && method !== 'HEAD') || !isSpaAvailable()) {
+  if ((method !== 'GET' && method !== 'HEAD') || !isSpaAvailable(spaRoot)) {
     return false;
   }
 
-  const resolved = resolverRutaSegura(pathname);
+  const resolved = resolverRutaSegura(pathname, spaRoot);
   if (resolved === null) {
     res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end(method === 'HEAD' ? undefined : 'Ruta inválida.');
@@ -131,13 +137,13 @@ export async function tryServeStatic(
   if (!stats?.isFile()) {
     // Fallback de router SPA: solo navegación HTML o rutas sin extensión.
     if (!aceptaHtml(req.headers.accept) && requestExtension !== '') return false;
-    filePath = path.join(SPA_ROOT, 'index.html');
+    filePath = path.join(spaRoot, 'index.html');
     stats = await statOrNull(filePath);
     if (!stats?.isFile()) return false;
   }
 
   const servedExtension = path.extname(filePath).toLowerCase();
-  const underAssets = filePath.startsWith(path.join(SPA_ROOT, 'assets') + path.sep);
+  const underAssets = filePath.startsWith(path.join(spaRoot, 'assets') + path.sep);
   const cacheControl = underAssets
     ? 'public, max-age=31536000, immutable'
     : servedExtension === '.html'
