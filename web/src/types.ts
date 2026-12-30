@@ -262,3 +262,27 @@ export interface AdminActionResult {
   lol?: { ok: boolean; rankRole: string | null; lineRole: string | null; championRole: string | null; note?: string };
   valorant?: { ok: boolean; rankRole: string | null; agentRole: string | null; note?: string };
 }
+
+// ── Carga masiva de stickers y sonidos (`/api/admin/discord/*`) ──────────────
+
+/** Resultado por archivo de un lote de carga masiva. */
+export interface AdminMediaResultado {
+  nombre: string;
+  estado: 'creado' | 'error';
+  motivo?: string;
+  id?: string;
+}
+
+/** Resumen numérico del lote. */
+export interface AdminMediaResumen {
+  total: number;
+  creados: number;
+  errores: number;
+  omitidosValidacion: number;
+}
+
+export interface AdminMediaLoteResponse {
+  ok: boolean;
+  resultados: AdminMediaResultado[];
+  resumen: AdminMediaResumen;
+}

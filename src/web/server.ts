@@ -20,6 +20,7 @@ import {
   handleAdminMessagesList,
   handleAdminSendMessage,
 } from './adminRoutes.js';
+import { handleAdminSoundboardSounds, handleAdminStickers } from './adminMediaRoutes.js';
 import { isSpaAvailable, tryServeStatic } from './static.js';
 
 /**
@@ -111,6 +112,13 @@ export function construirRutas(): Ruta[] {
       },
     },
     { method: 'POST', path: '/api/admin/discord/actions', handler: handleAdminActions },
+    // ── Carga masiva de stickers y sonidos de soundboard (panel /admin) ──
+    { method: 'POST', path: '/api/admin/discord/stickers', handler: handleAdminStickers },
+    {
+      method: 'POST',
+      path: '/api/admin/discord/soundboard-sounds',
+      handler: handleAdminSoundboardSounds,
+    },
   ];
 }
 

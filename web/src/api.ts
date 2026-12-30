@@ -17,6 +17,7 @@
  */
 
 import type {
+  AdminMediaLoteResponse,
   AdminActionResult,
   AdminChannelsResponse,
   AdminMessagesResponse,
@@ -197,5 +198,34 @@ export const api = {
     apiFetch<AdminActionResult>('/api/admin/discord/actions', {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+
+  /** Carga masiva de stickers (lote ≤ 10, PNG/APNG 320×320 ≤ 512 KB c/u). */
+  adminStickers: (
+    stickers: Array<{
+      nombre: string;
+      nombreArchivo: string;
+      imageDataUrl: string;
+      descripcion: string;
+      tags: string;
+    }>,
+  ): Promise<AdminMediaLoteResponse> =>
+    apiFetch<AdminMediaLoteResponse>('/api/admin/discord/stickers', {
+      method: 'POST',
+      body: JSON.stringify({ stickers }),
+    }),
+
+  /** Carga masiva de sonidos de soundboard (lote ≤ 10, audio ≤ 512 KB c/u). */
+  adminSoundboardSounds: (
+    sonidos: Array<{
+      nombre: string;
+      nombreArchivo: string;
+      audioDataUrl: string;
+      emoji?: string;
+    }>,
+  ): Promise<AdminMediaLoteResponse> =>
+    apiFetch<AdminMediaLoteResponse>('/api/admin/discord/soundboard-sounds', {
+      method: 'POST',
+      body: JSON.stringify({ sonidos }),
     }),
 };
