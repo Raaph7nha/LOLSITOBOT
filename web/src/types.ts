@@ -76,6 +76,8 @@ export interface MeLol {
 
 export interface MeResponse {
   authenticated: boolean;
+  /** true si la sesión pertenece a DISCORD_ADMIN_IDS (muestra la pestaña /admin). */
+  admin?: boolean;
   user?: MeUser;
   lol?: MeLol;
 }
@@ -140,4 +142,110 @@ export interface ClashConfirmResult {
 export interface ClashResetResult {
   ok: boolean;
   roster: ClashRoster;
+}
+
+// ── Panel de administración (`/api/admin/discord/*`) ────────────────────────
+
+/** Canal de texto/anuncios del guild (selector del panel admin). */
+export interface AdminChannel {
+  id: string;
+  nombre: string;
+  tipo: 'texto' | 'anuncios';
+  categoria: string | null;
+}
+
+export interface AdminChannelsResponse {
+  guildId: string;
+  channels: AdminChannel[];
+}
+
+/** Field individual del embed del constructor web. */
+export interface AdminEmbedField {
+  name: string;
+  value: string;
+  inline: boolean;
+}
+
+/** Embed normalizado que devuelve el backend (payload del historial). */
+export interface AdminEmbedPayload {
+  title: string | null;
+  description: string | null;
+  /** Color en entero 24 bits (null = color por defecto de Discord). */
+  color: number | null;
+  url: string | null;
+  thumbnailUrl: string | null;
+  imageUrl: string | null;
+  footerText: string | null;
+  fields: AdminEmbedField[];
+  /** true si la imagen principal se subió como archivo (no es recargable como URL). */
+  imagenPrincipalSubida?: boolean;
+  /** true si la miniatura se subió como archivo (no es recargable como URL). */
+  miniaturaSubida?: boolean;
+}
+
+/** Payload guardado en `admin_discord_messages.payload_json`. */
+export interface AdminMessagePayload {
+  content: string | null;
+  embed: AdminEmbedPayload | null;
+  origen?: string;
+  /** 'vinculacion' cuando el registro es el panel interactivo de vinculación. */
+  panel?: string;
+}
+
+/** Fila del historial de publicaciones del panel. */
+export interface AdminMessageRecord {
+  id: number;
+  channelId: string;
+  messageId: string;
+  title: string | null;
+  payload: AdminMessagePayload;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminMessagesResponse {
+  messages: AdminMessageRecord[];
+}
+
+/** Body de `POST /api/admin/discord/messages`. */
+export interface AdminSendMessageBody {
+  channelId: string;
+  /** Si se pasa, edita el mensaje original en vez de crear uno nuevo. */
+  messageId?: string;
+  content?: string;
+  embed?: {
+    title?: string;
+    description?: string;
+    color?: string;
+    url?: string;
+    thumbnailUrl?: string;
+    imageUrl?: string;
+    footerText?: string;
+    fields?: AdminEmbedField[];
+  };
+  /** Data URL base64 de la imagen principal subida (≤ 8 MB). */
+  imageDataUrl?: string;
+  /** Data URL base64 de la miniatura subida (≤ 8 MB). */
+  thumbnailDataUrl?: string;
+  /** Webhook del canal (opcional); si se pasa, el envío va por el webhook. */
+  webhookUrl?: string;
+}
+
+export interface AdminSendMessageResult {
+  ok: boolean;
+  editado: boolean;
+  messageId: string;
+  channelId: string;
+}
+
+export interface AdminActionResult {
+  ok: boolean;
+  enCurso?: boolean;
+  total?: number;
+  messageId?: string;
+  channelId?: string;
+  discordUserId?: string;
+  lol?: { ok: boolean; rankRole: string | null; lineRole: string | null; championRole: string | null; note?: string };
+  valorant?: { ok: boolean; rankRole: string | null; agentRole: string | null; note?: string };
 }

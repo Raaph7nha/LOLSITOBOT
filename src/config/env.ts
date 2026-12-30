@@ -40,6 +40,19 @@ const envSchema = z.object({
   DISCORD_CLIENT_SECRET: z.string().trim().min(1).optional(),
   DISCORD_GUILD_ID: snowflake,
   DISCORD_CHANNEL_ID: snowflake,
+  /**
+   * IDs de Discord (snowflakes, separados por comas) autorizados a usar el
+   * panel de administración `/admin` del portal web y la API protegida
+   * `/api/admin/*`. Vacío/ausente = panel de administración desactivado
+   * (todas las rutas admin responden 503).
+   */
+  DISCORD_ADMIN_IDS: z.string().trim().optional(),
+  /**
+   * Token de administración alternativo (para integraciones/service accounts):
+   * se envía en el header `X-Admin-Token`. Si se define, una petición con ese
+   * token exacto se acepta como admin sin sesión de Discord. Opcional.
+   */
+  ADMIN_API_TOKEN: z.string().trim().min(8).optional(),
   VERIFIED_ROLE_ID: snowflake.optional(),
   WELCOME_CHANNEL_ID: snowflake.optional(),
   INFO_CHANNEL_ID: snowflake.optional(),
@@ -125,6 +138,10 @@ export interface AppConfig {
   discordClientSecret: string | null;
   discordGuildId: string;
   discordChannelId: string;
+  /** IDs de Discord autorizados en el panel de administración (`DISCORD_ADMIN_IDS`). */
+  adminIds: string[];
+  /** Token de administración por header (`ADMIN_API_TOKEN`); null = desactivado. */
+  adminApiToken: string | null;
   verifiedRoleId: string | null;
   welcomeChannelId: string;
   /** Canal de información de la guía del servidor; override opcional por env. */
@@ -194,6 +211,18 @@ export interface AppConfig {
   logLevel: LogLevel;
 }
 
+/**
+ * `DISCORD_ADMIN_IDS` (IDs separados por comas/espacios) → lista limpia de
+ * snowflakes. Valores vacíos o no numéricos se descartan en silencio.
+ */
+export function parsearAdminIds(valor: string | undefined): string[] {
+  if (!valor) return [];
+  return valor
+    .split(/[,;\s]+/)
+    .map((id) => id.trim())
+    .filter((id) => /^\d{17,20}$/.test(id));
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   // Variables opcionales vacías (comunes en archivos .env) se tratan como no definidas.
   const normalized: NodeJS.ProcessEnv = { ...env };
@@ -217,6 +246,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     'ALERT_NIGHT_END_HOUR',
     'DISCORD_CLIENT_SECRET',
     'DISCORD_REDIRECT_URI',
+    'DISCORD_ADMIN_IDS',
+    'ADMIN_API_TOKEN',
     'HENRIK_API_KEY',
     'GEMINI_API_KEY',
     'GEMINI_TEXT_MODEL',
@@ -259,6 +290,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     discordClientSecret: valor.DISCORD_CLIENT_SECRET ?? null,
     discordGuildId: valor.DISCORD_GUILD_ID,
     discordChannelId: valor.DISCORD_CHANNEL_ID,
+    adminIds: parsearAdminIds(valor.DISCORD_ADMIN_IDS),
+    adminApiToken: valor.ADMIN_API_TOKEN ?? null,
     verifiedRoleId: valor.VERIFIED_ROLE_ID ?? null,
     welcomeChannelId: valor.WELCOME_CHANNEL_ID ?? valor.DISCORD_CHANNEL_ID,
     infoChannelId: valor.INFO_CHANNEL_ID ?? '1557863302510411829',

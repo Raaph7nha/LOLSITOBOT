@@ -13,6 +13,13 @@ import {
   handleMe,
 } from './authRoutes.js';
 import { handleLeaderboard, handlePosts, handlePublishRanking } from './apiRoutes.js';
+import {
+  handleAdminActions,
+  handleAdminChannels,
+  handleAdminDeleteMessage,
+  handleAdminMessagesList,
+  handleAdminSendMessage,
+} from './adminRoutes.js';
 import { isSpaAvailable, tryServeStatic } from './static.js';
 
 /**
@@ -43,6 +50,20 @@ interface Ruta {
   method: string;
   path: string;
   handler: ManejadorRuta;
+  /**
+   * true = la ruta coincide por PREFIJO (para rutas con parámetro al final,
+   * p. ej. `DELETE /api/admin/discord/messages/:messageId`); el handler
+   * recibe el segmento restante en `req` vía la constante exportada.
+   */
+  prefijo?: boolean;
+}
+
+/** Prefijo de las rutas de mensajes del panel admin (con `messageId` al final). */
+export const RUTA_ADMIN_MESSAGES_PREFIX = '/api/admin/discord/messages/';
+
+/** Segmento final de una ruta admin por prefijo (messageId); '' si no hay. */
+export function segmentoFinalRuta(pathname: string, prefix: string): string {
+  return decodeURIComponent(pathname.slice(prefix.length));
 }
 
 /** Ruta `GET /api/...` → handler (tablas de auth, API pública y Clash). */
@@ -62,6 +83,20 @@ function construirRutas(): Ruta[] {
     { method: 'GET', path: '/api/clash/current', handler: handleClashCurrent },
     { method: 'POST', path: '/api/clash/confirm', handler: handleClashConfirm },
     { method: 'POST', path: '/api/clash/reset', handler: handleClashReset },
+    // ── Panel de administración (`/api/admin/discord/*`, solo DISCORD_ADMIN_IDS) ──
+    { method: 'GET', path: '/api/admin/discord/channels', handler: handleAdminChannels },
+    { method: 'GET', path: '/api/admin/discord/messages', handler: handleAdminMessagesList },
+    { method: 'POST', path: '/api/admin/discord/messages', handler: handleAdminSendMessage },
+    {
+      method: 'DELETE',
+      path: RUTA_ADMIN_MESSAGES_PREFIX,
+      prefijo: true,
+      handler: (ctx, req, res) => {
+        const messageId = segmentoFinalRuta(new URL(req.url ?? '/', 'http://localhost').pathname, RUTA_ADMIN_MESSAGES_PREFIX);
+        return handleAdminDeleteMessage(ctx, req, res, messageId);
+      },
+    },
+    { method: 'POST', path: '/api/admin/discord/actions', handler: handleAdminActions },
   ];
 }
 
@@ -75,8 +110,8 @@ function aplicarCors(ctx: WebContext, res: ServerResponse): void {
 /** Preflight OPTIONS para `/api/*`: métodos/headers permitidos + caché 24 h. */
 function manejarPreflightCors(ctx: WebContext, res: ServerResponse): void {
   aplicarCors(ctx, res);
-  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Admin-Token');
   res.setHeader('Access-Control-Max-Age', '86400');
   res.writeHead(204);
   res.end();
@@ -125,7 +160,9 @@ export function startWebServer(deps: { config: AppConfig; services: AppServices 
 
       const method = req.method ?? 'GET';
       const route = rutas.find(
-        (candidate) => candidate.method === method && candidate.path === pathname,
+        (candidate) =>
+          candidate.method === method &&
+          (candidate.prefijo ? pathname.startsWith(candidate.path) : candidate.path === pathname),
       );
       if (!route) {
         sendError(res, 404, 'not_found');

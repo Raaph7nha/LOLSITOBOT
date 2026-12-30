@@ -3,13 +3,16 @@ import { discordLoginUrl } from '../api';
 import { splitRiotId } from '../lib/format';
 import type { TabKey } from '../App';
 
-const TABS: Array<{ key: TabKey; label: string }> = [
+const TABS_BASE: Array<{ key: TabKey; label: string }> = [
   { key: 'portal', label: 'PORTAL' },
   { key: 'equipo', label: 'EQUIPO' },
   { key: 'llave', label: 'LLAVE' },
   { key: 'ganadores', label: 'GANADORES' },
   { key: 'premios', label: 'PREMIOS' },
 ];
+
+/** Pestaña extra del panel de administración (solo DISCORD_ADMIN_IDS). */
+const TAB_ADMIN: { key: TabKey; label: string } = { key: 'admin', label: 'ADMIN' };
 
 /** Marca hexagonal dorada del portal (inline SVG, sin assets externos). */
 function HexMark() {
@@ -50,7 +53,11 @@ interface TopNavProps {
 }
 
 export default function TopNav({ tab, onTab }: TopNavProps) {
-  const { ready, me, isAuthenticated, logout } = useAuth();
+  const { ready, me, isAuthenticated, isAdmin, logout } = useAuth();
+
+  // La pestaña ADMIN solo existe para miembros de DISCORD_ADMIN_IDS (el
+  // backend vuelve a verificar la autorización en cada ruta /api/admin/*).
+  const tabs = isAdmin ? [...TABS_BASE, TAB_ADMIN] : TABS_BASE;
 
   const navButton = (item: { key: TabKey; label: string }, mobile: boolean) => {
     const active = tab === item.key;
@@ -94,7 +101,7 @@ export default function TopNav({ tab, onTab }: TopNavProps) {
 
         {/* Navegación (desktop) */}
         <nav className="hidden flex-1 items-center gap-1 md:flex" aria-label="Principal">
-          {TABS.map((item) => navButton(item, false))}
+          {tabs.map((item) => navButton(item, false))}
         </nav>
         <div className="flex-1 md:hidden" />
 
@@ -154,7 +161,7 @@ export default function TopNav({ tab, onTab }: TopNavProps) {
         className="flex gap-1 overflow-x-auto border-t border-gold-dark/30 px-2 md:hidden"
         aria-label="Principal (móvil)"
       >
-        {TABS.map((item) => navButton(item, true))}
+        {tabs.map((item) => navButton(item, true))}
       </nav>
     </header>
   );

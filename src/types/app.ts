@@ -535,3 +535,36 @@ export interface ValorantRankStateRecord {
   rankTier: number; // 0-8 para Iron I a Radiant
   updatedAt: string;
 }
+
+// ── Panel de administración (portal web `/admin`) ───────────────────────────
+
+/**
+ * Publicación registrada en `admin_discord_messages`: un mensaje/embed enviado
+ * o editado desde el panel web, con su payload normalizado para poder
+ * recargarlo y editarlo de nuevo sin perder configuración.
+ */
+export interface AdminDiscordMessage {
+  id: number;
+  channelId: string;
+  messageId: string;
+  /** Título legible de la publicación (el `title` del embed, si lo tenía). */
+  title: string | null;
+  /** Payload normalizado `{ content, embed }` del mensaje publicado. */
+  payloadJson: Record<string, unknown>;
+  /** Discord id del admin que creó la publicación. */
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Entrada de auditoría del panel (`admin_audit_logs`). */
+export interface AdminAuditEntry {
+  id: number;
+  actorId: string;
+  actorName: string | null;
+  action: string;
+  channelId: string | null;
+  messageId: string | null;
+  detailJson: Record<string, unknown> | null;
+  createdAt: string;
+}

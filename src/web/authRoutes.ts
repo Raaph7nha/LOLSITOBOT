@@ -284,6 +284,9 @@ export async function handleMe(
 
   sendJson(res, 200, {
     authenticated: true,
+    // ¿Miembro de DISCORD_ADMIN_IDS? El portal usa este flag para mostrar la
+    // pestaña /admin solo a administradores (la API la vuelve a verificar).
+    admin: ctx.config.adminIds.includes(payload.sub),
     user: {
       id: payload.sub,
       username: payload.username,

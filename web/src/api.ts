@@ -17,6 +17,11 @@
  */
 
 import type {
+  AdminActionResult,
+  AdminChannelsResponse,
+  AdminMessagesResponse,
+  AdminSendMessageBody,
+  AdminSendMessageResult,
   ClashConfirmResult,
   ClashCurrentResponse,
   ClashResetResult,
@@ -152,5 +157,40 @@ export const api = {
     apiFetch<ClashResetResult>('/api/clash/reset', {
       method: 'POST',
       body: '{}',
+    }),
+
+  // ── Panel de administración (`/api/admin/discord/*`, solo DISCORD_ADMIN_IDS) ──
+
+  /** Canales de texto/anuncios del guild para el selector del panel. */
+  adminChannels: (): Promise<AdminChannelsResponse> =>
+    apiFetch<AdminChannelsResponse>('/api/admin/discord/channels'),
+
+  /** Historial de publicaciones del panel (embeds enviados desde la web). */
+  adminMessages: (): Promise<AdminMessagesResponse> =>
+    apiFetch<AdminMessagesResponse>('/api/admin/discord/messages'),
+
+  /** Publica un mensaje nuevo o edita uno existente (`messageId`). */
+  adminSendMessage: (body: AdminSendMessageBody): Promise<AdminSendMessageResult> =>
+    apiFetch<AdminSendMessageResult>('/api/admin/discord/messages', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  /** Elimina el mensaje en Discord y borra su registro del historial. */
+  adminDeleteMessage: (messageId: string): Promise<{ ok: boolean; messageId: string }> =>
+    apiFetch<{ ok: boolean; messageId: string }>(
+      `/api/admin/discord/messages/${encodeURIComponent(messageId)}`,
+      { method: 'DELETE' },
+    ),
+
+  /** Acciones internas: publicar_panel_vinculacion | sincronizar_usuario | sincronizar_todos. */
+  adminAction: (body: {
+    action: 'publicar_panel_vinculacion' | 'sincronizar_usuario' | 'sincronizar_todos';
+    channelId?: string;
+    discordUserId?: string;
+  }): Promise<AdminActionResult> =>
+    apiFetch<AdminActionResult>('/api/admin/discord/actions', {
+      method: 'POST',
+      body: JSON.stringify(body),
     }),
 };

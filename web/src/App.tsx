@@ -6,9 +6,10 @@ import ClashView from './views/ClashView';
 import BracketView from './views/BracketView';
 import WinnersView from './views/WinnersView';
 import PrizesView from './views/PrizesView';
+import AdminView from './views/AdminView';
 
-/** Pestañas de la navegación superior del portal. */
-export type TabKey = 'portal' | 'equipo' | 'llave' | 'ganadores' | 'premios';
+/** Pestañas de la navegación superior del portal (`admin` solo para DISCORD_ADMIN_IDS). */
+export type TabKey = 'portal' | 'equipo' | 'llave' | 'ganadores' | 'premios' | 'admin';
 
 /** Banner de resultado del callback OAuth2 (?auth=ok | ?auth=error). */
 function AuthNoticeBanner() {
@@ -41,6 +42,7 @@ function AuthNoticeBanner() {
 }
 
 function Shell() {
+  const { isAdmin } = useAuth();
   const [tab, setTab] = useState<TabKey>('portal');
 
   return (
@@ -53,6 +55,7 @@ function Shell() {
         {tab === 'llave' && <BracketView />}
         {tab === 'ganadores' && <WinnersView />}
         {tab === 'premios' && <PrizesView />}
+        {tab === 'admin' && isAdmin && <AdminView />}
       </main>
       <footer className="border-t border-gold-dark/40 bg-rift-950/80 py-4 text-center text-[11px] tracking-[0.25em] text-mist">
         LIGOLEYEN · PORTAL RUNATERRA — HECHO CON ⚔️ Y DEMASIADAS PARTIDAS EN LA GRIETA

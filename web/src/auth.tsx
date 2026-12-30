@@ -32,6 +32,8 @@ interface AuthContextValue {
   me: MeResponse | null;
   isAuthenticated: boolean;
   isLinked: boolean;
+  /** true si la sesión pertenece a DISCORD_ADMIN_IDS (pestaña /admin). */
+  isAdmin: boolean;
   /** Aviso post-login (?auth=ok | ?auth=error), ya limpiado de la URL. */
   authNotice: 'ok' | 'error' | null;
   login: () => void;
@@ -116,6 +118,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       me,
       isAuthenticated: me?.authenticated === true,
       isLinked: me?.lol?.linked === true,
+      isAdmin: me?.admin === true,
       authNotice,
       login: () => window.location.assign(discordLoginUrl()),
       logout,

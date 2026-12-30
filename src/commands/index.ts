@@ -7,7 +7,6 @@ import { command as desvincular } from './desvincular.js';
 import { command as eventos } from './eventos.js';
 import { command as leaderboard } from './leaderboard.js';
 import { command as perfil } from './perfil.js';
-import { command as publicarPanelVinculacion } from './publicar-panel-vinculacion.js';
 import { command as sinVincular } from './sin-vincular.js';
 import { command as vincular } from './vincular.js';
 
@@ -31,6 +30,13 @@ import { command as vincular } from './vincular.js';
  * interactivo de vinculación estilo HeimerBot (embed + FAQ + botones
  * `Vincular cuenta` / `Ver cuentas` / `Actualizar datos`; el flujo efímero
  * vive en `services/panelVinculacionService.ts`).
+ *
+ * Retirado (29/12/2026): `/publicar-panel-vinculacion` del registro público —
+ * ahora el panel interactivo de vinculación se publica desde el panel web
+ * `/admin` (acción `publicar_panel_vinculacion` de `/api/admin/discord/actions`,
+ * que reutiliza los builders de `services/panelVinculacionService.ts`). El
+ * archivo del comando se conserva como referencia, pero ya NO se registra en
+ * Discord para mantener la barra `/` limpia de comandos de administración.
  */
 export const commands: readonly SlashCommand[] = [
   buscarEquipo,
@@ -40,7 +46,6 @@ export const commands: readonly SlashCommand[] = [
   eventos,
   leaderboard,
   perfil,
-  publicarPanelVinculacion,
   sinVincular,
   vincular,
 ];

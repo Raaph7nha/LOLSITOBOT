@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MessageFlags, PermissionFlagsBits, type SlashCommandBuilder } from 'discord.js';
+import { MessageFlags } from 'discord.js';
 import type { ButtonInteraction, ModalSubmitInteraction, StringSelectMenuInteraction } from 'discord.js';
 import type { LinkedAccount } from '../src/types/app.js';
 import type { BotContext } from '../src/types/bot.js';
@@ -643,18 +643,22 @@ describe('Actualizar datos (cooldown anti-spam)', () => {
   });
 });
 
-// ── Registro del comando ──────────────────────────────────────────────────────
+// ── Registro del comando (retirado del registro público) ────────────────────
 
-describe('/publicar-panel-vinculacion (registro)', () => {
-  it('está registrado y es exclusivo de administradores', () => {
-    const command = commandCollection.get('publicar-panel-vinculacion');
-    expect(command).toBeDefined();
-    const builder = command?.data as SlashCommandBuilder;
-    expect(builder.name).toBe('publicar-panel-vinculacion');
-    // El permiso por defecto vive en `default_member_permissions` (string en
-    // el contrato de la API de Discord); se compara en texto plano.
-    const json = builder.toJSON() as Record<string, unknown>;
-    const permiso = json.default_member_permissions ?? builder.default_member_permissions;
-    expect(String(permiso)).toBe(String(PermissionFlagsBits.Administrator));
+describe('/publicar-panel-vinculacion (registro público)', () => {
+  it('ya NO está registrado: el panel se publica desde /admin (web)', () => {
+    // El comando administrativo se retiró de `commands/index.ts` para mantener
+    // la barra `/` de Discord limpia; la publicación equivalente vive en el
+    // panel web (`/api/admin/discord/actions` → `publicar_panel_vinculacion`).
+    expect(commandCollection.get('publicar-panel-vinculacion')).toBeUndefined();
+  });
+
+  it('los builders del panel siguen exportados para la acción web', () => {
+    // La acción `publicar_panel_vinculacion` del panel web reutiliza EXACTAMENTE
+    // estos builders: si cambian, el panel web debe seguir publicando el mismo
+    // embed + botones.
+    const embed = buildPanelVinculacionEmbed().toJSON();
+    expect(embed.title).toContain('Vincula tus cuentas');
+    expect(buildPanelVinculacionButtons()).toHaveLength(1);
   });
 });

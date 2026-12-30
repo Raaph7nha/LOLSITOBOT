@@ -1,6 +1,7 @@
 import { Pool, types } from 'pg';
 import { CLASH_ROLES, FIXED_LOL_CHANNEL_IDS, ROAST_COOLDOWN_MS } from '../config/constants.js';
 import type {
+  AdminDiscordMessage,
   BotChannelConfig,
   ClashEvent,
   ClashEventStatus,
@@ -31,6 +32,7 @@ import type {
 } from '../types/app.js';
 import type { PendingDigestEvent, UserAlertMode } from '../types/app.js';
 import type { RankSnapshot } from '../types/riot.js';
+import { logger } from '../utils/logger.js';
 
 // node-postgres devuelve INT8 (BIGINT) como string para no perder precisión.
 // Nuestras columnas BIGINT son marcas de tiempo Unix (ms), seguras como number.
@@ -484,6 +486,36 @@ CREATE TABLE IF NOT EXISTS valorant_role_sync (
   last_agent TEXT,
   updated_at TEXT NOT NULL
 );
+
+-- Publicaciones del panel de administración (embeds/mensajes enviados o
+-- editados desde el portal web /admin): permite re-editar o eliminar el
+-- mensaje original en Discord sin necesidad de anotar el message_id a mano.
+CREATE TABLE IF NOT EXISTS admin_discord_messages (
+  id SERIAL PRIMARY KEY,
+  channel_id TEXT NOT NULL,
+  message_id TEXT NOT NULL UNIQUE,
+  title TEXT,
+  payload_json JSONB NOT NULL,
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_admin_discord_messages_channel
+  ON admin_discord_messages (channel_id);
+
+-- Auditoría de todas las acciones del panel de administración (publicaciones,
+-- ediciones, eliminaciones y acciones internas): quién, qué y cuándo.
+CREATE TABLE IF NOT EXISTS admin_audit_logs (
+  id SERIAL PRIMARY KEY,
+  actor_id TEXT NOT NULL,
+  actor_name TEXT,
+  action TEXT NOT NULL,
+  channel_id TEXT,
+  message_id TEXT,
+  detail_json JSONB,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_actor ON admin_audit_logs (actor_id);
 `;
 
 const LINKED_USER_INSERT_SQL = `
@@ -3751,5 +3783,120 @@ export class BotDatabase {
       [sinceIso, safeLimit],
     );
     return rows.map((row) => row.discord_id);
+  }
+
+  // ── Panel de administración (`admin_discord_messages` / `admin_audit_logs`) ──
+
+  /** Fila cruda de `admin_discord_messages` → tipo de dominio. */
+  private mapearMensajeAdmin(row: Record<string, unknown>): AdminDiscordMessage {
+    return {
+      id: Number(row.id),
+      channelId: String(row.channel_id),
+      messageId: String(row.message_id),
+      title: row.title === null || row.title === undefined ? null : String(row.title),
+      payloadJson:
+        row.payload_json && typeof row.payload_json === 'object'
+          ? (row.payload_json as Record<string, unknown>)
+          : {},
+      createdBy: String(row.created_by),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  /**
+   * Registra (o actualiza, si ya existe por `message_id`) una publicación del
+   * panel de administración. `payloadJson` guarda el contenido normalizado para
+   * poder recargarlo y editar el mensaje original de nuevo.
+   */
+  async guardarMensajeAdminDiscord(datos: {
+    channelId: string;
+    messageId: string;
+    title: string | null;
+    payloadJson: Record<string, unknown>;
+    createdBy: string;
+  }): Promise<AdminDiscordMessage> {
+    const ahora = new Date().toISOString();
+    const resultado = await this.pool.query(
+      `INSERT INTO admin_discord_messages
+         (channel_id, message_id, title, payload_json, created_by, created_at, updated_at)
+       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $6)
+       ON CONFLICT (message_id) DO UPDATE SET
+         channel_id = EXCLUDED.channel_id,
+         title = EXCLUDED.title,
+         payload_json = EXCLUDED.payload_json,
+         updated_at = EXCLUDED.updated_at
+       RETURNING *`,
+      [
+        datos.channelId,
+        datos.messageId,
+        datos.title,
+        JSON.stringify(datos.payloadJson),
+        datos.createdBy,
+        ahora,
+      ],
+    );
+    return this.mapearMensajeAdmin((resultado.rows[0] ?? {}) as Record<string, unknown>);
+  }
+
+  /** Últimas publicaciones del panel (más recientes primero), para el historial web. */
+  async listarMensajesAdminDiscord(limite = 50): Promise<AdminDiscordMessage[]> {
+    const safeLimit = Math.min(200, Math.max(1, Math.trunc(limite)));
+    const rows = await this.selectRows<Record<string, unknown>>(
+      `SELECT * FROM admin_discord_messages ORDER BY updated_at DESC LIMIT $1`,
+      [safeLimit],
+    );
+    return rows.map((row) => this.mapearMensajeAdmin(row));
+  }
+
+  /** Busca una publicación del panel por el `message_id` de Discord; null si no existe. */
+  async obtenerMensajeAdminDiscord(messageId: string): Promise<AdminDiscordMessage | null> {
+    const rows = await this.selectRows<Record<string, unknown>>(
+      `SELECT * FROM admin_discord_messages WHERE message_id = $1 LIMIT 1`,
+      [messageId],
+    );
+    return rows[0] !== undefined ? this.mapearMensajeAdmin(rows[0]) : null;
+  }
+
+  /** Borra el registro de una publicación del panel (tras eliminar el mensaje en Discord). */
+  async borrarMensajeAdminDiscord(messageId: string): Promise<void> {
+    await this.pool.query('DELETE FROM admin_discord_messages WHERE message_id = $1', [messageId]);
+  }
+
+  /**
+   * Registra una entrada de auditoría del panel de administración (quién hizo
+   * qué, sobre qué canal/mensaje y con qué detalle). Nunca lanza: la auditoría
+   * jamás debe romper la operación principal.
+   */
+  async registrarAuditAdmin(datos: {
+    actorId: string;
+    actorName?: string | null;
+    action: string;
+    channelId?: string | null;
+    messageId?: string | null;
+    detailJson?: Record<string, unknown> | null;
+  }): Promise<void> {
+    try {
+      await this.pool.query(
+        `INSERT INTO admin_audit_logs
+           (actor_id, actor_name, action, channel_id, message_id, detail_json, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)`,
+        [
+          datos.actorId,
+          datos.actorName ?? null,
+          datos.action,
+          datos.channelId ?? null,
+          datos.messageId ?? null,
+          datos.detailJson ? JSON.stringify(datos.detailJson) : null,
+          new Date().toISOString(),
+        ],
+      );
+    } catch (error) {
+      logger.warn('No se pudo registrar la auditoría del panel de administración', {
+        action: datos.action,
+        actorId: datos.actorId,
+        error,
+      });
+    }
   }
 }

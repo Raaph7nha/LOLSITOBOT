@@ -42,16 +42,24 @@ export function sendError(
 
 /**
  * Lee un body JSON con límite de tamaño. Lanza `HttpError` 400/413 ante body
- * vacío, JSON inválido, no-objeto o excesivo.
+ * vacío, JSON inválido, no-objeto o excesivo. `maxBytes` permite subir el
+ * límite en endpoints que aceptan imágenes base64 (panel de administración).
  */
-export async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+export async function readJsonBody(
+  req: IncomingMessage,
+  maxBytes: number = MAX_BODY_BYTES,
+): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
     total += buffer.length;
-    if (total > MAX_BODY_BYTES) {
-      throw new HttpError(413, 'payload_too_large', 'El body supera el límite de 16 KB.');
+    if (total > maxBytes) {
+      throw new HttpError(
+        413,
+        'payload_too_large',
+        `El body supera el límite de ${Math.ceil(maxBytes / 1024)} KB.`,
+      );
     }
     chunks.push(buffer);
   }
