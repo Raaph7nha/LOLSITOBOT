@@ -39,6 +39,26 @@ type Sleep = (ms: number) => Promise<void>;
 
 const defaultSleep: Sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * UUID estándar 8-4-4-4-12 (hex, cualquier versión; los PUUID de VALORANT
+ * son UUIDv4). Sirve para validar un identificador ANTES de llamar a los
+ * endpoints `by-puuid` de HenrikDev: un valor que no cumpla el formato
+ * (p. ej. un PUUID largo de LoL heredado por un backfill) provoca un 400
+ * `Invalid UUID/PUUID` (code 43) en cada ciclo del worker.
+ */
+const UUID_ESTANDAR_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * ¿El valor tiene formato de UUID estándar (v4 incluido)? Acepta mayúsculas/
+ * minúsculas y recorta espacios; rechaza null/undefined, cadenas vacías,
+ * PUUIDs de LoL (78 caracteres sin guiones) y cualquier formato inválido.
+ */
+export function isUuidV4OrStandard(value: string | null | undefined): boolean {
+  if (typeof value !== 'string') return false;
+  return UUID_ESTANDAR_REGEX.test(value.trim());
+}
+
 /** Cliente HTTP para la API de Valorant (parte de Riot Games)**.
  *
  * - Serializa las peticiones para no exceder el límite de rate.
@@ -152,7 +172,7 @@ export class ValorantClient {
       }
 
       const retryAfterSeconds = this.parseRetryAfter(response.headers.get('retry-after'));
-      const detail = await this.readErrorDetail(response);
+      const { detail, code } = await this.readErrorBody(response);
       const retryable = response.status === 429 || response.status >= 500;
 
       if (!retryable || attempt >= this.maxRetries) {
@@ -162,6 +182,7 @@ export class ValorantClient {
           status: response.status,
           retryAfterSeconds,
           detail,
+          code,
         });
       }
 
@@ -203,21 +224,42 @@ export class ValorantClient {
     return null;
   }
 
-  private async readErrorDetail(response: Response): Promise<string> {
+  /**
+   * Extrae el detalle legible Y el código interno de un body de error de
+   * HenrikDev (`{ status, message, code }`; el `code: 43` corresponde a
+   * `Invalid UUID/PUUID`). Si el body no es JSON se usa el texto plano.
+   */
+  private async readErrorBody(
+    response: Response,
+  ): Promise<{ detail: string; code: number | null }> {
     let text = '';
     try {
       text = await response.text();
     } catch {
-      return response.statusText;
+      return { detail: response.statusText, code: null };
     }
 
     try {
-      const body = JSON.parse(text) as { status?: { message?: string } };
-      const mensaje = body.status?.message;
-      if (typeof mensaje === 'string' && mensaje.length > 0) return mensaje.slice(0, 300);
+      const body = JSON.parse(text) as {
+        status?: { message?: string } | number;
+        message?: string;
+        code?: number;
+      };
+      const code = typeof body.code === 'number' && Number.isFinite(body.code) ? body.code : null;
+      // HenrikDev envía el mensaje en `status.message` (formato antiguo) o en
+      // `message` (formato actual); se acepta cualquier forma.
+      const mensaje =
+        typeof body.status === 'object' && body.status !== null
+          ? body.status.message
+          : typeof body.status === 'number'
+            ? body.message
+            : body.message;
+      if (typeof mensaje === 'string' && mensaje.length > 0) {
+        return { detail: mensaje.slice(0, 300), code };
+      }
     } catch {
       // La respuesta de error no era JSON; se usa el texto plano.
     }
-    return text.replace(/\s+/g, ' ').trim() || response.statusText;
+    return { detail: text.replace(/\s+/g, ' ').trim() || response.statusText, code: null };
   }
 }

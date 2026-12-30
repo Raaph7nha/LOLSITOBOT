@@ -32,8 +32,10 @@ function crearServicioFake(respuesta: unknown = { status: 200, data: [] }) {
 describe('getMatchHistory: endpoint prioritario por PUID', () => {
   it('usa v3/by-puuid/matches cuando hay targetPuuid (sobrevive a cambios de nick)', async () => {
     const { servicio, paths } = crearServicioFake();
-    await servicio.getMatchHistory('R4phツ', '0523', 5, 'puuid-abc-123', true);
-    expect(paths).toEqual(['/valorant/v3/by-puuid/matches/latam/puuid-abc-123?size=5']);
+    // PUID con formato UUID estándar (los PUUID de VALORANT son UUIDv4).
+    const puuid = '3f1a2b4c-5d6e-4f70-8192-a3b4c5d6e7f8';
+    await servicio.getMatchHistory('R4phツ', '0523', 5, puuid, true);
+    expect(paths).toEqual([`/valorant/v3/by-puuid/matches/latam/${puuid}?size=5`]);
   });
 
   it('sin PUID consulta name+TAG normalizado a NFC + encodeURIComponent', async () => {

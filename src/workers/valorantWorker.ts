@@ -14,6 +14,9 @@ import {
 import type { ValorantMatchStats, ValorantMatchReportStatus } from '../types/app.js';
 import type { BotContext } from '../types/bot.js';
 import { publishCardToForumGallery } from '../services/forumGalleryService.js';
+import { isUuidV4OrStandard } from '../services/valorant/valorantClient.js';
+import { esErrorUuidInvalido } from '../services/riot/riotApiError.js';
+import { advertenciaThrottled } from '../utils/logThrottle.js';
 import { logger } from '../utils/logger.js';
 
 /**
@@ -386,6 +389,14 @@ export class ValorantWorker {
     context: BotContext,
   ): Promise<ValorantMatch[]> {
     try {
+      // Identificador guardado que NO es un UUID válido (p. ej. un PUUID largo
+      // de LoL heredado por un backfill): HenrikDev respondería 400
+      // `Invalid UUID/PUUID` (code 43) en `by-puuid/account` en CADA ciclo.
+      // Se omite esa llamada y se resuelve la identidad por name+TAG.
+      if (!isUuidV4OrStandard(usuario.puuid)) {
+        return await this.refrescarIdentidadPorNombreTag(usuario, context);
+      }
+
       const cuenta = await context.valorant.getAccountByPuuid(usuario.puuid);
       if (!cuenta || !cuenta.gameName || !cuenta.tagLine) return [];
       const nuevoRiotId = `${cuenta.gameName}#${cuenta.tagLine}`;
@@ -420,12 +431,94 @@ export class ValorantWorker {
         true,
       );
     } catch (error) {
+      // 400 `Invalid UUID/PUUID` (code 43): error PERMANENTE con el
+      // identificador guardado; log throttled (WARN cada 30 min, DEBUG el
+      // resto) para no inundar los logs de Render en cada ciclo.
+      if (esErrorUuidInvalido(error)) {
+        advertenciaThrottled(
+          `uuid-invalido:refresco:${usuario.discordId}`,
+          '[valorant] Refresco por PUID descartado (400 Invalid UUID/PUUID); se continúa el ciclo',
+          { discordId: usuario.discordId, puuid: usuario.puuid.slice(0, 64), code: error.code },
+        );
+        return [];
+      }
       logger.warn('[valorant] Falló el refresco del Riot ID de VALORANT por PUID; se continúa el ciclo', {
         discordId: usuario.discordId,
         error,
       });
       return [];
     }
+  }
+
+  /**
+   * Fallback del worker cuando el PUID guardado NO es un UUID válido (o la
+   * consulta por PUID no resuelve identidad): resuelve la cuenta vigente por
+   * `gameName`/`tagLine` (`getAccountByRiotId`), hace backfill del PUID real
+   * de VALORANT (SOLO campos de VALORANT; los de LoL no se tocan) y reintenta
+   * el historial con la identidad resuelta. Si la cuenta no existe (404) u
+   * HenrikDev no trae PUID válido, el ciclo de ESTA cuenta se omite con un
+   * aviso throttled (sin WARN repetitivo en cada tick). Nunca lanza.
+   */
+  private async refrescarIdentidadPorNombreTag(
+    usuario: ValorantCuentaPoller,
+    context: BotContext,
+  ): Promise<ValorantMatch[]> {
+    const cuenta = await context.valorant.getAccountByRiotId(usuario.gameName, usuario.tagLine);
+    if (!cuenta?.puuid || !isUuidV4OrStandard(cuenta.puuid)) {
+      // Sin cuenta de VALORANT resolvible por name+TAG (o con PUID inválido):
+      // omitir el ciclo de esta cuenta con un aviso throttled.
+      advertenciaThrottled(
+        `valorant:identidad:${usuario.discordId}`,
+        '[valorant] No se pudo resolver la identidad de VALORANT (identificador guardado inválido y sin cuenta por name+TAG); se omite el ciclo',
+        { discordId: usuario.discordId, riotId: usuario.riotId },
+      );
+      return [];
+    }
+
+    // Backfill del PUID real de VALORANT: los siguientes ciclos consultan por
+    // PUID y la deduplicación (match_id + puuid) queda consistente.
+    if (cuenta.puuid !== usuario.puuid) {
+      await context.database
+        .setValorantPuuid(usuario.discordId, cuenta.puuid)
+        .catch((error: unknown) =>
+          logger.warn('[valorant] No se pudo guardar el PUID de VALORANT (fallback name+TAG)', {
+            discordId: usuario.discordId,
+            error,
+          }),
+        );
+      logger.info('[valorant] PUID de VALORANT backilleado desde name+TAG (identificador guardado inválido)', {
+        discordId: usuario.discordId,
+        anterior: usuario.puuid.slice(0, 64),
+        nuevo: cuenta.puuid,
+      });
+      usuario.puuid = cuenta.puuid;
+    }
+
+    // Nick vigente distinto del guardado: se persiste (solo campos de
+    // VALORANT) para que los reportes del ciclo usen la identidad actual.
+    const nuevoRiotId = `${cuenta.gameName}#${cuenta.tagLine}`;
+    const mismoRiotId =
+      nuevoRiotId.trim().normalize('NFC').toLowerCase() ===
+      usuario.riotId.trim().normalize('NFC').toLowerCase();
+    if (!mismoRiotId) {
+      await context.database.updateValorantRiotId(usuario.discordId, nuevoRiotId);
+      logger.info('[valorant] Riot ID refrescado tras cambio de nick (fallback name+TAG)', {
+        discordId: usuario.discordId,
+        anterior: usuario.riotId,
+        nuevo: nuevoRiotId,
+      });
+      usuario.gameName = cuenta.gameName;
+      usuario.tagLine = cuenta.tagLine;
+      usuario.riotId = nuevoRiotId;
+    }
+
+    return await context.valorant.getMatchHistory(
+      cuenta.gameName,
+      cuenta.tagLine,
+      this.options.historyCount,
+      cuenta.puuid,
+      true,
+    );
   }
 
   /**

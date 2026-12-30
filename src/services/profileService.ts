@@ -4,6 +4,7 @@ import type { ActiveGame, ChampionMastery, SummonerInfo } from '../types/riot.js
 import { logger } from '../utils/logger.js';
 import type { RiotService } from './riot/riotService.js';
 import { getValorantAgentDisplayIcon } from './valorant/valorantAgentCatalog.js';
+import { isUuidV4OrStandard } from './valorant/valorantClient.js';
 import type { ValorantRankInfo, ValorantService } from './valorant/valorantService.js';
 
 export interface ProfileData {
@@ -298,13 +299,18 @@ export class ProfileService {
   async getValorantRank(account: LinkedAccount): Promise<ValorantRankInfo | null> {
     const identidad = this.resolveValorantIdentity(account);
     if (!identidad) return null;
-    const { gameName, tagLine, puuid } = identidad;
-    const rank = puuid
-      ? await this.valorant.getPlayerRankByPuuid(puuid)
+    const { gameName, tagLine } = identidad;
+    // Un PUID que no es un UUID estándar (p. ej. heredado de LoL por un
+    // backfill) jamás se consulta por `by-puuid` (HenrikDev respondería 400
+    // `Invalid UUID/PUUID` code 43 en cada consulta): se usa directamente el
+    // fallback por name+TAG.
+    const puuidValido = isUuidV4OrStandard(identidad.puuid) ? identidad.puuid : null;
+    const rank = puuidValido
+      ? await this.valorant.getPlayerRankByPuuid(puuidValido)
       : await this.valorant.getPlayerRank(gameName, tagLine);
-    if (puuid && rank) {
+    if (puuidValido && rank) {
       await this.database
-        .saveValorantRankState({ puuid, tier: rank.tier, rankTier: rank.rankTier })
+        .saveValorantRankState({ puuid: puuidValido, tier: rank.tier, rankTier: rank.rankTier })
         .catch((error: unknown) =>
           logger.debug('No se pudo guardar el rango de VALORANT en la caché local', {
             discordId: account.discordId,

@@ -1,9 +1,10 @@
 import { CACHE_TTL } from '../../config/constants.js';
 import type { RiotAccount, ValorantMode } from '../../types/riot.js';
 import type { CacheService } from '../cacheService.js';
-import { RiotApiError } from '../riot/riotApiError.js';
-import { ValorantClient } from './valorantClient.js';
+import { RiotApiError, esErrorUuidInvalido } from '../riot/riotApiError.js';
+import { ValorantClient, isUuidV4OrStandard } from './valorantClient.js';
 import { logger } from '../../utils/logger.js';
+import { advertenciaThrottled } from '../../utils/logThrottle.js';
 
 /**
  * Servicio de VALORANT sobre la API oficial de HenrikDev
@@ -337,10 +338,26 @@ export class ValorantService {
    * identidad vigente y reintenta la consulta SIN perder reportes (la dedup
    * de partidas es `match_id + puuid`, y el PUUID permanece estable).
    *
+   * Un identificador que NO es un UUID estándar (p. ej. un PUUID largo de
+   * LoL heredado por un backfill) nunca se consulta por `by-puuid`: HenrikDev
+   * respondería 400 `Invalid UUID/PUUID` (code 43) en cada ciclo. En ese caso
+   * se omite la llamada (log throttled) y se devuelve null para que el
+   * llamador caiga al fallback por `gameName`/`tagLine`.
+   *
    * Devuelve null si HenrikDev confirma 404 (PUID inexistente); los errores
    * de red/API se propagan para que el llamador decida el best-effort.
    */
   async getAccountByPuuid(puuid: string): Promise<RiotAccount | null> {
+    if (!isUuidV4OrStandard(puuid)) {
+      // Identificador heredado/dañado: omitir la llamada por PUUID y avisar
+      // UNA vez por valor (throttle 30 min) para no inundar los logs de Render.
+      advertenciaThrottled(
+        `uuid-invalido:account:${puuid.slice(0, 32)}`,
+        '[valorant] Identificador guardado no es un UUID válido; se omite by-puuid/account (usa el fallback name+TAG)',
+        { puuid: puuid.slice(0, 64) },
+      );
+      return null;
+    }
     const endpoint = `/valorant/v1/by-puuid/account/${encodeURIComponent(puuid)}`;
     const key = `henrik:account-puuid:${puuid}`;
     return this.cache.getOrSet(key, CACHE_TTL.accountSeconds, async () => {
@@ -354,14 +371,24 @@ export class ValorantService {
           tagLine: data.tag ?? '',
         };
       } catch (error) {
+        // 400 `Invalid UUID/PUUID` (code 43): error NO reintentable con el
+        // identificador guardado → null + log throttled (sin WARN por ciclo).
+        if (esErrorUuidInvalido(error)) {
+          advertenciaThrottled(
+            `uuid-invalido:account:${puuid.slice(0, 32)}`,
+            '[valorant] HenrikDev rechazó el PUUID guardado (400 Invalid UUID/PUUID); se omite la consulta por PUUID',
+            { puuid: puuid.slice(0, 64), code: error.code },
+          );
+          return null;
+        }
         if (error instanceof RiotApiError) {
+          if (error.status === 404) return null;
           logger.warn('HenrikDev rechazó la consulta de cuenta de VALORANT por PUUID', {
             endpoint: error.endpoint,
             status: error.status,
             kind: error.kind,
             detail: error.detail,
           });
-          if (error.status === 404) return null;
         }
         throw error;
       }
@@ -405,7 +432,19 @@ export class ValorantService {
     const safeSize = Math.min(10, Math.max(1, Math.trunc(size)));
 
     // Endpoint por PUID (prioritario) o por name+TAG (fallback, NFC+URL-safe).
-    const porPuuid = targetPuuid !== null && targetPuuid !== '';
+    // Un PUID que no es un UUID estándar (heredado de LoL, dañado) jamás se
+    // consulta por `by-puuid` (400 `Invalid UUID/PUUID` code 43 en cada
+    // ciclo): se cae al fallback name+TAG con un aviso throttled.
+    const puuidValido =
+      targetPuuid !== null && targetPuuid !== '' && isUuidV4OrStandard(targetPuuid);
+    if (targetPuuid !== null && targetPuuid !== '' && !puuidValido) {
+      advertenciaThrottled(
+        `uuid-invalido:matches:${targetPuuid.slice(0, 32)}`,
+        '[valorant] PUID guardado no es un UUID válido; el historial se consulta por name+TAG (fallback)',
+        { gameName, tagLine, puuid: targetPuuid.slice(0, 64) },
+      );
+    }
+    const porPuuid = puuidValido;
     const endpoint = porPuuid
       ? `/valorant/v3/by-puuid/matches/${this.affinity}/${encodeURIComponent(targetPuuid as string)}?size=${safeSize}`
       : `/valorant/v3/matches/${this.affinity}/${segmentoNfc(gameName)}/${segmentoNfc(tagLine)}?size=${safeSize}`;
@@ -437,6 +476,17 @@ export class ValorantService {
               tagLine,
               detail: error.detail,
             });
+            return [];
+          }
+          if (esErrorUuidInvalido(error)) {
+            // Defensa adicional: el guard de arriba ya evita la llamada con un
+            // UUID inválido; si HenrikDev aun así responde 400 code 43, se
+            // loguea throttled y el ciclo continúa (sin ERROR por ciclo).
+            advertenciaThrottled(
+              `uuid-invalido:matches:${(targetPuuid ?? '').slice(0, 32)}`,
+              '[valorant] HenrikDev respondió 400 Invalid UUID/PUUID; el ciclo continúa sin historial por PUID',
+              { gameName, tagLine, code: error.code },
+            );
             return [];
           }
           logger.error('Error al obtener historial de Valorant (HenrikDev)', {
@@ -489,6 +539,16 @@ export class ValorantService {
    * lanza).
    */
   async getPlayerRankByPuuid(puuid: string): Promise<ValorantRankInfo | null> {
+    if (!isUuidV4OrStandard(puuid)) {
+      // Mismo criterio que getAccountByPuuid: omitir la llamada por PUID
+      // inválido (400 code 43) y dejar que el llamador use name+TAG.
+      advertenciaThrottled(
+        `uuid-invalido:mmr:${puuid.slice(0, 32)}`,
+        '[valorant] Identificador guardado no es un UUID válido; se omite by-puuid/mmr (usa el fallback name+TAG)',
+        { puuid: puuid.slice(0, 64) },
+      );
+      return null;
+    }
     const endpoint = `/valorant/v1/by-puuid/mmr/${this.affinity}/${encodeURIComponent(puuid)}`;
     const key = `henrik:mmr-puuid:${this.affinity}:${puuid}`;
     return this.cache.getOrSet(key, CACHE_TTL.leagueSeconds, async () => {
