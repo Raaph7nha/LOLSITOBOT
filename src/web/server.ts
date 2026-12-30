@@ -31,7 +31,9 @@ import { isSpaAvailable, tryServeStatic } from './static.js';
  * `credentials: true`:
  *
  * - `/api/auth/discord` · `/api/auth/discord/callback` · `/api/auth/me` ·
- *   `/api/auth/logout`
+ *   `/api/auth/logout` (el callback también vive en `/api/auth/callback`:
+ *   alias de compatibilidad con la URI registrada en el application de
+ *   Discord, ver `construirRutas`)
  * - `/api/leaderboard` · `/api/posts` · `/api/posts/publish-ranking`
  * - `/api/clash/current` · `/api/clash/confirm` · `/api/clash/reset`
  *
@@ -46,7 +48,7 @@ import { isSpaAvailable, tryServeStatic } from './static.js';
 
 type ManejadorRuta = (ctx: WebContext, req: IncomingMessage, res: ServerResponse) => Promise<void>;
 
-interface Ruta {
+export interface Ruta {
   method: string;
   path: string;
   handler: ManejadorRuta;
@@ -66,12 +68,24 @@ export function segmentoFinalRuta(pathname: string, prefix: string): string {
   return decodeURIComponent(pathname.slice(prefix.length));
 }
 
-/** Ruta `GET /api/...` → handler (tablas de auth, API pública y Clash). */
-function construirRutas(): Ruta[] {
+/**
+ * Ruta `GET /api/...` → handler (tablas de auth, API pública, Clash y admin).
+ * Exportada para que las pruebas verifiquen el montaje de las rutas (p. ej.
+ * el alias del callback OAuth2 en `/api/auth/callback`).
+ */
+export function construirRutas(): Ruta[] {
   return [
     // ── Autenticación ligera con Discord OAuth2 ──
     { method: 'GET', path: '/api/auth/discord', handler: handleDiscordLogin },
     { method: 'GET', path: '/api/auth/discord/callback', handler: handleDiscordCallback },
+    // Alias de compatibilidad del callback: la URI de redirección registrada
+    // en el application de Discord puede ser `/api/auth/callback` (sin el
+    // segmento `/discord`). Ambas rutas ejecutan EL MISMO handler (validación
+    // del `state` de la cookie `lolsito_oauth_state`, intercambio del `code`,
+    // firma de la cookie de sesión HttpOnly/Secure/SameSite=Lax/Path=/ y
+    // redirect al portal), de modo que el login NO devuelve 404 con ninguna
+    // de las dos URIs registradas.
+    { method: 'GET', path: '/api/auth/callback', handler: handleDiscordCallback },
     { method: 'GET', path: '/api/auth/me', handler: handleMe },
     { method: 'POST', path: '/api/auth/logout', handler: handleLogout },
     // ── API pública del portal ──
