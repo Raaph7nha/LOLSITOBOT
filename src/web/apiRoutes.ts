@@ -65,6 +65,21 @@ export interface LeaderboardRow {
    * rango; la web etiqueta las secundarias para no confundirlas.
    */
   cuenta: 'principal' | 'secundaria';
+  /**
+   * Puesto OFICIAL 1-based del ranking, calculado de forma determinista tras
+   * ordenar (score de SoloQ descendente, luego Riot ID). La web lo muestra
+   * como columna `#` SIN importar el filtro de visualización activo.
+   */
+  posicion: number;
+}
+
+/**
+ * Normaliza un Riot ID para DEDUPLICAR: NFC, minúsculas y espacios únicos.
+ * `KtadorDKalista#x ZOE` y `ktadordkalista#x  zoe` son la MISMA cuenta
+ * (espacios/newlines accidentales al vincular o cambiar de nick).
+ */
+export function normalizarRiotIdParaDedup(riotId: string): string {
+  return riotId.normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
 }
 
 /** Campeón principal: el más frecuente del historial reciente (por championId). */
@@ -115,7 +130,6 @@ export async function buildLeaderboardRows(ctx: WebContext): Promise<Leaderboard
           tagLine: string;
         }>,
     );
-  const puidsPrincipales = new Set(usuarios.map((usuario) => usuario.puuid));
 
   const soloByPuuid = new Map(soloRanks.map((rank) => [rank.puuid, rank]));
   const flexByPuuid = new Map(flexRanks.map((rank) => [rank.puuid, rank]));
@@ -159,33 +173,69 @@ export async function buildLeaderboardRows(ctx: WebContext): Promise<Leaderboard
         mainChampion,
         lastRoast,
         cuenta: 'principal' as const,
+        // Provisional: la posición oficial se asigna tras ordenar.
+        posicion: 0,
       };
     }),
   );
 
-  // Filas de las secundarias: mismo miembro, otra cuenta con su propio Riot
-  // ID y rango. Sin racha/campeón/último roast (esos datos viven en el
-  // historial de la cuenta principal). Se excluye cualquier PUID que ya sea
-  // el principal (deduplicación defensiva; el esquema lo impide).
-  const filasSecundarias: LeaderboardRow[] = secundarias
-    .filter((secundaria) => !puidsPrincipales.has(secundaria.puuid))
-    .map((secundaria) => ({
-      discordId: secundaria.discordId,
-      riotId: `${secundaria.gameName}#${secundaria.tagLine}`,
-      solo: soloByPuuid.get(secundaria.puuid) ?? null,
-      flex: flexByPuuid.get(secundaria.puuid) ?? null,
-      streak: null,
-      mainChampion: null,
-      lastRoast: null,
-      cuenta: 'secundaria' as const,
-    }));
+  // ── Candidatas: principales + secundarias (con su PUID para deduplicar) ──
+  const candidatas: Array<{ fila: LeaderboardRow; puuid: string }> = usuarios.map(
+    (usuario, indice) => ({ fila: rows[indice]!, puuid: usuario.puuid }),
+  );
+  for (const secundaria of secundarias) {
+    candidatas.push({
+      fila: {
+        discordId: secundaria.discordId,
+        riotId: `${secundaria.gameName}#${secundaria.tagLine}`,
+        solo: soloByPuuid.get(secundaria.puuid) ?? null,
+        flex: flexByPuuid.get(secundaria.puuid) ?? null,
+        streak: null,
+        mainChampion: null,
+        lastRoast: null,
+        cuenta: 'secundaria',
+        posicion: 0,
+      },
+      puuid: secundaria.puuid,
+    });
+  }
 
-  return [...rows, ...filasSecundarias].sort((a, b) => {
+  // ── Deduplicación por PUID y por Riot ID normalizado ─────────────────────
+  // La MISMA cuenta nunca puede aparecer dos veces (p. ej. `KtadorDKalista#x
+  // ZOE` como principal de un miembro y secundaria de otro, o vinculada a dos
+  // Discord con espacios/newlines distintos en el Riot ID). Prioridad
+  // determinista: principal > secundaria y, entre iguales, con rango
+  // (`rank_state` SoloQ/Flex) > sin clasificar. `Array.sort` es estable: el
+  // orden interno (vinculación/consulta) se preserva dentro de cada prioridad.
+  const prioridadCandidata = (candidata: { fila: LeaderboardRow }): number =>
+    (candidata.fila.cuenta === 'principal' ? 0 : 10) +
+    (candidata.fila.solo !== null || candidata.fila.flex !== null ? 0 : 1);
+
+  const puidsVistos = new Set<string>();
+  const riotIdsVistos = new Set<string>();
+  const unicas: LeaderboardRow[] = [];
+  for (const candidata of [...candidatas].sort(
+    (a, b) => prioridadCandidata(a) - prioridadCandidata(b),
+  )) {
+    if (puidsVistos.has(candidata.puuid)) continue;
+    const claveRiotId = normalizarRiotIdParaDedup(candidata.fila.riotId);
+    if (riotIdsVistos.has(claveRiotId)) continue;
+    puidsVistos.add(candidata.puuid);
+    riotIdsVistos.add(claveRiotId);
+    unicas.push(candidata.fila);
+  }
+
+  // ── Orden determinista + posición oficial 1-based ────────────────────────
+  // Score de SoloQ descendente (sin rango al final) y desempate por Riot ID.
+  // La posición se asigna DESPUÉS de ordenar: la web la muestra como `#`
+  // aunque el usuario cambie el filtro de visualización.
+  unicas.sort((a, b) => {
     const scoreA = a.solo ? rankSortScore(a.solo) : -1;
     const scoreB = b.solo ? rankSortScore(b.solo) : -1;
     if (scoreA !== scoreB) return scoreB - scoreA;
     return a.riotId.localeCompare(b.riotId, 'es');
   });
+  return unicas.map((fila, indice) => ({ ...fila, posicion: indice + 1 }));
 }
 
 /** Serializa una fila del leaderboard para la respuesta JSON. */
@@ -210,6 +260,7 @@ function serializarFilaLeaderboard(row: LeaderboardRow) {
     mainChampion: row.mainChampion,
     lastRoast: row.lastRoast,
     cuenta: row.cuenta,
+    posicion: row.posicion,
   };
 }
 

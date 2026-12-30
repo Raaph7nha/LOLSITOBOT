@@ -318,6 +318,13 @@ export default function PortalView() {
                 {entries.map((entry, index) => {
                   const { name, tag } = splitRiotId(entry.riotId);
                   const meta = entry.lastRoast ? triggerMeta(entry.lastRoast.triggerType) : null;
+                  // Puesto OFICIAL del backend (determinista, calculado tras
+                  // ordenar y deduplicar). El filtro de visualización solo
+                  // cambia el orden de las filas, NUNCA la numeración: así el
+                  // `#` siempre refleja el puesto real en el Ranking de la
+                  // Grieta (respaldo: índice de visualización si el backend
+                  // no envía `posicion`).
+                  const posicion = entry.posicion ?? index + 1;
                   return (
                     <tr
                       // Clave compuesta: un mismo miembro puede tener DOS
@@ -325,7 +332,7 @@ export default function PortalView() {
                       key={`${entry.discordId}:${entry.cuenta ?? 'principal'}`}
                       className="border-b border-gold-dark/20 transition last:border-b-0 hover:bg-rift-850/60"
                     >
-                      <td className="px-4 py-3 font-display text-gold-dark">{index + 1}</td>
+                      <td className="px-4 py-3 font-display text-gold-dark">{posicion}</td>
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-3">
                           <img
@@ -344,7 +351,7 @@ export default function PortalView() {
                                 </span>
                               )}
                             </div>
-                            {index === 0 && filter !== 'worstStreak' && (
+                            {posicion === 1 && filter !== 'worstStreak' && (
                               <span className="text-[10px] tracking-widest text-gold">
                                 👑 LÍDER
                               </span>

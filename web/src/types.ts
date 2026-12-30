@@ -42,6 +42,13 @@ export interface LeaderboardEntry {
    * rango. Las backend antiguas no envían el campo (se asume `principal`).
    */
   cuenta?: 'principal' | 'secundaria';
+  /**
+   * Puesto OFICIAL 1-based del ranking, calculado de forma determinista en el
+   * backend tras ordenar y deduplicar. La columna `#` lo muestra siempre, sin
+   * importar el filtro de visualización activo (backends antiguos: `undefined`
+   * → se usa el índice de visualización como respaldo).
+   */
+  posicion?: number;
 }
 
 export interface LeaderboardResponse {
