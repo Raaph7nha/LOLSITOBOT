@@ -141,10 +141,15 @@ export const api = {
     apiFetch<{ ok: boolean }>('/api/auth/logout', { method: 'POST', body: '{}' }),
   leaderboard: (): Promise<LeaderboardResponse> => apiFetch<LeaderboardResponse>('/api/leaderboard'),
   posts: (): Promise<PostsResponse> => apiFetch<PostsResponse>('/api/posts'),
-  publishRanking: (): Promise<PublishRankingResult> =>
+  /**
+   * Publica el ranking en Discord. Por defecto el backend lo envía al chat
+   * general `#chat-ligoleyen` (o al foro de galería si está configurado);
+   * `channelId` permite elegir un canal explícito del servidor.
+   */
+  publishRanking: (channelId?: string): Promise<PublishRankingResult> =>
     apiFetch<PublishRankingResult>('/api/posts/publish-ranking', {
       method: 'POST',
-      body: '{}',
+      body: JSON.stringify(channelId ? { channelId } : {}),
     }),
   clashCurrent: (): Promise<ClashCurrentResponse> =>
     apiFetch<ClashCurrentResponse>('/api/clash/current'),

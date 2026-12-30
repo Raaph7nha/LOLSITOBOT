@@ -14,6 +14,7 @@ import {
 } from '../embeds/matchReportEmbed.js';
 import { buildRankChangeEmbed } from '../embeds/rankChangeEmbed.js';
 import { maybeRoastPendingMatch } from '../services/roastService.js';
+import { getDiscordErrorCode } from '../services/discordEventService.js';
 import { syncUserRolesAsync } from '../services/roleSyncService.js';
 import type { LinkedUser, MatchReportPayload } from '../types/app.js';
 import type { BotContext } from '../types/bot.js';
@@ -73,6 +74,12 @@ export class MatchWorker {
   private stopped = false;
   /** Evita repetir la oferta de configuración del canal de reportes por proceso. */
   private setupOfferSent = false;
+  /**
+   * Canales cuyo 10003 (Unknown Channel) ya se logueó una vez por proceso:
+   * el worker corre cada pocos minutos y un canal obsoleto/eliminado NO debe
+   * inundar los logs de Render con un ERROR/WARN idéntico en cada ciclo.
+   */
+  private readonly canalesDesconocidosLogueados = new Set<string>();
 
   constructor(private readonly options: MatchWorkerOptions) {}
 
@@ -555,6 +562,24 @@ export class MatchWorker {
       }
       return channel;
     } catch (error) {
+      // 10003 (Unknown Channel): el canal ya no existe (p. ej. el obsoleto
+      // `1557880079407906909` en instalaciones antiguas). Se tolera de forma
+      // segura: un único WARN por canal y proceso; el resto de ciclos cae a
+      // DEBUG para no inundar los logs. El ciclo continúa con la siguiente
+      // cuenta (nunca rompe el worker).
+      if (getDiscordErrorCode(error) === 10003) {
+        if (!this.canalesDesconocidosLogueados.has(channelId)) {
+          this.canalesDesconocidosLogueados.add(channelId);
+          logger.warn('El canal configurado ya no existe (10003 Unknown Channel; tolerado)', {
+            channelId,
+          });
+        } else {
+          logger.debug('Canal inexistente omitido de nuevo (10003 ya logueado una vez)', {
+            channelId,
+          });
+        }
+        return null;
+      }
       logger.error('No se pudo acceder al canal', { channelId, error });
       return null;
     }

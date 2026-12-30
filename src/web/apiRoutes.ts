@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
-import { RANKED_QUEUES, REPORTES_LOLSITO_CHANNEL_ID, COLORS } from '../config/constants.js';
+import { EmbedBuilder, PermissionFlagsBits, type GuildBasedChannel } from 'discord.js';
+import { CHAT_LIGOLEYEN_CHANNEL_ID, RANKED_QUEUES, COLORS } from '../config/constants.js';
 import type { LinkedUser, StreakInfo } from '../types/app.js';
 import type { RankSnapshot } from '../types/riot.js';
 import { logger } from '../utils/logger.js';
@@ -8,7 +8,7 @@ import { formatRank, rankSortScore } from '../utils/rank.js';
 import { computeStreak } from '../utils/streak.js';
 import type { WebContext } from './context.js';
 import { requireSession } from './guards.js';
-import { HttpError, sendJson } from './http.js';
+import { HttpError, optionalString, readJsonBody, sendJson } from './http.js';
 import { publishCardToForumGallery } from '../services/forumGalleryService.js';
 import { roastBannerHash } from '../services/roastImageService.js';
 
@@ -25,8 +25,11 @@ import { roastBannerHash } from '../services/roastImageService.js';
  * - `POST /api/posts/publish-ranking`: protegido (sesión de usuario vinculado
  *   o administrador del guild); publica el Top LP y la mayor racha de
  *   derrotas actual en el foro de galería (`FORUM_GALLERY_CHANNEL_ID`,
- *   etiqueta `Ranking`), con #reportes-lolsito (`1557880079407906909`) como
- *   fallback de emergencia.
+ *   etiqueta `Ranking`), con el chat general `#chat-ligoleyen`
+ *   (`CHAT_LIGOLEYEN_CHANNEL_ID`) como destino por defecto cuando no hay foro.
+ *   El body admite un `channelId` explícito (snowflake del guild) para
+ *   elegir otro canal de destino. El canal obsoleto
+ *   `1557880079407906909` ya NO se usa como fallback.
  */
 
 /** Nº de partidas del historial usadas para campeón principal y racha. */
@@ -255,6 +258,19 @@ export async function handlePublishRanking(
 ): Promise<void> {
   const session = requireSession(ctx, req);
 
+  // Body opcional: `{ channelId }` explícito enviado desde la web (si falta o
+  // el body viene vacío, se usa el destino por defecto: #chat-ligoleyen).
+  let body: Record<string, unknown> = {};
+  try {
+    body = await readJsonBody(req);
+  } catch (error) {
+    if (!(error instanceof HttpError) || error.code !== 'empty_body') throw error;
+  }
+  const canalExplicito = optionalString(body, 'channelId');
+  if (canalExplicito !== null && !/^\d{17,20}$/.test(canalExplicito)) {
+    throw new HttpError(400, 'canal_invalido', 'El "channelId" debe ser un snowflake válido del servidor.');
+  }
+
   const authorized = await puedePublicarRanking(ctx, session.sub);
   if (!authorized) {
     throw new HttpError(
@@ -320,13 +336,14 @@ export async function handlePublishRanking(
   }
   if (ctx.config.forumGalleryChannelId !== null) {
     logger.warn(
-      'El foro de galería no está disponible; fallback del ranking a #reportes-lolsito',
+      'El foro de galería no está disponible; fallback del ranking al chat general #chat-ligoleyen',
       { skippedReason: forumResult.skippedReason },
     );
   }
 
-  // 2) Fallback de emergencia (o destino único sin foro): embed en
-  //    #reportes-lolsito, comportamiento histórico intacto.
+  // 2) Destino por defecto (o el `channelId` explícito del body): embed en el
+  //    chat general #chat-ligoleyen. El canal obsoleto
+  //    `1557880079407906909` ya NO se usa como fallback.
   const embed = new EmbedBuilder()
     .setColor(COLORS.brand)
     .setTitle('📊 Ranking LOLSITO — publicación desde el portal web')
@@ -337,26 +354,50 @@ export async function handlePublishRanking(
     .setFooter({ text: `Publicado por ${session.username} vía portal LIGOLEYEN` })
     .setTimestamp();
 
-  let channel;
-  try {
-    channel = await client.channels.fetch(REPORTES_LOLSITO_CHANNEL_ID);
-  } catch (error) {
-    logger.error('No se pudo acceder a #reportes-lolsito desde la API web', { error });
-    throw new HttpError(502, 'channel_unavailable', 'No pude acceder al canal de reportes.');
+  // Resolución del canal destino: explícito del body (validado contra el
+  // guild) o #chat-ligoleyen por defecto.
+  let channel: GuildBasedChannel | null = null;
+  let destinoChannelId = CHAT_LIGOLEYEN_CHANNEL_ID;
+  if (canalExplicito !== null) {
+    const guild = await client.guilds.fetch(ctx.config.discordGuildId);
+    const canal = await guild.channels.fetch(canalExplicito).catch(() => null);
+    if (!canal || !canal.isSendable()) {
+      throw new HttpError(
+        400,
+        'canal_invalido',
+        'El canal indicado no existe en el servidor o no admite mensajes.',
+      );
+    }
+    channel = canal;
+    destinoChannelId = canalExplicito;
+  } else {
+    try {
+      // El id es un canal del guild; el narrowing a GuildBasedChannel es
+      // seguro (los DM no son destinos posibles de esta configuración).
+      channel = (await client.channels.fetch(CHAT_LIGOLEYEN_CHANNEL_ID)) as GuildBasedChannel | null;
+    } catch (error) {
+      logger.error('No se pudo acceder a #chat-ligoleyen desde la API web', { error });
+      throw new HttpError(502, 'channel_unavailable', 'No pude acceder al canal de destino.');
+    }
   }
   if (!channel || !channel.isSendable()) {
-    throw new HttpError(502, 'channel_unavailable', 'El canal de reportes no admite mensajes.');
+    throw new HttpError(502, 'channel_unavailable', 'El canal de destino no admite mensajes.');
   }
 
-  const mensaje = await channel.send({ embeds: [embed] });
-  logger.info('Ranking publicado en #reportes-lolsito desde el portal web', {
+  // Sin menciones: ni @everyone/@here ni pings accidentales.
+  const mensaje = await channel.send({
+    embeds: [embed],
+    allowedMentions: { parse: [] },
+  });
+  logger.info('Ranking publicado desde el portal web', {
     publishedBy: session.sub,
     messageId: mensaje.id,
+    channelId: destinoChannelId,
   });
   sendJson(res, 200, {
     ok: true,
     destination: 'channel',
     messageId: mensaje.id,
-    channelId: REPORTES_LOLSITO_CHANNEL_ID,
+    channelId: destinoChannelId,
   });
 }

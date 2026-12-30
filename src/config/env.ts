@@ -1,6 +1,6 @@
 import dotenv from 'dotenv';
 import { z } from 'zod';
-import { DEFAULT_EVENTS_CHANNEL_ID } from './constants.js';
+import { CHAT_LIGOLEYEN_CHANNEL_ID, DEFAULT_EVENTS_CHANNEL_ID } from './constants.js';
 import type { LogLevel } from '../utils/logger.js';
 
 dotenv.config({ quiet: true });
@@ -146,6 +146,11 @@ export interface AppConfig {
   welcomeChannelId: string;
   /** Canal de información de la guía del servidor; override opcional por env. */
   infoChannelId: string;
+  /**
+   * Canal de alertas de rango (rachs, tilt, ascensos/descensos, caídas de LP).
+   * Default: chat general `#chat-ligoleyen` (`CHAT_LIGOLEYEN_CHANNEL_ID`); el
+   * canal obsoleto `1557880079407906909` ya NO se usa como fallback.
+   */
   rankAlertsChannelId: string;
   matchReportsChannelId: string;
   /**
@@ -154,7 +159,11 @@ export interface AppConfig {
    * `EVENTS_CHANNEL_ID` (default `DEFAULT_EVENTS_CHANNEL_ID`).
    */
   eventsChannelId: string;
-  /** Canal fijo de reportes semanales; override opcional por env. */
+  /**
+   * Canal fijo de reportes semanales. Default: chat general
+   * `#chat-ligoleyen` (`CHAT_LIGOLEYEN_CHANNEL_ID`); el canal obsoleto
+   * `1557880079407906909` ya NO se usa como fallback.
+   */
   weeklyReportChannelId: string;
   /** Canal disparador fijo de creación de salas; override opcional por env. */
   voiceCreatorChannelId: string;
@@ -295,10 +304,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     verifiedRoleId: valor.VERIFIED_ROLE_ID ?? null,
     welcomeChannelId: valor.WELCOME_CHANNEL_ID ?? valor.DISCORD_CHANNEL_ID,
     infoChannelId: valor.INFO_CHANNEL_ID ?? '1557863302510411829',
-    rankAlertsChannelId: valor.RANK_ALERTS_CHANNEL_ID ?? '1557880079407906909',
+    rankAlertsChannelId: valor.RANK_ALERTS_CHANNEL_ID ?? CHAT_LIGOLEYEN_CHANNEL_ID,
     matchReportsChannelId: valor.MATCH_REPORTS_CHANNEL_ID ?? valor.DISCORD_CHANNEL_ID,
     eventsChannelId: valor.EVENTS_CHANNEL_ID ?? DEFAULT_EVENTS_CHANNEL_ID,
-    weeklyReportChannelId: valor.WEEKLY_REPORT_CHANNEL_ID ?? '1557880079407906909',
+    weeklyReportChannelId: valor.WEEKLY_REPORT_CHANNEL_ID ?? CHAT_LIGOLEYEN_CHANNEL_ID,
     voiceCreatorChannelId: valor.VOICE_CREATOR_CHANNEL_ID ?? '1557891661445603428',
     chatChannelId: valor.CHAT_CHANNEL_ID ?? null,
     forumGalleryChannelId: valor.FORUM_GALLERY_CHANNEL_ID ?? null,

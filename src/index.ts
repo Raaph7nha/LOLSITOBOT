@@ -16,6 +16,7 @@ import {
 import { handlePanelRoleButton } from './commands/panel-roles.js';
 import { handleInviteAll, handleSelectInvite } from './commands/sin-vincular.js';
 import { loadConfig } from './config/env.js';
+import { CANAL_REPORTES_OBSOLETO_ID, CHAT_LIGOLEYEN_CHANNEL_ID } from './config/constants.js';
 import type { BotDatabase } from './db/database.js';
 import { buildWelcomeEmbed } from './embeds/welcomeEmbed.js';
 import {
@@ -193,6 +194,26 @@ async function main(): Promise<void> {
     .ensureDefaultBotChannels(config.discordGuildId)
     .catch((error: unknown) => {
       logger.error('No se pudo sembrar bot_channels', { error });
+    });
+
+  // Saneamiento del canal obsoleto `1557880079407906909` (alertas de rango /
+  // reportes semanales / ranking web): migra al chat general
+  // `#chat-ligoleyen` (`1557880018032402503`) TODA referencia residual en
+  // `bot_channels` y `scheduled_jobs`. Idempotente: tras la primera pasada no
+  // quedan coincidencias (0 filas) y el arranque nunca se rompe por esto.
+  await services.database
+    .saneamientoCanalObsoleto(CANAL_REPORTES_OBSOLETO_ID, CHAT_LIGOLEYEN_CHANNEL_ID)
+    .then((resultado) => {
+      const total = resultado.botChannels + resultado.scheduledJobs;
+      if (total > 0) {
+        logger.info('Referencias del canal obsoleto migradas al chat general #chat-ligoleyen', {
+          botChannels: resultado.botChannels,
+          scheduledJobs: resultado.scheduledJobs,
+        });
+      }
+    })
+    .catch((error: unknown) => {
+      logger.error('No se pudo sanear el canal obsoleto de las asociaciones', { error });
     });
 
   // Portal web LIGOLEYEN (Fase 1): roster de Clash idempotente — siembra el

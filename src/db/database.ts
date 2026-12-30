@@ -1664,6 +1664,37 @@ export class BotDatabase {
     }
   }
 
+  /**
+   * Saneamiento IDEMPOTENTE del canal obsoleto `1557880079407906909`:
+   * actualiza a `canalNuevo` TODA referencia residual en las tablas de
+   * asociaciones/overrides de canales (`bot_channels` y `scheduled_jobs`, que
+   * guardan el `channel_id` sembrado de `rank_alerts` y `weekly_report`).
+   *
+   * Se ejecuta al arrancar (después de `ensureDefaultBotChannels`): la primera
+   * pasada migra las filas viejas y devuelve el número de filas actualizadas;
+   * las pasadas siguientes no encuentran coincidencias (0 filas) y no hacen
+   * nada. Nunca lanza hacia el llamador crítico: el arranque la envuelve en
+   * `.catch` con log.
+   */
+  async saneamientoCanalObsoleto(
+    canalObsoleto: string,
+    canalNuevo: string,
+  ): Promise<{ botChannels: number; scheduledJobs: number }> {
+    const ahora = new Date().toISOString();
+    const botChannels = await this.pool.query(
+      `UPDATE bot_channels SET channel_id = $2, updated_at = $3 WHERE channel_id = $1`,
+      [canalObsoleto, canalNuevo, ahora],
+    );
+    const scheduledJobs = await this.pool.query(
+      `UPDATE scheduled_jobs SET channel_id = $2, updated_at = $3 WHERE channel_id = $1`,
+      [canalObsoleto, canalNuevo, ahora],
+    );
+    return {
+      botChannels: botChannels.rowCount ?? 0,
+      scheduledJobs: scheduledJobs.rowCount ?? 0,
+    };
+  }
+
   async getBotChannel(featureKey: string): Promise<BotChannelConfig | null> {
     const rows = await this.selectRows<BotChannelRecord>(
       'SELECT * FROM bot_channels WHERE feature_key = $1',

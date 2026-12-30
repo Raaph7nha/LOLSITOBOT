@@ -129,6 +129,15 @@ export const DEFAULT_EVENTS_CHANNEL_ID = '1557904479213461615';
 export const CHAT_LIGOLEYEN_CHANNEL_ID = '1557880018032402503';
 
 /**
+ * Canal de reportes OBSOLETO (`#reportes-lolsito` antiguo): ya NO se usa como
+ * destino de alertas de rango, reportes semanales ni publicaciones del portal
+ * web. Se conserva SOLO como valor de saneamiento: al arrancar, `bot_channels`
+ * y `scheduled_jobs` migran cualquier referencia residual hacia el chat
+ * general (`CHAT_LIGOLEYEN_CHANNEL_ID`) — ver `BotDatabase.saneamientoCanalObsoleto`.
+ */
+export const CANAL_REPORTES_OBSOLETO_ID = '1557880079407906909';
+
+/**
  * Canal de reportes LOLSITO (`1557880079407906909`, mismo ID que las alertas
  * de rank): destino de TODAS las publicaciones de comentarios sarcásticos/de
  * humor generado por IA (ciclo automático de roastService con cooldown de 1 h
@@ -143,9 +152,14 @@ export const ROAST_COOLDOWN_MS = 60 * 60 * 1000;
  * IDs fijos de canales/categoría del servidor LoL. NUNCA deben modificarse;
  * se siembran en la tabla `bot_channels` al arrancar
  * (feature_key: rank_alerts / events_hub / voice_category).
+ *
+ * `rankAlerts` apunta al chat general `#chat-ligoleyen`
+ * (`CHAT_LIGOLEYEN_CHANNEL_ID`): el canal obsoleto `1557880079407906909`
+ * (`CANAL_REPORTES_OBSOLETO_ID`) dejó de usarse como destino de alertas de
+ * rango y las referencias residuales en `bot_channels` se sanean al arrancar.
  */
 export const FIXED_LOL_CHANNEL_IDS = {
-  rankAlerts: '1557880079407906909',
+  rankAlerts: CHAT_LIGOLEYEN_CHANNEL_ID,
   eventsHub: DEFAULT_EVENTS_CHANNEL_ID,
   voiceCategory: '1557879624677990411',
 } as const;
