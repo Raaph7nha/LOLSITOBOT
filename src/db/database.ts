@@ -14,6 +14,7 @@ import type {
   CustomEvent,
   CustomEventRsvp,
   DefaultScheduledJob,
+  DiscordWelcomeConfig,
   GameVoiceRoom,
   LinkedAccount,
   LinkedUser,
@@ -522,6 +523,24 @@ CREATE TABLE IF NOT EXISTS admin_audit_logs (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_actor ON admin_audit_logs (actor_id);
+
+-- Configuración activa de la tarjeta de bienvenida del panel /admin
+-- (fila ÚNICA id=1): fondo y marco/círculo central opcionales (URLs https,
+-- normalmente de Cloudinary \`ligoleyen/welcome\`), texto superior y si el
+-- compositor reemplaza al embed clásico en guildMemberAdd. Las auditorías de
+-- cada cambio quedan en admin_audit_logs (acciones guardar_bienvenida /
+-- probar_bienvenida). Migración segura e idempotente: CREATE IF NOT EXISTS.
+CREATE TABLE IF NOT EXISTS discord_welcome_config (
+  id INTEGER PRIMARY KEY DEFAULT 1,
+  enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  background_url TEXT,
+  frame_url TEXT,
+  top_text TEXT NOT NULL DEFAULT 'BIENVENIDO A LIGOLEYEN',
+  updated_by TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  CONSTRAINT discord_welcome_config_singleton CHECK (id = 1)
+);
 
 -- MIGRACIÓN IDEMPOTENTE: las bases existentes conservan la FK obsoleta
 -- rank_state_puuid_fkey (CREATE TABLE IF NOT EXISTS no reescribe tablas).
@@ -3985,5 +4004,78 @@ export class BotDatabase {
         error,
       });
     }
+  }
+
+  // ── Tarjeta de bienvenida (`discord_welcome_config`) ──────────────────────
+
+  /** Fila cruda de `discord_welcome_config` → tipo de dominio. */
+  private mapearConfigBienvenida(row: Record<string, unknown>): DiscordWelcomeConfig {
+    return {
+      enabled: row.enabled === true,
+      backgroundUrl:
+        row.background_url === null || row.background_url === undefined
+          ? null
+          : String(row.background_url),
+      frameUrl:
+        row.frame_url === null || row.frame_url === undefined ? null : String(row.frame_url),
+      topText:
+        row.top_text === null || row.top_text === undefined
+          ? 'BIENVENIDO A LIGOLEYEN'
+          : String(row.top_text),
+      updatedBy:
+        row.updated_by === null || row.updated_by === undefined ? null : String(row.updated_by),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  /**
+   * Configuración activa de la tarjeta de bienvenida (fila única id=1);
+   * null si el admin todavía nunca la guardó (el flujo de bienvenida usa el
+   * embed clásico hasta que se configure).
+   */
+  async obtenerConfigBienvenida(): Promise<DiscordWelcomeConfig | null> {
+    const rows = await this.selectRows<Record<string, unknown>>(
+      'SELECT * FROM discord_welcome_config WHERE id = 1 LIMIT 1',
+    );
+    return rows[0] !== undefined ? this.mapearConfigBienvenida(rows[0]) : null;
+  }
+
+  /**
+   * Guarda (upsert, fila única id=1) la configuración activa de la tarjeta de
+   * bienvenida. `datos` llega ya normalizado por las rutas del panel; las
+   * URLs se persisten TAL CUAL (https o null) y el texto superior con su
+   * default. Devuelve la fila guardada.
+   */
+  async guardarConfigBienvenida(datos: {
+    enabled: boolean;
+    backgroundUrl: string | null;
+    frameUrl: string | null;
+    topText: string;
+    updatedBy: string | null;
+  }): Promise<DiscordWelcomeConfig> {
+    const ahora = new Date().toISOString();
+    const resultado = await this.pool.query(
+      `INSERT INTO discord_welcome_config
+         (id, enabled, background_url, frame_url, top_text, updated_by, created_at, updated_at)
+       VALUES (1, $1, $2, $3, $4, $5, $6, $6)
+       ON CONFLICT (id) DO UPDATE SET
+         enabled = EXCLUDED.enabled,
+         background_url = EXCLUDED.background_url,
+         frame_url = EXCLUDED.frame_url,
+         top_text = EXCLUDED.top_text,
+         updated_by = EXCLUDED.updated_by,
+         updated_at = EXCLUDED.updated_at
+       RETURNING *`,
+      [
+        datos.enabled,
+        datos.backgroundUrl,
+        datos.frameUrl,
+        datos.topText,
+        datos.updatedBy,
+        ahora,
+      ],
+    );
+    return this.mapearConfigBienvenida((resultado.rows[0] ?? {}) as Record<string, unknown>);
   }
 }

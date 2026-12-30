@@ -286,3 +286,65 @@ export interface AdminMediaLoteResponse {
   resultados: AdminMediaResultado[];
   resumen: AdminMediaResumen;
 }
+
+// ── Configurador de tarjeta de bienvenida (`/api/admin/discord/welcome`) ────
+
+/** Configuración activa de la tarjeta de bienvenida (fila de Neon). */
+export interface AdminWelcomeConfig {
+  /** true = guildMemberAdd publica la tarjeta compuesta; false = embed clásico. */
+  enabled: boolean;
+  /** URL https del fondo (null = degradado de respaldo del compositor). */
+  backgroundUrl: string | null;
+  /** URL https del marco/círculo central superpuesto (opcional). */
+  frameUrl: string | null;
+  /** Texto superior quemado en la tarjeta (default `BIENVENIDO A LIGOLEYEN`). */
+  topText: string;
+  /** Discord id del admin que guardó la configuración; null si es el default. */
+  updatedBy: string | null;
+  /** ISO del último guardado; null si el admin nunca la guardó. */
+  updatedAt: string | null;
+}
+
+/** Body de `POST /api/admin/discord/welcome` (reemplazo completo). */
+export interface AdminWelcomeSaveBody {
+  enabled: boolean;
+  topText?: string;
+  /** URL https del fondo; '' o null = quitar el fondo. */
+  backgroundUrl?: string | null;
+  /** URL https del marco; '' o null = quitar el marco. */
+  frameUrl?: string | null;
+  /** Data URL base64 del fondo subido (≤ 8 MB); tiene prioridad sobre la URL. */
+  backgroundDataUrl?: string;
+  /** Data URL base64 del marco subido (≤ 8 MB); tiene prioridad sobre la URL. */
+  frameDataUrl?: string;
+}
+
+export interface AdminWelcomeGetResponse {
+  config: AdminWelcomeConfig;
+  /** true si hay credenciales CLOUDINARY_* (la UI ofrece subida de archivos). */
+  cloudinaryConfigured: boolean;
+}
+
+export interface AdminWelcomeSaveResponse {
+  ok: boolean;
+  config: AdminWelcomeConfig;
+}
+
+/** Capas compuestas en la tarjeta de una prueba (diagnóstico en la UI). */
+export interface AdminWelcomeCapas {
+  fondo: boolean;
+  avatar: boolean;
+  marco: boolean;
+  texto: boolean;
+}
+
+export interface AdminWelcomeTestResponse {
+  ok: boolean;
+  messageId: string;
+  channelId: string;
+  channelName: string;
+  capas: AdminWelcomeCapas;
+  /** true si alguna capa usó su fallback (fondo/marco/avatar no disponibles). */
+  usoFallback: boolean;
+  config: AdminWelcomeConfig;
+}

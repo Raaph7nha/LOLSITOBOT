@@ -1,4 +1,5 @@
 import {
+  AttachmentBuilder,
   Client,
   Events,
   GatewayIntentBits,
@@ -22,7 +23,7 @@ import {
   CHAT_LIGOLEYEN_CHANNEL_ID,
 } from './config/constants.js';
 import type { BotDatabase } from './db/database.js';
-import { buildWelcomeEmbed } from './embeds/welcomeEmbed.js';
+import { buildWelcomeEmbed, buildWelcomeEmbedTarjeta } from './embeds/welcomeEmbed.js';
 import {
   handleChannelSetupButton,
   handleChannelSetupSelect,
@@ -56,6 +57,11 @@ import {
   manejarBotonVincularDm,
   manejarModalVincularDm,
 } from './services/vincularDmService.js';
+import {
+  WELCOME_CARD_FILENAME,
+  componerTarjetaBienvenida,
+  obtenerConfiguracionBienvenida,
+} from './services/welcomeCardService.js';
 import {
   esBotonPanelVinculacion,
   esModalPanelVinculacion,
@@ -521,11 +527,57 @@ async function main(): Promise<void> {
           channelId: config.welcomeChannelId,
         });
       } else {
-        await canal.send({
-          embeds: [buildWelcomeEmbed(miembro)],
-          allowedMentions: { users: [miembro.id] },
-        });
-        logger.info('Bienvenida enviada', { userId: miembro.id, guildId: miembro.guild.id });
+        // Tarjeta de bienvenida configurable desde el panel /admin
+        // (`discord_welcome_config`, caché en memoria 60 s): si está activada
+        // se compone el PNG (fondo + avatar + marco + texto superior) con
+        // fallback seguro por capa; si no, se mantiene el embed clásico.
+        const configBienvenida = await obtenerConfiguracionBienvenida(context.database);
+        if (configBienvenida.enabled) {
+          try {
+            const tarjeta = await componerTarjetaBienvenida({
+              backgroundUrl: configBienvenida.backgroundUrl,
+              frameUrl: configBienvenida.frameUrl,
+              topText: configBienvenida.topText,
+              avatarUrl: miembro.user.displayAvatarURL({ extension: 'png', size: 256 }),
+            });
+            await canal.send({
+              files: [new AttachmentBuilder(tarjeta.buffer, { name: WELCOME_CARD_FILENAME })],
+              embeds: [
+                buildWelcomeEmbedTarjeta({
+                  mention: `<@${miembro.id}>`,
+                  nombreArchivoImagen: WELCOME_CARD_FILENAME,
+                }),
+              ],
+              // Política del panel: nunca se pinguea a nadie (la mención
+              // `<@id>` se muestra como enlace pero no notifica).
+              allowedMentions: { parse: [] },
+            });
+            logger.info('Bienvenida con tarjeta enviada', {
+              userId: miembro.id,
+              guildId: miembro.guild.id,
+              capas: tarjeta.capas,
+              usoFallback: tarjeta.usoFallback,
+            });
+          } catch (error) {
+            // Fallo inesperado de la tarjeta: la bienvenida pública NUNCA se
+            // pierde — se degrada al embed clásico de siempre.
+            logger.warn('Falló la tarjeta de bienvenida; se envía el embed clásico', {
+              userId: miembro.id,
+              error,
+            });
+            await canal.send({
+              embeds: [buildWelcomeEmbed(miembro)],
+              allowedMentions: { parse: [] },
+            });
+          }
+        } else {
+          await canal.send({
+            embeds: [buildWelcomeEmbed(miembro)],
+            // Política del panel: sin pingues (@everyone/@here/usuarios).
+            allowedMentions: { parse: [] },
+          });
+          logger.info('Bienvenida enviada', { userId: miembro.id, guildId: miembro.guild.id });
+        }
       }
     } catch (error) {
       logger.error('Falló el mensaje de bienvenida', { error });

@@ -3,7 +3,7 @@
  * DISCORD_ADMIN_IDS; el backend vuelve a verificar la autorización en cada
  * petición a `/api/admin/discord/*`).
  *
- * Tres secciones:
+ * Secciones:
  * 1. **Constructor de Embeds y Publicaciones**: selector de canal, contenido,
  *    embed completo (título, descripción, color con presets de marca, URLs,
  *    subida de imagen/miniatura, fields dinámicos) y vista previa en vivo
@@ -13,11 +13,16 @@
  * 3. **Historial de Publicaciones**: embeds enviados desde la web con botones
  *    "Cargar para editar" (edita el mensaje original sin reenviar) y
  *    "Eliminar".
+ * 4. **Carga masiva de stickers y sonidos** (`AdminCargaMasiva`).
+ * 5. **Tarjeta de bienvenida** (`AdminBienvenida`): configurador de la tarjeta
+ *    que el bot compone en `guildMemberAdd` (fondo, marco, texto superior,
+ *    vista previa con avatar de ejemplo y botón de prueba en el canal).
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, apiErrorMessage } from '../api';
 import { useAuth } from '../auth';
+import AdminBienvenida from '../components/AdminBienvenida';
 import AdminCargaMasiva from '../components/AdminCargaMasiva';
 import type { AdminChannel, AdminEmbedField, AdminMessageRecord } from '../types';
 
@@ -1060,6 +1065,9 @@ export default function AdminView() {
 
       {/* ── Sección 4 — Carga masiva de stickers y sonidos ── */}
       <AdminCargaMasiva />
+
+      {/* ── Sección 5 — Configurador de tarjeta de bienvenida ── */}
+      <AdminBienvenida />
     </div>
   );
 }

@@ -23,6 +23,10 @@ import type {
   AdminMessagesResponse,
   AdminSendMessageBody,
   AdminSendMessageResult,
+  AdminWelcomeGetResponse,
+  AdminWelcomeSaveBody,
+  AdminWelcomeSaveResponse,
+  AdminWelcomeTestResponse,
   ClashConfirmResult,
   ClashCurrentResponse,
   ClashResetResult,
@@ -229,5 +233,29 @@ export const api = {
     apiFetch<AdminMediaLoteResponse>('/api/admin/discord/soundboard-sounds', {
       method: 'POST',
       body: JSON.stringify({ sonidos }),
+    }),
+
+  // ── Configurador de tarjeta de bienvenida (`/api/admin/discord/welcome`) ──
+
+  /** Configuración activa de la tarjeta + si Cloudinary está configurado. */
+  adminWelcomeGet: (): Promise<AdminWelcomeGetResponse> =>
+    apiFetch<AdminWelcomeGetResponse>('/api/admin/discord/welcome'),
+
+  /** Guarda la configuración activa (reemplazo completo; subidas opcionales). */
+  adminWelcomeSave: (body: AdminWelcomeSaveBody): Promise<AdminWelcomeSaveResponse> =>
+    apiFetch<AdminWelcomeSaveResponse>('/api/admin/discord/welcome', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  /**
+   * Prueba la tarjeta compuesta en el canal de bienvenida (nunca pinguea a
+   * nadie). Sin body usa la configuración guardada; con body = campos del
+   * configurador, los guarda antes de probar.
+   */
+  adminWelcomeTest: (body?: AdminWelcomeSaveBody): Promise<AdminWelcomeTestResponse> =>
+    apiFetch<AdminWelcomeTestResponse>('/api/admin/discord/welcome/test', {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
     }),
 };

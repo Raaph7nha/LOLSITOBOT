@@ -25,6 +25,9 @@ const BANNER_FOLDER = 'ligoleyen/events';
 /** Carpeta de Cloudinary para las imágenes de los roast del canal de reportes. */
 export const ROAST_IMAGE_FOLDER = 'ligoleyen/roasts';
 
+/** Carpeta de Cloudinary para el fondo y el marco de la tarjeta de bienvenida. */
+export const WELCOME_IMAGE_FOLDER = 'ligoleyen/welcome';
+
 /** Presupuesto de tiempo de la subida del banner (ms). */
 const UPLOAD_TIMEOUT_MS = 20_000;
 
@@ -188,6 +191,77 @@ export async function uploadEventBanner(
     };
   } catch (error) {
     logger.warn('No se pudo subir el banner del evento a Cloudinary', { error });
+    return {
+      ok: false,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/**
+ * Sube una imagen de la tarjeta de bienvenida (fondo o marco) a Cloudinary
+ * (`image/upload`, carpeta `ligoleyen/welcome`) con firma SHA-1 y el MIME real
+ * del archivo (png/jpeg/webp/gif). Misma contractura que `uploadEventBanner`:
+ * devuelve `{ ok: false, message }` si faltan credenciales o la subida falla y
+ * NUNCA lanza (el llamador degrada a URL manual o pide configurar CLOUDINARY_*).
+ */
+export async function uploadWelcomeImage(
+  buffer: Buffer,
+  publicIdHint: string,
+  mime: string,
+): Promise<CloudinaryUploadOutcome> {
+  const config = readCloudinaryConfig();
+  if (!config) {
+    return { ok: false, message: 'faltan CLOUDINARY_CLOUD_NAME / CLOUDINARY_API_KEY / CLOUDINARY_API_SECRET' };
+  }
+
+  const contentHash = computeBannerHash(buffer);
+  const publicId = buildBannerPublicId(publicIdHint, contentHash);
+  const timestamp = Math.floor(Date.now() / 1000).toString();
+  const signature = buildCloudinarySignature(
+    { folder: WELCOME_IMAGE_FOLDER, public_id: publicId, timestamp },
+    config.apiSecret,
+  );
+
+  const form = new FormData();
+  form.append('file', new Blob([new Uint8Array(buffer)], { type: mime }), 'imagen');
+  form.append('api_key', config.apiKey);
+  form.append('timestamp', timestamp);
+  form.append('folder', WELCOME_IMAGE_FOLDER);
+  form.append('public_id', publicId);
+  form.append('signature', signature);
+
+  try {
+    const response = await fetch(
+      `https://api.cloudinary.com/v1_1/${encodeURIComponent(config.cloudName)}/image/upload`,
+      { method: 'POST', body: form, signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS) },
+    );
+    if (!response.ok) {
+      const detail = (await response.text().catch(() => '')).slice(0, 300);
+      logger.warn('Cloudinary rechazó la subida de la imagen de bienvenida', {
+        status: response.status,
+        detail,
+      });
+      return {
+        ok: false,
+        message: `HTTP ${response.status}${detail ? `: ${detail}` : ''}`,
+      };
+    }
+    const data = (await response.json()) as { secure_url?: string; public_id?: string };
+    if (!data.secure_url || !data.public_id) {
+      logger.warn('Cloudinary respondió sin secure_url/public_id (imagen de bienvenida)', {});
+      return { ok: false, message: 'la respuesta no trajo secure_url/public_id' };
+    }
+    logger.info('Imagen de bienvenida subida a Cloudinary', {
+      publicId: data.public_id,
+      folder: WELCOME_IMAGE_FOLDER,
+    });
+    return {
+      ok: true,
+      result: { secureUrl: data.secure_url, publicId: data.public_id },
+    };
+  } catch (error) {
+    logger.warn('No se pudo subir la imagen de bienvenida a Cloudinary', { error });
     return {
       ok: false,
       message: error instanceof Error ? error.message : String(error),

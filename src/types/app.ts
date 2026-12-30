@@ -568,3 +568,26 @@ export interface AdminAuditEntry {
   detailJson: Record<string, unknown> | null;
   createdAt: string;
 }
+
+// ── Tarjeta de bienvenida (`/admin` → `discord_welcome_config`) ─────────────
+
+/**
+ * Configuración activa de la tarjeta de bienvenida del panel `/admin`
+ * (fila única de `discord_welcome_config`): fondo y marco/círculo central
+ * opcionales (URLs https, normalmente de Cloudinary), texto superior y si el
+ * compositor reemplaza al embed clásico en `guildMemberAdd`.
+ */
+export interface DiscordWelcomeConfig {
+  /** true = `guildMemberAdd` publica la tarjeta compuesta; false = embed clásico. */
+  enabled: boolean;
+  /** URL https del fondo de la tarjeta (null = fondo degradado de respaldo). */
+  backgroundUrl: string | null;
+  /** URL https del marco/círculo central superpuesto (opcional). */
+  frameUrl: string | null;
+  /** Texto superior quemado en la tarjeta (default `BIENVENIDO A LIGOLEYEN`). */
+  topText: string;
+  /** Discord id del admin que guardó la configuración (auditoría cruzada). */
+  updatedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}

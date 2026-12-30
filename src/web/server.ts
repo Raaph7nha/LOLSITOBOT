@@ -21,6 +21,11 @@ import {
   handleAdminSendMessage,
 } from './adminRoutes.js';
 import { handleAdminSoundboardSounds, handleAdminStickers } from './adminMediaRoutes.js';
+import {
+  handleAdminWelcomeGet,
+  handleAdminWelcomeSave,
+  handleAdminWelcomeTest,
+} from './welcomeRoutes.js';
 import { isSpaAvailable, tryServeStatic } from './static.js';
 
 /**
@@ -119,6 +124,10 @@ export function construirRutas(): Ruta[] {
       path: '/api/admin/discord/soundboard-sounds',
       handler: handleAdminSoundboardSounds,
     },
+    // ── Configurador de tarjeta de bienvenida (panel /admin) ──
+    { method: 'GET', path: '/api/admin/discord/welcome', handler: handleAdminWelcomeGet },
+    { method: 'POST', path: '/api/admin/discord/welcome', handler: handleAdminWelcomeSave },
+    { method: 'POST', path: '/api/admin/discord/welcome/test', handler: handleAdminWelcomeTest },
   ];
 }
 
