@@ -38,12 +38,14 @@ import type {
   ClashRole,
   LeaderboardResponse,
   MeResponse,
+  MiembroPerfil,
   PerfilBioResponse,
   PerfilDetalleResponse,
   PerfilesResponse,
   PostsResponse,
   PublishRankingResult,
 } from './types';
+import { normalizarRespuestaPerfiles } from './lib/perfiles';
 
 const PRODUCTION_API = 'https://lolsitobot.onrender.com';
 
@@ -160,13 +162,23 @@ export const api = {
   /**
    * Listado público de miembros con cuentas vinculadas. `q` busca por nombre
    * de Discord o Riot ID; `juego` filtra por `lol` o `valorant`.
+   *
+   * TOLERANTE con la forma de la respuesta del backend: puede devolver el
+   * array raíz de miembros directamente o el objeto envoltorio
+   * `{ updatedAt, perfiles }`; ambas formas se aceptan y cada miembro se
+   * normaliza contra campos ausentes/`null` (`normalizarRespuestaPerfiles`).
    */
-  profiles: (params?: { q?: string; juego?: 'lol' | 'valorant' }): Promise<PerfilesResponse> => {
+  profiles: async (
+    params?: { q?: string; juego?: 'lol' | 'valorant' },
+  ): Promise<MiembroPerfil[]> => {
     const query = new URLSearchParams();
     if (params?.q) query.set('q', params.q);
     if (params?.juego) query.set('juego', params.juego);
     const qs = query.toString();
-    return apiFetch<PerfilesResponse>(`/api/profiles${qs ? `?${qs}` : ''}`);
+    const data = await apiFetch<PerfilesResponse | MiembroPerfil[]>(
+      `/api/profiles${qs ? `?${qs}` : ''}`,
+    );
+    return normalizarRespuestaPerfiles(data);
   },
 
   /**

@@ -82,18 +82,21 @@ function Shell({ rutaPerfiles }: { rutaPerfiles: RutaPerfiles | null }) {
   const [tab, setTab] = useState<TabKey>(rutaPerfiles ? 'perfiles' : 'portal');
 
   /**
-   * Cambio de pestaña: las rutas `/perfiles*` se manejan por URL (navegación
-   * completa, como las páginas legales), así que salir de ellas hacia otra
-   * pestaña vuelve a la raíz del portal y clicar PERFILES desde un detalle
-   * vuelve al listado.
+   * Cambio de pestaña: PERFILES es una ruta pública por URL (igual que las
+   * páginas legales), así que clicar la pestaña SIEMPRE navega a `/perfiles`
+   * (el componente de perfiles se monta de verdad; no solo se ilumina la
+   * pestaña). Salir de una ruta `/perfiles*` hacia otra pestaña vuelve a la
+   * raíz del portal.
    */
   const cambiarTab = (destino: TabKey) => {
-    if (rutaPerfiles && destino !== 'perfiles') {
-      window.location.assign('/');
+    if (destino === 'perfiles') {
+      if (!rutaPerfiles || rutaPerfiles.tipo === 'detalle') {
+        window.location.assign('/perfiles');
+      }
       return;
     }
-    if (rutaPerfiles?.tipo === 'detalle' && destino === 'perfiles') {
-      window.location.assign('/perfiles');
+    if (rutaPerfiles) {
+      window.location.assign('/');
       return;
     }
     setTab(destino);
@@ -106,6 +109,10 @@ function Shell({ rutaPerfiles }: { rutaPerfiles: RutaPerfiles | null }) {
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-8">
         {rutaPerfiles ? (
           <PerfilesView ruta={rutaPerfiles} />
+        ) : tab === 'perfiles' ? (
+          // Respaldo: si el estado 'perfiles' se activara sin ruta en la URL,
+          // se monta igualmente el listado de perfiles (nunca contenido vacío).
+          <PerfilesView ruta={{ tipo: 'lista' }} />
         ) : (
           <>
             {tab === 'portal' && <PortalView />}

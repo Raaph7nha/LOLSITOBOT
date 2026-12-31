@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { api, apiErrorMessage } from '../api';
 import { useAuth } from '../auth';
 import { loadChampionCatalog, type ChampionCatalog, type ChampionEntry } from '../lib/champions';
-import { formatDateTime, splitRiotId } from '../lib/format';
+import { discordDefaultAvatar, formatDateTime, splitRiotId } from '../lib/format';
+import { normalizarMiembroPerfil } from '../lib/perfiles';
 import type {
   CuentaPerfil,
   CuentaPerfilDetalle,
@@ -97,16 +98,21 @@ function Esqueleto({ filas = 3 }: { filas?: number }) {
   );
 }
 
-/** Texto de rango de una cuenta (LoL: SoloQ con fallback a Flex; VALORANT: etiqueta). */
-function textoRangoCuenta(cuenta: CuentaPerfil): string {
-  if (cuenta.juego === 'valorant') return cuenta.rango.valorant?.etiqueta ?? 'Sin rango';
-  return cuenta.rango.solo?.rank ?? cuenta.rango.flex?.rank ?? 'Sin clasificar';
+/**
+ * Texto de rango de una cuenta (LoL: SoloQ con fallback a Flex; VALORANT:
+ * etiqueta). Defensivo: `rango` y sus colas pueden llegar `null`/ausentes de
+ * un backend antiguo o con datos parciales.
+ */
+function textoRangoCuenta(cuenta: CuentaPerfil | null | undefined): string {
+  if (!cuenta) return 'Sin clasificar';
+  if (cuenta.juego === 'valorant') return cuenta.rango?.valorant?.etiqueta ?? 'Sin rango';
+  return cuenta.rango?.solo?.rank ?? cuenta.rango?.flex?.rank ?? 'Sin clasificar';
 }
 
 /** Chip de cuenta vinculada (juego + Riot ID + rango) para las tarjetas. */
 function ChipCuenta({ cuenta }: { cuenta: CuentaPerfil }) {
-  const esLol = cuenta.juego === 'lol';
-  const { name, tag } = splitRiotId(cuenta.riotId);
+  const esLol = cuenta?.juego === 'lol';
+  const { name, tag } = splitRiotId(cuenta?.riotId ?? '');
   return (
     <div className="flex items-center justify-between gap-2 rounded border border-gold-dark/40 bg-rift-950/60 px-2.5 py-1.5">
       <span className="flex min-w-0 items-center gap-2">
@@ -117,10 +123,10 @@ function ChipCuenta({ cuenta }: { cuenta: CuentaPerfil }) {
         >
           {esLol ? 'LOL' : 'VALORANT'}
         </span>
-        <span className="min-w-0 truncate text-xs text-parchment" title={cuenta.riotId}>
+        <span className="min-w-0 truncate text-xs text-parchment" title={cuenta?.riotId ?? ''}>
           {name}
           {tag ? <span className="text-mist">#{tag}</span> : null}
-          {cuenta.etiquetaCuenta === 'secundaria' ? (
+          {cuenta?.etiquetaCuenta === 'secundaria' ? (
             <span className="ml-1 text-[10px] text-gold">· Secundaria</span>
           ) : null}
         </span>
@@ -154,7 +160,14 @@ function VistaLista() {
     api
       .profiles({ q: qActiva || undefined, juego: juego === 'todos' ? undefined : juego })
       .then((respuesta) => {
-        if (!cancelado) setPerfiles(respuesta.perfiles);
+        // Tolerante con la forma de la respuesta (array raíz u objeto
+        // envoltorio; `api.profiles` ya normaliza) y con los campos de cada
+        // miembro: ninguna forma parcial debe excepcionar el renderizado.
+        if (!cancelado) {
+          setPerfiles(
+            (Array.isArray(respuesta) ? respuesta : []).map(normalizarMiembroPerfil),
+          );
+        }
       })
       .catch((err: unknown) => {
         if (!cancelado) {
@@ -227,43 +240,53 @@ function VistaLista() {
       ) : null}
       {!error && perfiles !== null && perfiles.length > 0 ? (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {perfiles.map((miembro) => (
-            <a
-              key={miembro.discordId}
-              href={`/perfiles/${miembro.discordId}`}
-              className="panel group block p-4 transition hover:border-gold hover:shadow-goldglow"
-            >
-              <div className="flex items-center gap-3">
-                <img
-                  src={miembro.avatarUrl}
-                  alt={`Avatar de ${miembro.nombre}`}
-                  className="h-14 w-14 rounded-full ring-2 ring-gold-dark/80 transition group-hover:ring-gold"
-                  loading="lazy"
-                />
-                <div className="min-w-0">
-                  <p className="truncate font-display text-sm tracking-wide text-gold-light">
-                    {miembro.nombre}
-                  </p>
-                  <p className="truncate text-[11px] text-mist">
-                    {miembro.cuentas.length}{' '}
-                    {miembro.cuentas.length === 1 ? 'cuenta vinculada' : 'cuentas vinculadas'}
-                  </p>
+          {perfiles.map((miembro) => {
+            // Guardas defensivas: `cuentas` puede venir ausente/null de un
+            // backend parcial; `bio`/`avatarUrl`/`nombre` también se protegen.
+            const cuentas = miembro.cuentas ?? [];
+            const bio = miembro.bio ?? '';
+            const avatarUrl = miembro.avatarUrl || discordDefaultAvatar(miembro.discordId);
+            return (
+              <a
+                key={miembro.discordId}
+                href={`/perfiles/${miembro.discordId}`}
+                className="panel group block p-4 transition hover:border-gold hover:shadow-goldglow"
+              >
+                <div className="flex items-center gap-3">
+                  <img
+                    src={avatarUrl}
+                    alt={`Avatar de ${miembro.nombre}`}
+                    className="h-14 w-14 rounded-full ring-2 ring-gold-dark/80 transition group-hover:ring-gold"
+                    loading="lazy"
+                  />
+                  <div className="min-w-0">
+                    <p className="truncate font-display text-sm tracking-wide text-gold-light">
+                      {miembro.nombre}
+                    </p>
+                    <p className="truncate text-[11px] text-mist">
+                      {cuentas.length}{' '}
+                      {cuentas.length === 1 ? 'cuenta vinculada' : 'cuentas vinculadas'}
+                    </p>
+                  </div>
                 </div>
-              </div>
-              {miembro.bio ? (
-                <p className="mt-3 line-clamp-2 text-xs italic text-parchment-dim" title={miembro.bio}>
-                  “{miembro.bio}”
-                </p>
-              ) : (
-                <p className="mt-3 text-xs italic text-mist/70">Sin descripción todavía…</p>
-              )}
-              <div className="mt-3 flex flex-col gap-1.5">
-                {miembro.cuentas.map((cuenta) => (
-                  <ChipCuenta key={`${cuenta.clave}:${cuenta.riotId}`} cuenta={cuenta} />
-                ))}
-              </div>
-            </a>
-          ))}
+                {bio ? (
+                  <p className="mt-3 line-clamp-2 text-xs italic text-parchment-dim" title={bio}>
+                    “{bio}”
+                  </p>
+                ) : (
+                  <p className="mt-3 text-xs italic text-mist/70">Sin descripción todavía…</p>
+                )}
+                <div className="mt-3 flex flex-col gap-1.5">
+                  {cuentas.map((cuenta) => (
+                    <ChipCuenta
+                      key={`${cuenta?.clave ?? ''}:${cuenta?.riotId ?? ''}`}
+                      cuenta={cuenta}
+                    />
+                  ))}
+                </div>
+              </a>
+            );
+          })}
         </div>
       ) : null}
     </section>
@@ -283,15 +306,16 @@ function TarjetasTop3({ top3 }: { top3: Top3Perfil | null }) {
     );
   }
 
+  // Guardas defensivas: los arrays del Top 3 pueden venir ausentes/null.
   const entradas =
     top3.tipo === 'campeones'
-      ? top3.campeones.map((campeon) => ({
+      ? (top3.campeones ?? []).map((campeon) => ({
           clave: `campeon-${campeon.championId}`,
           nombre: campeon.nombre,
           detalle: `Nivel ${campeon.nivel} · ${campeon.puntos.toLocaleString('es-CO')} pts de maestría`,
           imageUrl: campeon.imageUrl,
         }))
-      : top3.agentes.map((agente) => ({
+      : (top3.agentes ?? []).map((agente) => ({
           clave: `agente-${agente.nombre}`,
           nombre: agente.nombre,
           detalle: `${agente.partidas} ${agente.partidas === 1 ? 'partida' : 'partidas'} jugadas`,
@@ -364,8 +388,12 @@ function HistorialCuenta({
   onPagina: (pagina: number) => void;
 }) {
   const porClave = useCampeonesPorClave(catalogo);
-  const esLol = historial.juego === 'lol';
-  const partidas = historial.partidas as PartidaLoLPPerfil[] | PartidaValorantPerfil[];
+  const esLol = historial?.juego === 'lol';
+  // Guardas defensivas: el historial puede venir parcial de un backend antiguo.
+  const partidas = (historial?.partidas ?? []) as PartidaLoLPPerfil[] | PartidaValorantPerfil[];
+  const total = historial?.total ?? 0;
+  const paginaActual = historial?.pagina ?? 1;
+  const totalPaginas = historial?.totalPaginas ?? 1;
 
   return (
     <div className="panel overflow-hidden">
@@ -374,7 +402,7 @@ function HistorialCuenta({
           HISTORIAL DE PARTIDAS GUARDADAS
         </h3>
         <span className="text-[11px] text-mist">
-          {historial.total} {historial.total === 1 ? 'partida' : 'partidas'} en Neon
+          {total} {total === 1 ? 'partida' : 'partidas'} en Neon
         </span>
       </div>
       <div className="overflow-x-auto">
@@ -470,19 +498,19 @@ function HistorialCuenta({
         <button
           type="button"
           className="btn-ghost px-3 py-1 text-[11px]"
-          disabled={historial.pagina <= 1}
-          onClick={() => onPagina(historial.pagina - 1)}
+          disabled={paginaActual <= 1}
+          onClick={() => onPagina(paginaActual - 1)}
         >
           ← Anterior
         </button>
         <span className="text-[11px] text-mist">
-          Página {historial.pagina} de {historial.totalPaginas}
+          Página {paginaActual} de {totalPaginas}
         </span>
         <button
           type="button"
           className="btn-ghost px-3 py-1 text-[11px]"
-          disabled={historial.pagina >= historial.totalPaginas}
-          onClick={() => onPagina(historial.pagina + 1)}
+          disabled={paginaActual >= totalPaginas}
+          onClick={() => onPagina(paginaActual + 1)}
         >
           Siguiente →
         </button>
@@ -565,8 +593,8 @@ function SelectorCuentas({
   return (
     <div className="flex flex-wrap gap-2" role="tablist" aria-label="Cuentas vinculadas">
       {cuentas.map((cuenta) => {
-        const activa = cuenta.clave === seleccionada;
-        const { name } = splitRiotId(cuenta.riotId);
+        const activa = cuenta?.clave === seleccionada;
+        const { name } = splitRiotId(cuenta?.riotId ?? '');
         return (
           <button
             key={cuenta.clave}
@@ -642,8 +670,14 @@ function VistaDetalle({ discordId }: { discordId: string }) {
   }, [discordId, cuenta, pagina, intentos]);
 
   const esDuenio = isAuthenticated && me?.user?.id === discordId;
-  const cuentaSeleccionada =
-    detalle?.cuentas.find((item) => item.clave === detalle.cuentaSeleccionada) ?? null;
+  // Guardas defensivas del detalle: el backend puede responder sin `usuario`,
+  // con `cuentas` ausente o sin `cuentaSeleccionada`; ninguna forma parcial
+  // debe excepcionar el renderizado (pantalla negra).
+  const cuentas = detalle?.cuentas ?? [];
+  const claveSeleccionada = detalle?.cuentaSeleccionada ?? cuentas[0]?.clave ?? '';
+  const cuentaSeleccionada = cuentas.find((item) => item?.clave === claveSeleccionada) ?? null;
+  const nombreUsuario = detalle?.usuario?.nombre ?? 'Miembro';
+  const avatarUsuario = detalle?.usuario?.avatarUrl || discordDefaultAvatar(discordId);
 
   return (
     <section className="animate-fade-up">
@@ -663,12 +697,12 @@ function VistaDetalle({ discordId }: { discordId: string }) {
           <header className="panel p-6">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
               <img
-                src={detalle.usuario.avatarUrl}
-                alt={`Avatar de ${detalle.usuario.nombre}`}
+                src={avatarUsuario}
+                alt={`Avatar de ${nombreUsuario}`}
                 className="h-20 w-20 rounded-full ring-2 ring-gold"
               />
               <div className="min-w-0 flex-1">
-                <h1 className="section-title truncate">{detalle.usuario.nombre}</h1>
+                <h1 className="section-title truncate">{nombreUsuario}</h1>
                 {detalle.bio ? (
                   <p className="mt-2 text-sm italic text-parchment-dim">“{detalle.bio}”</p>
                 ) : (
@@ -679,7 +713,7 @@ function VistaDetalle({ discordId }: { discordId: string }) {
                 {esDuenio ? (
                   editandoBio ? (
                     <EditorBio
-                      bioActual={detalle.bio}
+                      bioActual={detalle.bio ?? null}
                       onGuardado={(bio) => {
                         setDetalle((actual) => (actual ? { ...actual, bio } : actual));
                         setEditandoBio(false);
@@ -709,14 +743,20 @@ function VistaDetalle({ discordId }: { discordId: string }) {
             <h2 className="mb-3 font-display text-sm tracking-[0.2em] text-gold-light">
               CUENTAS VINCULADAS
             </h2>
-            <SelectorCuentas
-              cuentas={detalle.cuentas}
-              seleccionada={detalle.cuentaSeleccionada}
-              onSeleccionar={(clave) => {
-                setCuenta(clave);
-                setPagina(1);
-              }}
-            />
+            {cuentas.length === 0 ? (
+              <p className="text-sm text-mist">
+                Este perfil todavía no tiene cuentas de Riot vinculadas.
+              </p>
+            ) : (
+              <SelectorCuentas
+                cuentas={cuentas}
+                seleccionada={claveSeleccionada}
+                onSeleccionar={(clave) => {
+                  setCuenta(clave);
+                  setPagina(1);
+                }}
+              />
+            )}
           </div>
 
           {/* Top 3 de la cuenta seleccionada */}
@@ -729,10 +769,10 @@ function VistaDetalle({ discordId }: { discordId: string }) {
               </h2>
               <p className="mb-4 text-[11px] text-mist">
                 {cuentaSeleccionada.juego === 'lol'
-                  ? `Maestría oficial de ${splitRiotId(cuentaSeleccionada.riotId).name} vía champion-mastery/v4 · arte de Data Dragon.`
-                  : `Partidas guardadas en Neon de ${splitRiotId(cuentaSeleccionada.riotId).name} · retratos oficiales de valorant-api.com.`}
+                  ? `Maestría oficial de ${splitRiotId(cuentaSeleccionada.riotId ?? '').name} vía champion-mastery/v4 · arte de Data Dragon.`
+                  : `Partidas guardadas en Neon de ${splitRiotId(cuentaSeleccionada.riotId ?? '').name} · retratos oficiales de valorant-api.com.`}
               </p>
-              <TarjetasTop3 top3={cuentaSeleccionada.top3} />
+              <TarjetasTop3 top3={cuentaSeleccionada.top3 ?? null} />
             </div>
           ) : null}
 
