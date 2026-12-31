@@ -4,10 +4,7 @@ import { logger } from '../../utils/logger.js';
  * Catálogo OFICIAL de agentes de VALORANT (valorant-api.com) para la
  * dirección de arte de las crónicas y los reportes de VALORANT:
  *
- * - Descripción oficial (lore): se pasa a Gemini (`GEMINI_TEXT_MODEL`) para
- *   generar el `imagePrompt` con la apariencia física EXACTA del personaje
- *   (rostro, peinado, atuendo, paleta de colores, habilidades/energía) que
- *   luego renderiza exclusivamente Cloudflare Workers AI.
+ * - `full` (arte completo/lista de carta): portada de la tarjeta del foro.
  * - `displayIcon` (retrato oficial): `setThumbnail` del embed de reporte en
  *   `#reportes-valorant` (retrato de Neon, Clove, Hush, etc.).
  *
@@ -28,30 +25,28 @@ const AGENTS_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 /** Presupuesto de tiempo de la descarga del catálogo (ms). */
 const AGENTS_TIMEOUT_MS = 10_000;
 
-/**
- * Longitud máxima de la descripción oficial enviada a Gemini: el lore completo
- * es largo y solo se necesita como referencia fiel del diseño del personaje.
- */
-const MAX_DESCRIPTION_LENGTH = 600;
-
 /** Agente tal como lo devuelve valorant-api.com. */
 interface ValorantApiAgent {
   displayName?: string;
   description?: string;
   /** Retrato oficial del agente (thumbnail del embed de reporte). */
   displayIcon?: string | null;
+  /** Arte completo (lista de carta) del agente para portadas de crónicas. */
+  artwork?: string | null;
 }
 
 interface ValorantApiAgentsResponse {
   data?: ValorantApiAgent[];
 }
 
-/** Información visual oficial de un agente (descripción + retrato). */
+/** Información visual oficial de un agente (descripción + arte). */
 export interface ValorantAgentInfo {
   /** Descripción oficial (lore, valorant-api.com); null si no viene. */
   descripcion: string | null;
   /** Retrato oficial `displayIcon` (URL https); null si no viene. */
   displayIcon: string | null;
+  /** Arte completo `artwork` (URL https) para portadas de crónicas; null si no viene. */
+  artwork: string | null;
 }
 
 /** Caché en memoria: nombre normalizado → información oficial del agente. */
@@ -84,10 +79,15 @@ async function cargarAgentes(): Promise<Map<string, ValorantAgentInfo>> {
       typeof agente.displayIcon === 'string' && agente.displayIcon.startsWith('https://')
         ? agente.displayIcon
         : null;
-    if (!descripcion && !displayIcon) continue;
+    // El campo 'artwork' es el arte completo de la lista de cartas
+    const artwork =
+      typeof agente.artwork === 'string' && agente.artwork.startsWith('https://')
+        ? agente.artwork
+        : null;
     agentes.set(normalizarNombreAgente(nombre), {
-      descripcion: descripcion ? descripcion.slice(0, MAX_DESCRIPTION_LENGTH) : null,
+      descripcion,
       displayIcon,
+      artwork,
     });
   }
   if (agentes.size === 0) {
@@ -115,11 +115,8 @@ async function obtenerAgentes(): Promise<Map<string, ValorantAgentInfo>> {
 
 /**
  * Información oficial completa de un agente (valorant-api.com): descripción
- * (lore) + retrato `displayIcon`, buscada por nombre sin distinguir
- * mayúsculas/espacios/acentos (los nombres de HenrikDev como `Clove` o
- * `Killjoy` coinciden con el `displayName` oficial). Devuelve null si el
- * catálogo no está disponible o el agente es desconocido; cada campo puede
- * venir null individualmente. Nunca lanza.
+ * (lore) + arte. Devuelve null si el catálogo no está disponible o el agente
+ * es desconocido. Cada campo puede venir null individualmente. Nunca lanza.
  */
 export async function getValorantAgentInfo(
   agentName: string,
@@ -161,4 +158,14 @@ export async function getValorantAgentDisplayIcon(
 ): Promise<string | null> {
   const info = await getValorantAgentInfo(agentName);
   return info?.displayIcon ?? null;
+}
+
+/**
+ * Arte oficial completo del agente (`artwork` de valorant-api.com) para
+ * portadas de crónicas; null si el catálogo no está disponible, el agente es
+ * desconocido o no trae arte. Nunca lanza.
+ */
+export async function getValorantAgentArtwork(agentName: string): Promise<string | null> {
+  const info = await getValorantAgentInfo(agentName);
+  return info?.artwork ?? null;
 }

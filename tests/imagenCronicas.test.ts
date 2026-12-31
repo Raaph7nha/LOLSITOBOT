@@ -19,10 +19,7 @@ import {
   readCloudflareImageConfig,
   type CloudflareImageConfig,
 } from '../src/services/roastImageService.js';
-import {
-  buildValorantChroniclePrompt,
-  renderValorantChronicleImage,
-} from '../src/services/valorant/valorantChronicleImageService.js';
+import { renderValorantChronicleImage } from '../src/services/valorant/valorantChronicleImageService.js';
 import { construirPromptCronicaLoL } from '../src/services/imagePromptBuilder.js';
 import { logger } from '../src/utils/logger.js';
 
@@ -284,32 +281,6 @@ describe('buildValorantChronicleImagePrompt', () => {
   });
 });
 
-describe('buildValorantChroniclePrompt: respaldo determinístico enriquecido', () => {
-  it('se centra en el agente con su descripción oficial y NO nombra el juego ni el mapa', () => {
-    const prompt = buildValorantChroniclePrompt(
-      { riotId: 'Foo#BAR', agent: 'Clove', map: 'Ascent', won: false },
-      'Clove dandles with death and the immortal essence of the dead.',
-    );
-    expect(prompt.startsWith(ANTI_TEXT_RULE)).toBe(true);
-    expect(prompt.endsWith(IMAGE_PROMPT_CLOSING)).toBe(true);
-    expect(prompt).toContain('Clove');
-    expect(prompt).toContain('Clove dandles with death');
-    expect(prompt).not.toContain('Ascent');
-    expect(prompt).not.toMatch(/VALORANT/i);
-    expect(contarPalabrasImagenPrompt(prompt)).toBeGreaterThanOrEqual(20);
-  });
-
-  it('funciona sin descripción oficial (derrota con humo y brasas)', () => {
-    const prompt = buildValorantChroniclePrompt(
-      { riotId: 'a', agent: 'Jett', map: 'Lotus', won: true },
-      null,
-    );
-    expect(prompt).toContain('Jett');
-    expect(prompt).not.toContain('Lotus');
-    expect(prompt).toContain('triumphant');
-  });
-});
-
 describe('buildFallbackImagePrompt (respaldo determinístico de LoL)', () => {
   it('se enriquece con la descripción oficial y arranca con la regla anti-texto', () => {
     const prompt = buildFallbackImagePrompt(
@@ -466,10 +437,22 @@ describe('generateValorantChronicleImagePrompt (Gemini solo texto)', () => {
   });
 });
 
-// ── Guardrail de publicación: sin Cloudflare no hay imagen ni hilo ──────────
+// ── Guardrail de publicación: arte OFICIAL de valorant-api.com (sin IA) ─────
+//
+// El pipeline de crónicas de VALORANT ya NO genera imágenes con IA: usa el
+// arte oficial (`assets.agent.full` de HenrikDev o el `displayIcon` del
+// catálogo de agentes) y lo sube a Cloudinary. Sin arte disponible o con una
+// subida fallida devuelve `null` y el llamador NO abre el hilo del foro.
 
-describe('renderValorantChronicleImage: guardrail sin cuadros vacíos', () => {
+describe('renderValorantChronicleImage: guardrail de arte oficial (sin IA)', () => {
   const fetchMock = vi.fn();
+
+  /** Valores originales de las credenciales de Cloudinary (por si `.env` las define). */
+  const envCloudinaryOriginal = {
+    CLOUDINARY_CLOUD_NAME: process.env.CLOUDINARY_CLOUD_NAME,
+    CLOUDINARY_API_KEY: process.env.CLOUDINARY_API_KEY,
+    CLOUDINARY_API_SECRET: process.env.CLOUDINARY_API_SECRET,
+  };
 
   beforeEach(() => {
     fetchMock.mockReset();
@@ -478,25 +461,66 @@ describe('renderValorantChronicleImage: guardrail sin cuadros vacíos', () => {
     vi.spyOn(logger, 'error').mockImplementation(() => undefined);
     vi.spyOn(logger, 'info').mockImplementation(() => undefined);
     vi.spyOn(logger, 'debug').mockImplementation(() => undefined);
+    // Sin credenciales Cloudinary la subida falla de forma determinista (sin red).
+    delete process.env.CLOUDINARY_CLOUD_NAME;
+    delete process.env.CLOUDINARY_API_KEY;
+    delete process.env.CLOUDINARY_API_SECRET;
   });
 
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+    for (const [clave, valor] of Object.entries(envCloudinaryOriginal)) {
+      if (valor === undefined) delete process.env[clave];
+      else process.env[clave] = valor;
+    }
   });
 
-  it('sin CLOUDFLARE_ACCOUNT_ID/TOKEN devuelve null y no llama a la red', async () => {
-    delete process.env.CLOUDFLARE_ACCOUNT_ID;
-    delete process.env.CLOUDFLARE_API_TOKEN;
-    delete process.env.CLOUDFLARE_IMAGE_MODEL;
+  it('sin arte disponible (ni agentArtUrl ni displayIcon) devuelve null y loguea', async () => {
+    // El catálogo oficial de agentes (valorant-api.com) responde 404: no hay retrato.
+    fetchMock.mockResolvedValue(new Response('no encontrado', { status: 404 }));
 
-    const config = loadConfig(geminiEnv());
-    const url = await renderValorantChronicleImage(
-      { riotId: 'Foo#BAR', agent: 'Clove', map: 'Ascent', won: true },
-      config,
-    );
+    const url = await renderValorantChronicleImage({
+      riotId: 'Foo#BAR',
+      agent: 'Clove',
+      map: 'Ascent',
+      won: true,
+    });
     expect(url).toBeNull();
-    expect(fetchMock).not.toHaveBeenCalled();
     expect(logger.warn).toHaveBeenCalled();
+  });
+
+  it('con agentArtUrl válido descarga el arte, lo valida e intenta la subida a Cloudinary', async () => {
+    fetchMock.mockResolvedValueOnce(respuestaPng());
+
+    const url = await renderValorantChronicleImage({
+      riotId: 'Foo#BAR',
+      agent: 'Clove',
+      map: 'Ascent',
+      won: true,
+      agentArtUrl: 'https://valorant-api.com/artwork/clove.png',
+    });
+
+    // Arte descargado y validado (PNG): el pipeline llega a la subida, que
+    // falla deterministamente sin credenciales CLOUDINARY_* (guardrail: null).
+    expect(url).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(logger.error).toHaveBeenCalled();
+  });
+
+  it('rechaza un arte que no es imagen válida (bytes mágicos PNG/JPEG)', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(Buffer.from('<html>basura</html>'.padEnd(2048, '.'))),
+    );
+
+    const url = await renderValorantChronicleImage({
+      riotId: 'Foo#BAR',
+      agent: 'Jett',
+      map: 'Lotus',
+      won: false,
+      agentArtUrl: 'https://valorant-api.com/artwork/jett.png',
+    });
+    expect(url).toBeNull();
+    expect(logger.error).toHaveBeenCalled();
   });
 });

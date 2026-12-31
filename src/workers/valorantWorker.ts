@@ -828,7 +828,10 @@ export class ValorantWorker {
         agent: reporte.agent,
         map: partida.map || 'Desconocido',
         won: reporte.won,
-      }, context.config);
+        // Arte oficial de HenrikDev (`assets.agent.full`); si no viene, el
+        // renderizador cae al displayIcon del catálogo de valorant-api.com.
+        agentArtUrl: partida.agentArtUrl ?? null,
+      });
 
       // Resiliencia sin cuadros vacíos: sin imagen generada se usa como
       // respaldo el arte oficial del agente (HenrikDev); si tampoco hay

@@ -119,6 +119,11 @@ export interface ValorantMatch {
    * HenrikDev no la trae: el post del foro se omite (fallback limpio a
    * `reportes-valorant`) para evitar tarjetas en blanco.
    */
+  agentArtUrl?: string | null;
+  /**
+   * Retrato del jugador (`displayIcon` del agente o `assets.agent.bust`),
+   * para thumbnails del embed de reporte.
+   */
   playerImageUrl?: string | null;
   player: {
     puuid: string;
@@ -678,10 +683,16 @@ export class ValorantService {
 
     // Arte oficial del agente (URL https válida) para la tarjeta del foro.
     const arteAgente = jugador.assets?.agent?.full;
-    const playerImageUrl =
+    const agentArtUrl =
       typeof arteAgente === 'string' && arteAgente.startsWith('https://')
         ? arteAgente
         : null;
+    // Retrato del jugador (bust o small) para el thumbnail del embed de reporte.
+    const bustAgente = jugador.assets?.agent?.bust ?? jugador.assets?.agent?.small;
+    const playerImageUrl =
+      typeof bustAgente === 'string' && bustAgente.startsWith('https://')
+        ? bustAgente
+        : agentArtUrl; // Fallback: usar full art como thumbnail
 
     return {
       matchId: metadata.matchid,
@@ -697,6 +708,7 @@ export class ValorantService {
       roundsWon,
       roundsLost,
       esMvp,
+      agentArtUrl,
       playerImageUrl,
       player: {
         puuid: jugador.puuid ?? targetPuuid ?? '',
