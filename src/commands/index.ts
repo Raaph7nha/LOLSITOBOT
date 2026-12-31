@@ -7,6 +7,7 @@ import { command as desvincular } from './desvincular.js';
 import { command as eventos } from './eventos.js';
 import { command as leaderboard } from './leaderboard.js';
 import { command as perfil } from './perfil.js';
+import { command as perfilBio } from './perfil-bio.js';
 import { command as sinVincular } from './sin-vincular.js';
 import { command as vincular } from './vincular.js';
 
@@ -37,6 +38,11 @@ import { command as vincular } from './vincular.js';
  * que reutiliza los builders de `services/panelVinculacionService.ts`). El
  * archivo del comando se conserva como referencia, pero ya NO se registra en
  * Discord para mantener la barra `/` limpia de comandos de administración.
+ *
+ * Añadido (30/12/2026): `/perfil-bio` — gestión de la descripción pública del
+ * perfil comunitario (sección `/perfiles` del portal web LIGOLEYEN); el texto
+ * se sanea con `sanearDescripcionPerfil` y se guarda en
+ * `linked_users.profile_bio`.
  */
 export const commands: readonly SlashCommand[] = [
   buscarEquipo,
@@ -46,6 +52,7 @@ export const commands: readonly SlashCommand[] = [
   eventos,
   leaderboard,
   perfil,
+  perfilBio,
   sinVincular,
   vincular,
 ];

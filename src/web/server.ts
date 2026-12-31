@@ -15,6 +15,11 @@ import {
 } from './authRoutes.js';
 import { handleLeaderboard, handlePosts, handlePublishRanking } from './apiRoutes.js';
 import {
+  handleProfileBioUpdate,
+  handleProfilesDetail,
+  handleProfilesList,
+} from './profileRoutes.js';
+import {
   handleAdminActions,
   handleAdminChannels,
   handleAdminDeleteMessage,
@@ -49,6 +54,9 @@ import { isSpaAvailable, tryServeStatic } from './static.js';
  *   alias de compatibilidad con la URI registrada en el application de
  *   Discord, ver `construirRutas`)
  * - `/api/leaderboard` · `/api/posts` · `/api/posts/publish-ranking`
+ * - `/api/profiles` · `/api/profiles/:discordId` · `/api/profiles/bio`
+ *   (sección pública de Perfiles y Scouting de la comunidad; `bio` es la
+ *   única ruta de escritura y exige sesión del portal)
  * - `/api/clash/current` · `/api/clash/confirm` · `/api/clash/reset`
  *
  * El cliente de Discord se adjunta con `setClient` en cuanto `index.ts` lo
@@ -105,6 +113,25 @@ export function construirRutas(): Ruta[] {
     // ── API pública del portal ──
     { method: 'GET', path: '/api/leaderboard', handler: handleLeaderboard },
     { method: 'GET', path: '/api/posts', handler: handlePosts },
+    // ── Sección pública de Perfiles y Scouting de la comunidad ──
+    // Orden: las rutas exactas van ANTES que la de prefijo `/api/profiles/`
+    // (el router usa la PRIMERA coincidencia): `/api/profiles` (listado) y
+    // `/api/profiles/bio` (bio propia, protegida) no deben ser capturadas por
+    // la ruta de detalle por prefijo.
+    { method: 'GET', path: '/api/profiles', handler: handleProfilesList },
+    { method: 'POST', path: '/api/profiles/bio', handler: handleProfileBioUpdate },
+    {
+      method: 'GET',
+      path: '/api/profiles/',
+      prefijo: true,
+      handler: (ctx, req, res) => {
+        const discordId = segmentoFinalRuta(
+          new URL(req.url ?? '/', 'http://localhost').pathname,
+          '/api/profiles/',
+        );
+        return handleProfilesDetail(ctx, req, res, discordId);
+      },
+    },
     // ── API protegida ──
     { method: 'POST', path: '/api/posts/publish-ranking', handler: handlePublishRanking },
     // ── Clash 5/5 del roster web ──

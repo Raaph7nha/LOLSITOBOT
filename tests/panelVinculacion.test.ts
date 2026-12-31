@@ -72,6 +72,7 @@ function cuentaFake(partial: Partial<LinkedAccount> = {}): LinkedAccount {
     lolSecondaryPuuid: null,
     lolSecondaryGameName: null,
     lolSecondaryTagLine: null,
+    profileBio: null,
     ...partial,
   };
 }

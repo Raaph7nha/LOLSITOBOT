@@ -75,6 +75,13 @@ export interface LinkedAccount {
   lolSecondaryGameName: string | null;
   /** TAG de la cuenta secundaria de LoL; null = sin secundaria. */
   lolSecondaryTagLine: string | null;
+  /**
+   * Descripción pública del perfil comunitario (`linked_users.profile_bio`):
+   * texto saneado de hasta 280 caracteres; null = sin descripción. La edita el
+   * miembro con `/perfil-bio` en Discord o desde el portal web
+   * (`POST /api/profiles/bio`).
+   */
+  profileBio: string | null;
 }
 
 /**

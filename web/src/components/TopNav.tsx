@@ -5,6 +5,7 @@ import type { TabKey } from '../App';
 
 const TABS_BASE: Array<{ key: TabKey; label: string }> = [
   { key: 'portal', label: 'PORTAL' },
+  { key: 'perfiles', label: 'PERFILES' },
   { key: 'equipo', label: 'EQUIPO' },
   { key: 'llave', label: 'LLAVE' },
   { key: 'ganadores', label: 'GANADORES' },

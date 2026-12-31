@@ -14,6 +14,44 @@ export function escapeMarkdown(value: string): string {
   return value.replace(/([\\*_~`|>\[\]()])/g, '\\$1');
 }
 
+/** Longitud máxima de la descripción pública del perfil comunitario. */
+export const BIO_PERFIL_MAX_CHARS = 280;
+
+/**
+ * Sanea la descripción pública del perfil comunitario (comando `/perfil-bio`
+ * y `POST /api/profiles/bio` del portal web):
+ *
+ * - Recorta y colapsa espacios/newlines consecutivos.
+ * - Elimina menciones de Discord (`<@id>`, `<@!id>`, `<@&rol>`, `<#canal>`,
+ *   `@everyone`, `@here` y `@usuario`) para que la bio nunca pingue a nadie
+ *   en el portal ni en Discord.
+ * - Elimina URLs y los caracteres de control de Markdown (`` ` ``, `*`, `_`,
+ *   `~`, `|`, `>`), evitando inyección de formato en la web pública.
+ * - Quita caracteres de control y trunca a `maxChars` (280 por defecto).
+ *
+ * Devuelve `null` si el resultado queda vacío (el perfil se queda sin
+ * descripción). Es una función pura: la prueban las unitarias y la consumen
+ * el comando de Discord y la API del portal.
+ */
+export function sanearDescripcionPerfil(
+  valor: string,
+  maxChars: number = BIO_PERFIL_MAX_CHARS,
+): string | null {
+  const sinControl = valor.replace(/[\u0000-\u001F\u007F]/g, ' ');
+  const sinMenciones = sinControl
+    .replace(/<@!?\d+>/g, ' ')
+    .replace(/<@&\d+>/g, ' ')
+    .replace(/<#\d+>/g, ' ')
+    .replace(/@everyone\b/gi, ' ')
+    .replace(/@here\b/gi, ' ')
+    .replace(/(^|\s)@[\w.]+/g, '$1');
+  const sinUrls = sinMenciones.replace(/https?:\/\/\S+/gi, ' ');
+  const sinMarkdown = sinUrls.replace(/[`*_~|>]/g, '');
+  const colapsado = sinMarkdown.replace(/\s+/g, ' ').trim();
+  if (!colapsado) return null;
+  return colapsado.slice(0, maxChars).trimEnd();
+}
+
 export interface RiotIdParts {
   gameName: string;
   tagLine: string;

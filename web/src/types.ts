@@ -407,3 +407,131 @@ export interface AdminNewsTestResponse {
   /** Título de la noticia publicada de prueba (null si falló). */
   titulo: string | null;
 }
+
+// ── Perfiles y Scouting de la comunidad (`/api/profiles*`) ──────────────────
+
+/** Rango de LoL de un perfil (mismo formato que `RankInfo` del leaderboard). */
+export interface RangoLolPerfil {
+  tier: string | null;
+  division: string | null;
+  leaguePoints: number;
+  wins: number;
+  losses: number;
+  /** Rango legible congelado (p. ej. `Oro II · 45 LP`; `Sin clasificar`). */
+  rank: string;
+}
+
+/** Rango de VALORANT guardado en `valorant_rank_state`. */
+export interface RangoValorantPerfil {
+  tier: string;
+  rankTier: number;
+  /** Etiqueta legible para la UI. */
+  etiqueta: string;
+}
+
+/** Claves estables de las cuentas de un perfil (selector de la web). */
+export type ClaveCuentaPerfil = 'lol-principal' | 'lol-secundaria' | 'valorant';
+
+/** Cuenta vinculada de un miembro con su rango actual. */
+export interface CuentaPerfil {
+  clave: ClaveCuentaPerfil;
+  juego: 'lol' | 'valorant';
+  riotId: string;
+  etiquetaCuenta: 'principal' | 'secundaria';
+  rango: {
+    solo: RangoLolPerfil | null;
+    flex: RangoLolPerfil | null;
+    valorant: RangoValorantPerfil | null;
+  };
+}
+
+/** Tarjeta pública de un miembro (vista principal `/perfiles`). */
+export interface MiembroPerfil {
+  discordId: string;
+  nombre: string;
+  avatarUrl: string;
+  /** Descripción general saneada; null si el miembro no tiene. */
+  bio: string | null;
+  cuentas: CuentaPerfil[];
+}
+
+export interface PerfilesResponse {
+  updatedAt: string;
+  perfiles: MiembroPerfil[];
+}
+
+/** Campeón del Top 3 de maestría (arte oficial de Data Dragon). */
+export interface TopCampeonPerfil {
+  championId: number;
+  nombre: string;
+  nivel: number;
+  puntos: number;
+  imageUrl: string | null;
+}
+
+/** Agente del Top 3 más jugados (retrato oficial de valorant-api.com). */
+export interface TopAgentePerfil {
+  nombre: string;
+  partidas: number;
+  imageUrl: string | null;
+}
+
+/** Top 3 por cuenta: campeones (LoL) o agentes (VALORANT). */
+export type Top3Perfil =
+  | { tipo: 'campeones'; campeones: TopCampeonPerfil[] }
+  | { tipo: 'agentes'; agentes: TopAgentePerfil[] };
+
+/** Partida de LoL del historial guardado (`match_reports`). */
+export interface PartidaLoLPPerfil {
+  matchId: string;
+  queueId: number | null;
+  championId: number | null;
+  championNombre: string | null;
+  win: boolean;
+  playedAt: number | null;
+}
+
+/** Partida de VALORANT del historial guardado (`valorant_match_reports`). */
+export interface PartidaValorantPerfil {
+  matchId: string;
+  map: string;
+  mode: string;
+  agent: string;
+  kills: number;
+  deaths: number;
+  assists: number;
+  acs: number;
+  won: boolean;
+  playedAt: number | null;
+}
+
+/** Historial paginado de la cuenta seleccionada del detalle. */
+export interface HistorialPerfil {
+  juego: 'lol' | 'valorant';
+  partidas: PartidaLoLPPerfil[] | PartidaValorantPerfil[];
+  total: number;
+  pagina: number;
+  limite: number;
+  totalPaginas: number;
+}
+
+/** Cuenta del detalle con su Top 3 e historial (historial solo la seleccionada). */
+export interface CuentaPerfilDetalle extends CuentaPerfil {
+  top3: Top3Perfil | null;
+  historial: HistorialPerfil | null;
+}
+
+/** Respuesta de `GET /api/profiles/:discordId`. */
+export interface PerfilDetalleResponse {
+  discordId: string;
+  usuario: { nombre: string; avatarUrl: string };
+  bio: string | null;
+  cuentaSeleccionada: ClaveCuentaPerfil;
+  cuentas: CuentaPerfilDetalle[];
+}
+
+/** Respuesta de `POST /api/profiles/bio`. */
+export interface PerfilBioResponse {
+  ok: boolean;
+  bio: string | null;
+}

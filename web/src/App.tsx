@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { AuthProvider, useAuth } from './auth';
 import TopNav from './components/TopNav';
 import PortalView from './views/PortalView';
+import PerfilesView from './views/PerfilesView';
 import ClashView from './views/ClashView';
 import BracketView from './views/BracketView';
 import WinnersView from './views/WinnersView';
@@ -11,7 +12,7 @@ import PrivacyView from './views/PrivacyView';
 import AdminView from './views/AdminView';
 
 /** Pestañas de la navegación superior del portal (`admin` solo para DISCORD_ADMIN_IDS). */
-export type TabKey = 'portal' | 'equipo' | 'llave' | 'ganadores' | 'premios' | 'admin';
+export type TabKey = 'portal' | 'perfiles' | 'equipo' | 'llave' | 'ganadores' | 'premios' | 'admin';
 
 /** Rutas legales públicas que se renderizan fuera del shell de pestañas. */
 type RutaLegal = 'terminos' | 'privacidad';
@@ -26,6 +27,23 @@ function leerRutaLegal(): RutaLegal | null {
   const ruta = window.location.pathname.replace(/\/+$/, '') || '/';
   if (ruta === '/terms') return 'terminos';
   if (ruta === '/privacy') return 'privacidad';
+  return null;
+}
+
+/**
+ * Ruta pública de Perfiles y Scouting de la comunidad: `/perfiles` (listado de
+ * tarjetas) o `/perfiles/:discordId` (perfil completo). Igual que las páginas
+ * legales, la vista se decide leyendo el pathname al renderizar la raíz (sin
+ * router cliente): la carga directa/recarga responde 200 con el HTML de la SPA
+ * y NUNCA redirige a login (la sección es pública).
+ */
+type RutaPerfiles = { tipo: 'lista' } | { tipo: 'detalle'; discordId: string };
+
+function leerRutaPerfiles(): RutaPerfiles | null {
+  const ruta = window.location.pathname.replace(/\/+$/, '') || '/';
+  if (ruta === '/perfiles') return { tipo: 'lista' };
+  const match = /^\/perfiles\/(\d{17,20})$/.exec(ruta);
+  if (match?.[1]) return { tipo: 'detalle', discordId: match[1] };
   return null;
 }
 
@@ -59,21 +77,45 @@ function AuthNoticeBanner() {
   );
 }
 
-function Shell() {
+function Shell({ rutaPerfiles }: { rutaPerfiles: RutaPerfiles | null }) {
   const { isAdmin } = useAuth();
-  const [tab, setTab] = useState<TabKey>('portal');
+  const [tab, setTab] = useState<TabKey>(rutaPerfiles ? 'perfiles' : 'portal');
+
+  /**
+   * Cambio de pestaña: las rutas `/perfiles*` se manejan por URL (navegación
+   * completa, como las páginas legales), así que salir de ellas hacia otra
+   * pestaña vuelve a la raíz del portal y clicar PERFILES desde un detalle
+   * vuelve al listado.
+   */
+  const cambiarTab = (destino: TabKey) => {
+    if (rutaPerfiles && destino !== 'perfiles') {
+      window.location.assign('/');
+      return;
+    }
+    if (rutaPerfiles?.tipo === 'detalle' && destino === 'perfiles') {
+      window.location.assign('/perfiles');
+      return;
+    }
+    setTab(destino);
+  };
 
   return (
     <div className="flex min-h-screen flex-col">
-      <TopNav tab={tab} onTab={setTab} />
+      <TopNav tab={tab} onTab={cambiarTab} />
       <AuthNoticeBanner />
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-8">
-        {tab === 'portal' && <PortalView />}
-        {tab === 'equipo' && <ClashView />}
-        {tab === 'llave' && <BracketView />}
-        {tab === 'ganadores' && <WinnersView />}
-        {tab === 'premios' && <PrizesView />}
-        {tab === 'admin' && isAdmin && <AdminView />}
+        {rutaPerfiles ? (
+          <PerfilesView ruta={rutaPerfiles} />
+        ) : (
+          <>
+            {tab === 'portal' && <PortalView />}
+            {tab === 'equipo' && <ClashView />}
+            {tab === 'llave' && <BracketView />}
+            {tab === 'ganadores' && <WinnersView />}
+            {tab === 'premios' && <PrizesView />}
+            {tab === 'admin' && isAdmin && <AdminView />}
+          </>
+        )}
       </main>
       <footer className="border-t border-gold-dark/40 bg-rift-950/80 py-4 text-center text-[11px] tracking-[0.25em] text-mist">
         <p>LIGOLEYEN · PORTAL RUNATERRA — HECHO CON ⚔️ Y DEMASIADAS PARTIDAS EN LA GRIETA</p>
@@ -107,9 +149,12 @@ export default function App() {
   if (rutaLegal === 'terminos') return <TermsView />;
   if (rutaLegal === 'privacidad') return <PrivacyView />;
 
+  // La sección de Perfiles y Scouting también es pública: se renderiza dentro
+  // del shell (con la pestaña PERFILES activa) según la ruta de la URL.
+  const rutaPerfiles = leerRutaPerfiles();
   return (
     <AuthProvider>
-      <Shell />
+      <Shell rutaPerfiles={rutaPerfiles} />
     </AuthProvider>
   );
 }

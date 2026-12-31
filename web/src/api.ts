@@ -38,6 +38,9 @@ import type {
   ClashRole,
   LeaderboardResponse,
   MeResponse,
+  PerfilBioResponse,
+  PerfilDetalleResponse,
+  PerfilesResponse,
   PostsResponse,
   PublishRankingResult,
 } from './types';
@@ -151,6 +154,50 @@ export const api = {
     apiFetch<{ ok: boolean }>('/api/auth/logout', { method: 'POST', body: '{}' }),
   leaderboard: (): Promise<LeaderboardResponse> => apiFetch<LeaderboardResponse>('/api/leaderboard'),
   posts: (): Promise<PostsResponse> => apiFetch<PostsResponse>('/api/posts'),
+
+  // ── Perfiles y Scouting de la comunidad (`/api/profiles*`) ──
+
+  /**
+   * Listado público de miembros con cuentas vinculadas. `q` busca por nombre
+   * de Discord o Riot ID; `juego` filtra por `lol` o `valorant`.
+   */
+  profiles: (params?: { q?: string; juego?: 'lol' | 'valorant' }): Promise<PerfilesResponse> => {
+    const query = new URLSearchParams();
+    if (params?.q) query.set('q', params.q);
+    if (params?.juego) query.set('juego', params.juego);
+    const qs = query.toString();
+    return apiFetch<PerfilesResponse>(`/api/profiles${qs ? `?${qs}` : ''}`);
+  },
+
+  /**
+   * Perfil completo de un miembro: cuentas vinculadas con su Top 3
+   * (campeones por maestría / agentes más jugados) e historial paginado de la
+   * cuenta `cuenta` (por defecto la primera del miembro).
+   */
+  profile: (
+    discordId: string,
+    params?: { cuenta?: string; pagina?: number; limite?: number },
+  ): Promise<PerfilDetalleResponse> => {
+    const query = new URLSearchParams();
+    if (params?.cuenta) query.set('cuenta', params.cuenta);
+    if (params?.pagina) query.set('pagina', String(params.pagina));
+    if (params?.limite) query.set('limite', String(params.limite));
+    const qs = query.toString();
+    return apiFetch<PerfilDetalleResponse>(
+      `/api/profiles/${encodeURIComponent(discordId)}${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  /**
+   * Actualiza la descripción pública del perfil PROPIO (requiere sesión). El
+   * backend sanea el texto (sin menciones/URLs/Markdown, máx. 280 caracteres);
+   * `null` la deja sin descripción.
+   */
+  updateProfileBio: (bio: string | null): Promise<PerfilBioResponse> =>
+    apiFetch<PerfilBioResponse>('/api/profiles/bio', {
+      method: 'POST',
+      body: JSON.stringify({ bio }),
+    }),
   /**
    * Publica el ranking en Discord. Por defecto el backend lo envía al chat
    * general `#chat-ligoleyen` (o al foro de galería si está configurado);

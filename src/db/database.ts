@@ -591,6 +591,11 @@ CREATE TABLE IF NOT EXISTS lol_news_state (
 -- Se elimina en cada arranque con IF EXISTS: es segura de repetir y permite
 -- guardar rank_state de cuentas secundarias (PUID en lol_secondary_puuid).
 ALTER TABLE rank_state DROP CONSTRAINT IF EXISTS rank_state_puuid_fkey;
+
+-- Descripción pública del perfil comunitario (sección Perfiles y Scouting del
+-- portal web): texto saneado (máx. 280 caracteres) que el miembro edita con
+-- el comando /perfil-bio de Discord o desde el portal web; NULL = sin descripción.
+ALTER TABLE linked_users ADD COLUMN IF NOT EXISTS profile_bio TEXT DEFAULT NULL;
 `;
 
 const LINKED_USER_INSERT_SQL = `
@@ -635,6 +640,7 @@ interface LinkedUserRecord {
   lol_secondary_puuid: string | null;
   lol_secondary_game_name: string | null;
   lol_secondary_tag_line: string | null;
+  profile_bio: string | null;
 }
 
 interface PendingDigestEventRecord {
@@ -1086,6 +1092,31 @@ export class BotDatabase {
     return rows[0] ? this.mapLinkedAccount(rows[0]) : null;
   }
 
+  /**
+   * TODAS las filas de `linked_users` como `LinkedAccount` (vista de BD):
+   * incluye las filas solo-VALORANT. Lo usa la sección pública de Perfiles y
+   * Scouting del portal web (`GET /api/profiles`), que muestra a todos los
+   * miembros con cuentas vinculadas de cualquier juego.
+   */
+  async listAllLinkedAccounts(): Promise<LinkedAccount[]> {
+    const rows = await this.selectRows<LinkedUserRecord>(
+      `SELECT * FROM linked_users ORDER BY linked_at ASC, discord_id ASC`,
+    );
+    return rows.map((row) => this.mapLinkedAccount(row));
+  }
+
+  /**
+   * Guarda la descripción pública del perfil (`linked_users.profile_bio`).
+   * `null` la deja sin descripción. El texto ya llega saneado desde
+   * `sanearDescripcionPerfil` (comando `/perfil-bio` o portal web).
+   */
+  async updateProfileBio(discordId: string, bio: string | null): Promise<void> {
+    await this.pool.query('UPDATE linked_users SET profile_bio = $1 WHERE discord_id = $2', [
+      bio,
+      discordId,
+    ]);
+  }
+
   async getLinkedUserByPuuid(puuid: string): Promise<LinkedUser | null> {
     const rows = await this.selectRows<LinkedUserRecord>(
       'SELECT * FROM linked_users WHERE puuid = $1',
@@ -1124,6 +1155,7 @@ export class BotDatabase {
       | 'lolSecondaryPuuid'
       | 'lolSecondaryGameName'
       | 'lolSecondaryTagLine'
+      | 'profileBio'
     >,
     ranks: RankSnapshot[],
     baselineMatchIds: string[],
@@ -1164,6 +1196,15 @@ export class BotDatabase {
           existing.alertMode,
           usuario.discordId,
         ]);
+        // La descripción pública del perfil (/perfil-bio y portal web)
+        // sobrevive a re-vincular la cuenta (igual que alert_mode): la fila se
+        // borra y se re-inserta, así que se restaura explícitamente.
+        if (existing.profileBio) {
+          await client.query(
+            'UPDATE linked_users SET profile_bio = $1 WHERE discord_id = $2',
+            [existing.profileBio, usuario.discordId],
+          );
+        }
         // La cuenta de Valorant sobrevive a re-vincular la cuenta principal
         // (igual que la preferencia de alertas) cuando `preserveValorantSecondary`
         // (flujo `juego: lol`); en `juego: ambos` la fila nueva nace sin cuenta
@@ -1652,6 +1693,36 @@ export class BotDatabase {
       [puuid, limit],
     );
     return rows.map((row) => this.mapMatchReport(row));
+  }
+
+  /**
+   * Historial de LoL PAGINADO del perfil público: misma consulta que
+   * `listMatchHistory` (solo partidas con resultado y fecha) más OFFSET y el
+   * TOTAL de partidas, para la paginación de `GET /api/profiles/:discordId`.
+   */
+  async listMatchHistoryPaginado(
+    puuid: string,
+    limite: number,
+    offset = 0,
+  ): Promise<{ partidas: MatchReportRow[]; total: number }> {
+    const [rows, totales] = await Promise.all([
+      this.selectRows<MatchReportRecord>(
+        `SELECT * FROM match_reports
+         WHERE puuid = $1 AND win IS NOT NULL AND played_at IS NOT NULL
+         ORDER BY played_at DESC, created_at DESC
+         LIMIT $2 OFFSET $3`,
+        [puuid, limite, offset],
+      ),
+      this.selectRows<{ total: number }>(
+        `SELECT COUNT(*) AS total FROM match_reports
+         WHERE puuid = $1 AND win IS NOT NULL AND played_at IS NOT NULL`,
+        [puuid],
+      ),
+    ]);
+    return {
+      partidas: rows.map((row) => this.mapMatchReport(row)),
+      total: totales[0]?.total ?? 0,
+    };
   }
 
   /** Completa las estadísticas de una partida de línea base ya registrada. */
@@ -3275,6 +3346,7 @@ export class BotDatabase {
       lolSecondaryPuuid: row.lol_secondary_puuid ?? null,
       lolSecondaryGameName: row.lol_secondary_game_name ?? null,
       lolSecondaryTagLine: row.lol_secondary_tag_line ?? null,
+      profileBio: row.profile_bio ?? null,
     };
   }
 
@@ -3803,6 +3875,76 @@ export class BotDatabase {
       playedAt: row.played_at,
       status: row.status,
     }));
+  }
+
+  /**
+   * Historial de VALORANT PAGINADO del perfil público: misma consulta que
+   * `listValorantMatchHistory` más OFFSET y el TOTAL de partidas con
+   * resultado, para la paginación de `GET /api/profiles/:discordId`.
+   */
+  async listValorantMatchHistoryPaginado(
+    puuid: string,
+    limite: number,
+    offset = 0,
+  ): Promise<{
+    partidas: {
+      matchId: string;
+      map: string;
+      mode: string;
+      won: boolean;
+      kills: number;
+      deaths: number;
+      assists: number;
+      acs: number;
+      agent: string;
+      playedAt: number;
+      status: ValorantMatchReportStatus;
+    }[];
+    total: number;
+  }> {
+    const [rows, totales] = await Promise.all([
+      this.selectRows<{
+        match_id: string;
+        map_name: string;
+        mode: string;
+        win: number;
+        kills: number;
+        deaths: number;
+        assists: number;
+        acs: number;
+        agent: string;
+        played_at: number;
+        status: ValorantMatchReportStatus;
+      }>(
+        `SELECT match_id, map_name, mode, win, kills, deaths, assists, acs, agent, played_at, status
+         FROM valorant_match_reports
+         WHERE puuid = $1 AND win IS NOT NULL AND played_at IS NOT NULL
+         ORDER BY played_at DESC
+         LIMIT $2 OFFSET $3`,
+        [puuid, limite, offset],
+      ),
+      this.selectRows<{ total: number }>(
+        `SELECT COUNT(*) AS total FROM valorant_match_reports
+         WHERE puuid = $1 AND win IS NOT NULL AND played_at IS NOT NULL`,
+        [puuid],
+      ),
+    ]);
+    return {
+      partidas: rows.map((row) => ({
+        matchId: row.match_id,
+        map: row.map_name,
+        mode: row.mode,
+        won: row.win === 1,
+        kills: row.kills,
+        deaths: row.deaths,
+        assists: row.assists,
+        acs: row.acs,
+        agent: row.agent,
+        playedAt: row.played_at,
+        status: row.status,
+      })),
+      total: totales[0]?.total ?? 0,
+    };
   }
 
   // ── Estado de rango de VALORANT ─────────────────────────────────────────────

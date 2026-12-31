@@ -47,6 +47,7 @@ function cuentaPrueba(opciones: Partial<LinkedAccount> = {}): LinkedAccount {
     valorantRiotId: null,
     valorantPuuid: null,
     valorantEnabled: false,
+    profileBio: null,
     ...opciones,
   };
 }
